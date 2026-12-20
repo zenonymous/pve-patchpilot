@@ -1250,7 +1250,9 @@ vzdump_fallback() {
     avail=$(pvesm status --storage "$VZDUMP_STORAGE" | awk 'NR==2{print int($6/1048576)}')
     if [ -z "$need" ] || [ -z "$avail" ] || [ "$avail" -lt "$need" ]; then
         FB_REASON="snapshot failed and $VZDUMP_STORAGE has ${avail:-?}G free < ${need:-?}G disk size"; return 1; fi
-    vzdump 9>&- "$id" --storage "$VZDUMP_STORAGE" --mode snapshot --compress zstd --notes-template "${VZDUMP_NOTES_PREFIX}{{guestname}}" ||
+    local comp=(--compress zstd)   # Proxmox Backup Server compresses (and deduplicates) on its own
+    [ "$(storage_type "$VZDUMP_STORAGE")" = pbs ] && comp=()
+    vzdump 9>&- "$id" --storage "$VZDUMP_STORAGE" --mode snapshot "${comp[@]}" --notes-template "${VZDUMP_NOTES_PREFIX}{{guestname}}" ||
         { FB_REASON="snapshot failed and vzdump failed"; return 1; }
     snap=$(vzdump_list "$id" | tail -n 1)
     [ -n "$snap" ] || { FB_REASON="vzdump ran, but its backup was not found on $VZDUMP_STORAGE"; return 1; }
@@ -1377,7 +1379,7 @@ bisect_os() {
     return 1
 }
 
-# ---------- rehearsal: update an offline thin clone of the pre-update snapshot first (REHEARSE=1, LXC on LVM-thin) ----------
+# ---------- rehearsal: update an offline thin clone of the pre-update snapshot first (REHEARSE=1, LVM-thin or ZFS) ----------
 # rh_config OLDID NEWID NAME < `pct config OLDID --snapshot SNAP` -> config for the clone: disks renamed to NEWID, no network,
 # no bind mounts / devices / raw mount entries / hookscript, no autostart, tagged so updates never touch it   (pure, unit-tested)
 rh_config() {
@@ -1386,7 +1388,7 @@ rh_config() {
         $1 ~ /^(net[0-9]+|onboot|startup|description|meta|snaptime|parent|lock|hookscript|tags|hostname|dev[0-9]+)$/ { next }
         $1 == "lxc.mount.entry" || $1 ~ /^lxc\.mount/ { next }
         $1 ~ /^mp[0-9]+$/ && $2 ~ /^\// { next }
-        $1 ~ /^(rootfs|mp[0-9]+)$/ { sub("vm-" o "-disk-", "vm-" n "-disk-", $0); print; next }
+        $1 ~ /^(rootfs|mp[0-9]+)$/ { sub("vm-" o "-disk-", "vm-" n "-disk-", $0); sub("subvol-" o "-disk-", "subvol-" n "-disk-", $0); print; next }
         { print }
         END { print "hostname: " substr(name, 1, 50) "-rehearsal"; print "onboot: 0"
               print "tags: " tp "-rehearsal;" tp "-exclude"
@@ -1399,7 +1401,7 @@ rh_config_qemu() {
         /^\[/ { exit }
         $1 ~ /^(net[0-9]+|hostpci[0-9]+|usb[0-9]+|onboot|startup|description|meta|snaptime|parent|lock|hookscript|tags|name|smbios1|vmgenid|vmstate|runningmachine|runningcpu|ipconfig[0-9]+|ciuser|cipassword|citype|sshkeys|cicustom|nameserver|searchdomain)$/ { next }
         $1 ~ /^(ide|sata|scsi|virtio)[0-9]+$/ && ($2 ~ /media=cdrom/ || $2 ~ /cloudinit/) { next }
-        $1 ~ /^((ide|sata|scsi|virtio)[0-9]+|efidisk0|tpmstate0)$/ { sub("vm-" o "-disk-", "vm-" n "-disk-", $0); print; next }
+        $1 ~ /^((ide|sata|scsi|virtio)[0-9]+|efidisk0|tpmstate0)$/ { sub("vm-" o "-disk-", "vm-" n "-disk-", $0); sub("subvol-" o "-disk-", "subvol-" n "-disk-", $0); print; next }
         { print }
         END { print "name: " substr(name, 1, 50) "-rehearsal"; print "onboot: 0"
               print "tags: " tp "-rehearsal;" tp "-exclude"
@@ -1410,7 +1412,7 @@ rh_supported() { # id pm -> rc 0 if this guest can be rehearsed (containers; VMs
     local s kind name
     if [ "$(g_kind "$1")" = qemu ]; then g_agent_enabled "$1" && g_agent_up "$1" || return 1; fi
     case $2 in apt-get|dnf|yum) ;; *) return 1 ;; esac
-    for s in $(guest_storages "$1"); do read -r kind name < <(storage_pool_spec "$s"); [ "$kind" = lvmthin ] || return 1; done
+    for s in $(guest_storages "$1"); do read -r kind name < <(storage_pool_spec "$s"); [[ $kind == lvmthin || $kind == zfs ]] || return 1; done
     [ -n "$(guest_storages "$1")" ]
 }
 rh_prefetch() { # id pm -> download pending updates + compose images in the real guest (nothing installed)
@@ -1425,8 +1427,17 @@ rh_prefetch() { # id pm -> download pending updates + compose images in the real
     done
     return 0
 }
+# rh_clone_name OLD-ID NEW-ID VOLUME-NAME -> the clone's volume name (vm-/subvol-/base- prefixes)   (pure, unit-tested)
+rh_clone_name() { sed -E "s/^((vm|subvol)-)$1-disk-/\\1$2-disk-/" <<<"$3"; }
+rh_unclone() { # "lvm:VG/LV" | "zfs:DATASET"... -> remove what rh_clone created
+    local v
+    for v in "$@"; do
+        case $v in lvm:*) lvremove -y "${v#lvm:}" >/dev/null 2>&1 ;; zfs:*) zfs destroy "${v#zfs:}" >/dev/null 2>&1 ;; esac
+    done
+}
 rh_clone() { # id snap -> RH_ID (new guest ID) with thin clones of the snapshot's disks; rc 1 on failure (cleaned up)
-    local id=$1 sn=$2 cfg vol st vg pool lvname newlv out n=0 created=() kind keys dir
+    # LVM-thin: a thin snapshot of PVE's snapshot LV; ZFS: `zfs clone` of the dataset's snapshot (instant, copy-on-write)
+    local id=$1 sn=$2 cfg vol st vg pool lvname newlv out n=0 created=() kind keys dir sk ds q
     kind=$(g_kind "$id")
     RH_ID=$(pvesh get /cluster/nextid 2>/dev/null) || return 1
     cfg=$("$(g_cli "$id")" config "$id" --snapshot "$sn" 2>/dev/null) || return 1
@@ -1434,14 +1445,24 @@ rh_clone() { # id snap -> RH_ID (new guest ID) with thin clones of the snapshot'
     else keys='^(rootfs|mp[0-9]+)$'; dir=lxc; fi
     while read -r vol; do
         st=${vol%%:*}; lvname=${vol#*:}
-        read -r _ pool < <(storage_pool_spec "$st"); vg=${pool%%/*}
-        newlv=${lvname/vm-$id-disk-/vm-$RH_ID-disk-}
-        if out=$(lvcreate -s -kn -n "$newlv" "$vg/snap_${lvname}_$sn" 2>&1); then created+=("$vg/$newlv"); n=$((n + 1))
-        else log "  rehearsal: lvcreate $vg/$newlv failed: $(tail -n 1 <<<"$out")"; for vol in "${created[@]}"; do lvremove -y "$vol" >/dev/null 2>&1; done; return 1; fi
+        read -r sk pool < <(storage_pool_spec "$st")
+        newlv=$(rh_clone_name "$id" "$RH_ID" "$lvname")
+        if [ "$sk" = zfs ]; then
+            ds=$(zfs_storage_dataset "$st")
+            # a container's subvol carries its size as refquota on the dataset itself: a clone would not inherit it
+            q=$(zfs get -Hp -o value refquota "$ds/$lvname" 2>/dev/null); [[ $q =~ ^[1-9][0-9]*$ ]] && q="-o refquota=$q" || q=""
+            # shellcheck disable=SC2086
+            if [ -n "$ds" ] && out=$(zfs clone $q "$ds/$lvname@$sn" "$ds/$newlv" 2>&1); then created+=("zfs:$ds/$newlv"); n=$((n + 1))
+            else log "  rehearsal: zfs clone $ds/$newlv failed: $(tail -n 1 <<<"$out")"; rh_unclone "${created[@]}"; return 1; fi
+        else
+            vg=${pool%%/*}
+            if out=$(lvcreate -s -kn -n "$newlv" "$vg/snap_${lvname}_$sn" 2>&1); then created+=("lvm:$vg/$newlv"); n=$((n + 1))
+            else log "  rehearsal: lvcreate $vg/$newlv failed: $(tail -n 1 <<<"$out")"; rh_unclone "${created[@]}"; return 1; fi
+        fi
     done < <(awk -F': ' -v k="$keys" '/^\[/{exit} $1 ~ k && $2 !~ /^\// && $2 !~ /media=cdrom|cloudinit/ {split($2, a, ","); print a[1]}' <<<"$cfg")
     if [ "$kind" = qemu ]; then rh_config_qemu "$id" "$RH_ID" "$(g_name "$id")" <<<"$cfg" >"$PP_PVE_DIR/$dir/$RH_ID.conf"
     else rh_config "$id" "$RH_ID" "$(g_name "$id")" <<<"$cfg" >"$PP_PVE_DIR/$dir/$RH_ID.conf"; fi ||
-        { for vol in "${created[@]}"; do lvremove -y "$vol" >/dev/null 2>&1; done; return 1; }
+        { rh_unclone "${created[@]}"; return 1; }
     log "  rehearsal: $(g_label "$RH_ID")$RH_ID = offline thin clone of $sn ($n disk(s))"
 }
 rh_destroy() {
@@ -1742,7 +1763,7 @@ process_guest() { # id
     elif [ "${REHEARSE:-0}" = 1 ] && [ "$pending" -gt 0 ] && [ -z "$snap" ] && rh_supported "$id" "$pm"; then
         if rh_prefetch "$id" "$pm"; then rh_on=1; log "  rehearsal: updates downloaded (not installed)"
         else log "  rehearsal skipped: download failed"; fi
-    elif [ "${REHEARSE:-0}" = 1 ] && [ "$pending" -gt 0 ]; then log "  rehearsal not possible here (LVM-thin, apt/dnf, VMs with a running agent only); updating directly"; fi
+    elif [ "${REHEARSE:-0}" = 1 ] && [ "$pending" -gt 0 ]; then log "  rehearsal not possible here (LVM-thin or ZFS, apt/dnf, VMs with a running agent only); updating directly"; fi
     if [ -z "$snap" ]; then
         trim_guest "$id"
         pools_guard "$id" || { result "$RK=$id name=$name status=failed reason=\"$THIN_MSG\""; return; }

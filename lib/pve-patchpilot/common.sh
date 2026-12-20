@@ -41,6 +41,8 @@ ZFS_MAX_CAP_PCT=85
 THIN_WARN_DATA_PCT=80       # early-warning notice (no refusal) from these levels; >= the MAX values disables it
 THIN_WARN_META_PCT=70
 ZFS_WARN_CAP_PCT=75
+STORAGE_MAX_PCT=92          # any other storage (directory/qcow2, NFS, CIFS, Ceph RBD/CephFS, ...): `pvesm status` usage
+STORAGE_WARN_PCT=85
 FSTRIM=1                    # LXC: run `pct fstrim` right before each snapshot, so freed blocks go back to the pool
 VZDUMP_STORAGE=local
 VZDUMP_NOTES_PREFIX="pve-patchpilot "  # vzdump fallback backups carry these notes; only those are listed/pruned/rolled back
@@ -102,7 +104,7 @@ BACKUP_MAX_AGE_DAYS=8       # doctor/backups: a guest whose newest backup is old
 RESTORE_DRILL=0             # 1: the monthly stopped-guest run restores each guest's newest backup offline and checks it boots
 RESTORE_DRILL_MAX_GB=50     # ...for backups up to this size
 IP_WATCH=1                  # nightly run: notice when a running guest's address changed (DHCP after a reboot breaks links)
-REHEARSE=0                  # 1 (best per guest): rehearse each update on an offline thin clone first (LXC on LVM-thin, apt/dnf)
+REHEARSE=0                  # 1 (best per guest): rehearse each update on an offline thin clone first (LVM-thin or ZFS, apt/dnf)
 KERNEL_TRIAL=1              # after `pve-patchpilot host --setup-kernel-trial`: a new kernel is booted once (UEFI BootNext, or systemd-boot one-shot)
                             # and only becomes the default (GRUB, or the proxmox-boot-tool pin) if the check after boot passes
 PROTECTED_HOST_PKGS="proxmox-ve pve-manager qemu-server pve-container pve-cluster pve-qemu-kvm"
@@ -343,10 +345,19 @@ pool_ok() {
                 warn) POOL_WARN="zpool $2 at ${c}% (warning from ${ZFS_WARN_CAP_PCT}%, updates refused from ${ZFS_MAX_CAP_PCT}%)" ;;
             esac
             return 0 ;;
+        pvesm)   # every other storage type, as PVE itself reports it (Ceph: the pool's share of the cluster's free space)
+            read -r c d < <(pvesm status --storage "$2" 2>/dev/null | awk 'NR==2 {print $3, ($4 > 0 ? sprintf("%.1f", $5 * 100 / $4) : "")}')
+            if [ "$c" != active ] || [ -z "$d" ]; then POOL_MSG="storage $2: no usage reported (${c:-not found})"; return 0; fi
+            POOL_MSG="storage $2 used=${d}%"
+            case $(pct_level "$d" "$STORAGE_WARN_PCT" "$STORAGE_MAX_PCT") in
+                over) return 1 ;;
+                warn) POOL_WARN="storage $2 at ${d}% (warning from ${STORAGE_WARN_PCT}%, updates refused from ${STORAGE_MAX_PCT}%)" ;;
+            esac
+            return 0 ;;
         *) POOL_MSG="storage type $2: no pool guard"; return 0 ;;
     esac
 }
-# storage_pool_spec STORAGE_ID -> "lvmthin vg/pool" | "zfs pool" | "none <type>"
+# storage_pool_spec STORAGE_ID -> "lvmthin vg/pool" | "zfs pool" | "pvesm STORAGE_ID" (any other type) | "none <type>"
 storage_pool_spec() {
     pvesh get "/storage/$1" --output-format json 2>/dev/null | python3 -I -c 'import json,sys
 try: d=json.load(sys.stdin)
@@ -354,8 +365,20 @@ except Exception: print("none unknown"); sys.exit()
 t=d.get("type")
 if t=="lvmthin": print("lvmthin", d["vgname"]+"/"+d["thinpool"])
 elif t=="zfspool": print("zfs", d["pool"].split("/")[0])
-else: print("none", t or "unknown")'
+elif t and t != "pbs": print("pvesm", d.get("storage") or sys.argv[1])
+else: print("none", t or "unknown")' "$1"
 }
+# zfs_storage_dataset STORAGE_ID -> the dataset a zfspool storage keeps its volumes in (e.g. rpool/data)
+zfs_storage_dataset() {
+    pvesh get "/storage/$1" --output-format json 2>/dev/null | python3 -I -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit()
+if d.get("type")=="zfspool": print(d.get("pool",""))'
+}
+# storage_type STORAGE_ID -> PVE storage type (dir, lvmthin, zfspool, rbd, pbs, ...), empty if unknown
+storage_type() { pvesh get "/storage/$1" --output-format json 2>/dev/null | python3 -I -c 'import json,sys
+try: print(json.load(sys.stdin).get("type",""))
+except Exception: pass'; }
 # guest_storages ID -> unique storage ids of rootfs/mpN volumes (bind mounts skipped)
 guest_storages() {
     g_cfg "$1" | grep -v 'media=cdrom' |

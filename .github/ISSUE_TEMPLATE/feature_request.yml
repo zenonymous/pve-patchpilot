@@ -1,0 +1,16 @@
+name: Feature or setup request
+description: Support for something you use (a storage type, guest OS, app, notification service, ...)
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like pve-patchpilot to do?
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup (optional)
+      description: Output of `pve-patchpilot doctor --report`, if it helps.
+      render: text

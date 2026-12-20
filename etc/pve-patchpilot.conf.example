@@ -35,6 +35,10 @@ THIN_MAX_DATA_PCT=90        # refuse to snapshot/update above this thin-pool usa
 THIN_MAX_META_PCT=80
 THIN_WARN_DATA_PCT=80       # notice (no refusal) from this usage; repeated at most every NOTIFY_REPEAT_DAYS
 THIN_WARN_META_PCT=70
+ZFS_MAX_CAP_PCT=85          # zpool capacity (ZFS slows down when nearly full)
+ZFS_WARN_CAP_PCT=75
+STORAGE_MAX_PCT=92          # any other storage (directory/qcow2, NFS, CIFS, Ceph, ...), usage as `pvesm status` shows it
+STORAGE_WARN_PCT=85
 FSTRIM=1                    # containers: `pct fstrim` right before each snapshot (0 = off; per guest in guests.d)
 VZDUMP_STORAGE=local        # fallback only if a guest's storage cannot snapshot
 VZDUMP_NOTES_PREFIX="pve-patchpilot "  # notes of those fallback backups; only backups with these notes are pruned or rolled back

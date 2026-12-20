@@ -1,0 +1,68 @@
+# Compatibility
+
+What pve-patchpilot supports, what has been tested, and what it refuses or skips.
+
+- ✅ **tested**: covered by `tests/e2e.sh` on a real Proxmox VE host (throwaway guests), or by the built-in self-test
+  named in the notes. Unit tests run in CI for everything.
+- 🟡 **should work**: the code handles it, but there is no recorded run on a real host yet. A report (working or not)
+  is very welcome: see [Reporting your setup](#reporting-your-setup).
+- ⚠️ partly / with a manual step · ⛔ not supported, refused or skipped
+
+## Host
+
+| | Status | Notes |
+|---|---|---|
+| Proxmox VE 9 (Debian trixie) | ✅ tested | developed on it; unit tests run on trixie in CI |
+| Proxmox VE 8 (Debian bookworm) | 🟡 should work | unit tests run on bookworm in CI; no real host run yet |
+| Single node | ✅ tested | |
+| Cluster node | ⛔ refused | every run exits 3 unless `ALLOW_CLUSTER=1` / `--allow-cluster`; host reboots affect quorum |
+| Weekly host `full-upgrade` | ✅ tested | never a PVE major (that is detected and reported) |
+| Host root snapshot + automatic rollback | 🟡 root on LVM (default ext4/xfs install); self-test: `host --test-root-snapshot all` | needs free space in the volume group and no separate `/boot`; ZFS or Btrfs root: no snapshot (the upgrade still runs, with the post-boot check, but without automatic rollback) |
+| Kernel trial (new kernel booted once first) | 🟡 UEFI + GRUB; self-test: `host --test-kernel-trial` | one-time setup: `host --setup-kernel-trial`. Refused on hosts that boot with `proxmox-boot-tool` (typical for ZFS root); legacy BIOS: not available |
+
+## Guest storage
+
+| | Snapshot + automatic rollback | Pool-full guard | Rehearsal (`REHEARSE=1`) |
+|---|---|---|---|
+| LVM-thin | ✅ tested | ✅ data + metadata | ✅ tested |
+| ZFS (zfspool) | 🟡 should work (PVE snapshots) | ✅ zpool capacity | ⛔ not yet |
+| Ceph RBD | 🟡 should work (PVE snapshots) | ⛔ no check | ⛔ |
+| qcow2 on directory / NFS / CIFS | 🟡 should work (PVE snapshots) | ⛔ no check | ⛔ |
+| Raw on directory, LVM (thick), other non-snapshot storage | ⚠️ vzdump backup to `VZDUMP_STORAGE` instead; rollback is manual (the restore command is reported) | | ⛔ |
+
+`pve-patchpilot doctor` says per guest whether PVE can snapshot its storage.
+
+## Guests
+
+| | Status | Notes |
+|---|---|---|
+| Debian, Ubuntu containers (apt) | ✅ tested | security-only mode, bisect of a bad update, quarantine, vendor majors held |
+| AlmaLinux / Rocky / Fedora containers (dnf, yum) | ✅ tested (AlmaLinux) | security-only mode where the repos publish advisories |
+| Alpine containers (apk, OpenRC) | ✅ tested | no security-only mode (full update instead) |
+| Linux VMs with the QEMU guest agent | ✅ tested (Debian) | the agent must be enabled in PVE and running in the VM; VMs without it are skipped |
+| Other Linux (Arch, openSUSE, Void, Gentoo, NixOS, ...) | ⚠️ OS not updated | a notice and a `doctor` error say so; snapshots, apps and health checks still run |
+| Windows VMs | ⛔ skipped | Windows Update's job; a notice once, tag `patchpilot-exclude` to silence it |
+| `release-upgrade` (distribution upgrade) | Debian containers only | never automatic |
+| Health: systemd, OpenRC | ✅ | other init systems: only the fingerprint (ports, containers, web) and your `CHECKS` |
+
+## Apps inside guests
+
+| | Status |
+|---|---|
+| Docker Compose stacks (`compose:<dir>`) | ✅ tested (e2e `docker`) |
+| Version pins in a compose `.env` (`pin:...`, Immich preset) | 🟡 unit-tested |
+| community-scripts helper apps (`helper`) | 🟡 unit-tested against real script formats |
+| Pi-hole (`pihole`) | 🟡 unit-tested |
+| Podman / Quadlet | ⛔ not yet |
+| Docker without Compose, Snap, Flatpak | ⛔ not handled (OS packages around them are) |
+
+## Notifications
+
+ntfy (also self-hosted), Proxmox VE's own notification system (mail, Gotify, webhooks, ... as configured in PVE), a JSON
+webhook, and dead-man's-switch pings (healthchecks.io-style, Uptime Kuma push).
+
+## Reporting your setup
+
+Run `pve-patchpilot doctor --report` and paste its output into an issue. It contains only categories and counts:
+versions, boot type, root filesystem type, storage *types*, guest OS families and which features are on. No host or
+guest names, IDs, IP addresses, storage names, URLs or tokens. Read it before you paste it anyway.

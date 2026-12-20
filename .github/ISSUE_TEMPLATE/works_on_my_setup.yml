@@ -1,0 +1,30 @@
+name: Works (or not) on my setup
+description: Tell us pve-patchpilot ran on a setup the compatibility list marks as untested
+labels: [compatibility]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [docs/compatibility.md](../blob/main/docs/compatibility.md) marks some setups 🟡 *should work*: they are
+        handled in the code but nobody has reported a real run. A short report moves them to tested (or gets them fixed).
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options: [Worked, Worked with problems, Did not work]
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Output of `pve-patchpilot doctor --report`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you run, and what happened?
+      description: e.g. "a week of nightly runs, one rollback after a failed update", or "host --test-root-snapshot all"
+    validations:
+      required: true
