@@ -6,6 +6,11 @@ First public cut of what ran privately as `autoupdate` since 2026-11-28. Develop
 unit tests (`make test`), release tests (`make release-test`) and end-to-end tests on real throwaway guests
 (`tests/e2e.sh`: Debian, AlmaLinux, Alpine, a VM, a non-snapshot storage, bisect, rehearsals, release upgrades).
 
+**Clusters**
+- Per-node mode (`ALLOW_CLUSTER=1`): each node updates its own guests and skips HA-managed ones. A host reboot needs
+  quorum without this node, no HA resource running on it (unless `shutdown_policy=migrate`) and a cluster-wide reboot
+  lock in `/etc/pve`, so nodes reboot one at a time (`CLUSTER_LOCK_WAIT_MIN`, `CLUSTER_LOCK_MAX_H`). See docs/cluster.md.
+
 **Updating guests**
 - Snapshot, update (apt, dnf/yum, apk; security-only mode), apps (Docker Compose, version pins with policy/cooldown/
   release-note scan, community helper scripts on a commit cooldown, Pi-hole), health check, automatic rollback.

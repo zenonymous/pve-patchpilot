@@ -1571,5 +1571,62 @@ eq "migrate: config + old names pinned, guests.d and state copied, state dir sta
    "$(ROOT=$MR "$HERE/../tools/migrate-from-autoupdate.sh" --apply >/dev/null 2>&1; echo $?)|$(grep -cE '^(SNAP_PREFIX|TAG_PREFIX|VZDUMP_NOTES_PREFIX)=' "$MR/etc/pve-patchpilot/pve-patchpilot.conf")|$([ -e "$MR/etc/pve-patchpilot/guests.d/100.conf" ] && echo yes)|$([ -e "$MR/var/lib/pve-patchpilot/last-run-guests.json" ] && echo yes)|$(stat -c %a "$MR/var/lib/pve-patchpilot")|$(stat -c %a "$MR/etc/pve-patchpilot/pve-patchpilot.conf")"
 rm -rf "$MR"
 
+echo "== cluster: per-node mode"
+PVECM3='Quorum information
+------------------
+Quorate:          Yes
+
+Votequorum information
+----------------------
+Expected votes:   3
+Highest expected: 3
+Total votes:      3
+Quorum:           2  
+Flags:            Quorate 
+
+Membership information
+----------------------
+    Nodeid      Votes Name
+0x00000001          1 192.0.2.11 (local)
+0x00000002          1 192.0.2.12
+0x00000003          1 192.0.2.13'
+eq "quorum_spare: 3 nodes up -> one may reboot" "ok 3 2 1|0" "$(quorum_spare <<<"$PVECM3")|$?"
+eq "quorum_spare: 3 nodes, one already down -> no" "no 2 2 1|1" "$(sed -e 's/^Total votes:      3/Total votes:      2/' -e '/0x00000003/d' <<<"$PVECM3" | quorum_spare)|$?"
+eq "quorum_spare: 2 nodes -> no; with a QDevice vote -> ok" "no 2 2 1|ok 3 2 1" \
+   "$(sed -e 's/Total votes:      3/Total votes:      2/' <<<"$PVECM3" | quorum_spare)|$(sed -e 's/0x00000003          1 192.0.2.13/0x00000000          1 Qdevice/' <<<"$PVECM3" | quorum_spare)"
+eq "quorum_spare: two_node (quorum 1) -> ok" "ok 2 1 1" "$(sed -e 's/Total votes:      3/Total votes:      2/' -e 's/^Quorum:           2/Quorum:           1/' -e 's/Flags:            Quorate/Flags:            2Node Quorate WaitForAll/' <<<"$PVECM3" | quorum_spare)"
+eq "quorum_spare: not quorate / garbage -> no" "no 3 2 1|no ? ? ?" "$(sed -e 's/Quorate:          Yes/Quorate:          No/' -e 's/Flags:            Quorate/Flags:/' <<<"$PVECM3" | quorum_spare)|$(echo nonsense | quorum_spare)"
+eq "ha_guest_ids" "100 101" "$(printf 'vm: 100\n\tstate started\n\nct: 101\n\tgroup g1\n' | ha_guest_ids | paste -sd' ')"
+eq "ha_started_on" "vm:100" "$(printf 'quorum OK\nmaster pve1 (active, x)\nservice vm:100 (pve1, started)\nservice ct:101 (pve1, stopped)\nservice vm:102 (pve2, started)\n' | ha_started_on pve1)"
+eq "ha_migrates_on_shutdown" "0 1" "$(echo 'ha: shutdown_policy=migrate' | ha_migrates_on_shutdown; echo -n "$? "; echo 'keyboard: en-us' | ha_migrates_on_shutdown; echo $?)"
+cl() { ( log() { echo "LOG $*"; }; NODE=$1; shift; "$@" ) 2>&1; }
+eq "lock: pve1 takes it, pve2 is refused, pve2 can't release it" "0|1|node pve1 hold|pve1" \
+   "$(cl pve1 cluster_lock_take; echo -n "$?|"; ( NODE=pve2; cluster_lock_take; echo -n "$?|${CLUSTER_WHY:0:14}|" ); cl pve2 cluster_lock_release >/dev/null; cut -d' ' -f1 "$(CLUSTER_LOCK_DIR)/owner")"
+eq "lock: pve1 takes it again (idempotent), releases it" "0|gone" "$(cl pve1 cluster_lock_take; echo -n "$?|"; cl pve1 cluster_lock_release >/dev/null; [ -e "$(CLUSTER_LOCK_DIR)" ] || echo gone)"
+mkdir -p "$(CLUSTER_LOCK_DIR)"; echo "pve3 $(( $(date +%s) - 7*3600 ))" >"$(CLUSTER_LOCK_DIR)/owner"
+eq "lock: a stale one (7h > CLUSTER_LOCK_MAX_H) is taken over" "0|pve1|1" "$( (NODE=pve1; log() { echo "$*" >>"$PP_STATE_DIR/l"; }; cluster_lock_take; echo -n "$?|$(cut -d' ' -f1 "$(CLUSTER_LOCK_DIR)/owner")|$(grep -c 'taking over' "$PP_STATE_DIR/l")"; cluster_lock_release) )"
+rm -f "$PP_STATE_DIR/l"
+crc() { ( NODE=pve1; log() { :; }; pvecm() { printf '%s\n' "$PVECM"; }; ha-manager() { printf '%s\n' "$HAS"; }
+          cluster_reboot_check; echo "$?|${CLUSTER_WHY:0:40}|$([ -e "$(CLUSTER_LOCK_DIR)" ] && echo locked)"; cluster_lock_release >/dev/null ) }
+eq "reboot check: quorum to spare, no HA -> ok, takes the lock" "0||locked" "$(PVECM=$PVECM3 HAS="" DRY_RUN=0 crc)"
+eq "reboot check: dry run -> ok, no lock" "0||" "$(PVECM=$PVECM3 HAS="" DRY_RUN=1 crc)"
+eq "reboot check: would lose quorum -> deferred" "1|the cluster would lose quorum while this|" "$(PVECM=$(sed 's/Total votes:      3/Total votes:      2/' <<<"$PVECM3") HAS="" DRY_RUN=0 crc)"
+eq "reboot check: HA started here, no migrate policy -> deferred" "1|HA resources run on this node (vm:100) a|" "$(PVECM=$PVECM3 HAS='service vm:100 (pve1, started)' DRY_RUN=0 crc)"
+echo 'ha: shutdown_policy=migrate' >"$PP_PVE_DIR/datacenter.cfg"
+eq "reboot check: HA started here + shutdown_policy=migrate -> ok" "0||locked" "$(PVECM=$PVECM3 HAS='service vm:100 (pve1, started)' DRY_RUN=0 crc)"
+rm -f "$PP_PVE_DIR/datacenter.cfg"
+mkdir -p "$(CLUSTER_LOCK_DIR)"; echo "pve2 $(date +%s)" >"$(CLUSTER_LOCK_DIR)/owner"
+eq "reboot check: pve2 holds the lock and frees it while pve1 waits -> ok" "0|pve1|1" \
+   "$( (NODE=pve1; W=$(mktemp); log() { echo "$*" >>"$W"; }; pvecm() { printf '%s\n' "$PVECM3"; }; ha-manager() { :; }
+        sleep() { rm -rf "$(CLUSTER_LOCK_DIR)"; }; DRY_RUN=0; cluster_reboot_check; echo -n "$?|$(cut -d' ' -f1 "$(CLUSTER_LOCK_DIR)/owner")|$(grep -c 'waiting for' "$W")"; rm -f "$W"; cluster_lock_release) )"
+mkdir -p "$(CLUSTER_LOCK_DIR)"; echo "pve2 $(date +%s)" >"$(CLUSTER_LOCK_DIR)/owner"
+eq "reboot check: lock still held after CLUSTER_LOCK_WAIT_MIN -> deferred" "1|node pve2 holds" \
+   "$( (NODE=pve1; log() { :; }; pvecm() { printf '%s\n' "$PVECM3"; }; ha-manager() { :; }; sleep() { :; }; CLUSTER_LOCK_WAIT_MIN=0 DRY_RUN=0
+        cluster_reboot_check; echo "$?|${CLUSTER_WHY:0:15}") )"
+rm -rf "$PP_PVE_DIR/pve-patchpilot"
+mkdir -p "$PP_PVE_DIR/ha"; printf 'ct: 101\n\tstate started\n' >"$PP_PVE_DIR/ha/resources.cfg"
+eq "is_ha_guest" "0 1" "$(is_ha_guest 101; echo -n "$? "; is_ha_guest 102; echo $?)"
+rm -rf "$PP_PVE_DIR/ha" "$PP_PVE_DIR/pve-patchpilot"
+
 echo; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]

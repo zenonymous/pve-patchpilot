@@ -61,8 +61,18 @@ doctor_main() {
     [ "$(id -u)" = 0 ] && ok "running as root" || bad "not running as root" "run as root on the PVE host"
     if command -v pveversion >/dev/null; then ok "$(pveversion | head -n 1)"; else bad "pveversion not found: not a Proxmox VE host"; fi
     if is_cluster_node; then
-        if [ "$ALLOW_CLUSTER" = 1 ]; then warn "cluster node, ALLOW_CLUSTER=1: HA, migration and quorum are not handled"
-        else bad "cluster node: every run refuses (exit 3)" "single nodes only; ALLOW_CLUSTER=1 if you accept the risk"; fi
+        if [ "$ALLOW_CLUSTER" = 1 ]; then
+            ok "cluster node, per-node mode (ALLOW_CLUSTER=1): only this node's guests are updated"
+            q=$(pvecm status 2>/dev/null | quorum_spare); read -r qv qt qq ql <<<"$q"
+            if [ "$qv" = ok ]; then ok "quorum survives this node rebooting ($qt votes, $qq needed, this node $ql)"
+            else warn "host reboots are deferred: the cluster would lose quorum without this node ($qt votes, $qq needed, this node $ql)" "add a node or a QDevice (pvecm qdevice setup)"; fi
+            hag=$(ha_guest_ids <"$PP_PVE_DIR/ha/resources.cfg" 2>/dev/null | paste -sd' ')
+            [ -n "$hag" ] && info "HA-managed guests are skipped: $hag"
+            has=$(ha-manager status 2>/dev/null | ha_started_on "$NODE")
+            if [ -n "$has" ] && ! ha_migrates_on_shutdown <"$PP_PVE_DIR/datacenter.cfg" 2>/dev/null; then
+                warn "host reboots are deferred while HA resources run here ($has)" "datacenter.cfg: ha: shutdown_policy=migrate"; fi
+            if [ -r "$(CLUSTER_LOCK_DIR)/owner" ]; then info "cluster reboot lock held by: $(cut -d' ' -f1 "$(CLUSTER_LOCK_DIR)/owner")"; fi
+        else bad "cluster node: every run refuses (exit 3)" "per-node mode: ALLOW_CLUSTER=1 (docs/cluster.md)"; fi
     else ok "single node (not in a cluster)"; fi
     for t in curl:curl python3:python3 dig:bind9-dnsutils nc:netcat-openbsd; do
         command -v "${t%%:*}" >/dev/null && continue

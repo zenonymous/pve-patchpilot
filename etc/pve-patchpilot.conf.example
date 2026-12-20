@@ -63,7 +63,10 @@ IMMICH_ACK=""               # = PIN_ACK_IMMICH_VERSION. After reviewing flagged 
 # --- host ---
 HOST_REBOOT=1               # reboot automatically when a newer kernel is installed
 NEXT_DEBIAN_CODENAME=""     # "" = derive from the host (trixie -> forky); set a codename to override
-ALLOW_CLUSTER=0             # 1 (or --allow-cluster): also run on a PVE cluster node (not designed for HA/quorum)
+ALLOW_CLUSTER=0             # 1 (or --allow-cluster): run on a cluster node in per-node mode: this node's guests only,
+                            # HA guests skipped, host reboots only with quorum to spare, one node at a time (docs/cluster.md)
+#CLUSTER_LOCK_WAIT_MIN=90   # wait this long while another node holds the cluster reboot lock, then defer
+#CLUSTER_LOCK_MAX_H=6       # take over a reboot lock older than this (its node never came back)
 
 # --- health, evidence, GUI (all can also be set per guest) ---
 FINGERPRINT=1               # zero-config health check: TCP ports, enabled services, containers and web ports that worked
