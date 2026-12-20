@@ -31,7 +31,7 @@ jobs:
     container: debian:${{ matrix.debian }}
     steps:
       - name: Tools
-        run: apt-get update -qq && apt-get install -y -qq shellcheck python3 bc make git procps >/dev/null
+        run: apt-get update -qq && apt-get install -y -qq shellcheck python3 bc make git procps curl >/dev/null
       - uses: actions/checkout@v4
       - name: Lint, unit tests, release tests
         run: |
