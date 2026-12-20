@@ -142,6 +142,7 @@ host_snap_rollback() {
     notify "pve host: ROLLING BACK ($(hostname))" high rotating_light \
         "The check after the update failed: $reason"$'\n'"The root filesystem is merged back to its pre-update state; rebooting now. Host updates will be on hold afterwards."
     sleep 5
+    KEEP_CLUSTER_LOCK=1   # cluster: the reboot lock stays ours until the post-boot check after the rollback
     systemctl reboot
     exit 0
 }
@@ -294,6 +295,8 @@ esac
 
 # ---------- post-boot verification ----------
 if [ "$POST_BOOT" = 1 ]; then
+    # cluster: the check is done when this exits (unless it rolls back and reboots again): free the reboot lock
+    is_cluster_node && trap '[ "${KEEP_CLUSTER_LOCK:-0}" = 1 ] || cluster_lock_release' EXIT
     if [ -r "$MARKER" ]; then
         EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" TEST=""
         TRIAL_KERNEL="" OLD_KERNEL=""
@@ -572,6 +575,10 @@ if [ "$need_reboot" = 1 ]; then
     elif ! busy_wait; then
         body+="reboot needed ($why) but a vzdump backup was still running after ${REBOOT_BUSY_WAIT_MIN:-60} min; deferred to next run"$'\n'
         [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback (the kernel trial still applies)"$'\n'
+    elif is_cluster_node && ! cluster_reboot_check; then
+        body+="reboot needed ($why) but deferred to the next run: $CLUSTER_WHY"$'\n'
+        [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback (the kernel trial still applies)"$'\n'
+        [ "$prio" = low ] && prio=default
     else
         do_reboot=1; body+="REBOOTING: $why"$'\n'
         noboot=""

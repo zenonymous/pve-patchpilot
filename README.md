@@ -21,7 +21,7 @@ Major versions and distribution upgrades are never done automatically; you get t
 | **Protect the data** | Data checks (`CANARIES`): counts that must not drop during an update, such as Immich's photos, Pi-hole's blocklists, Jellyfin's library or files in a folder. A "successful" update that loses data is rolled back like any other failure. |
 | **Find the culprit** | When an OS update breaks a guest (apt, dnf), it doesn't just give up: it retries with halves of the updates (~8 rounds for 100 packages) until it knows which package did it, installs all the others, and holds that one version back on **every** guest for 14 days or until a newer version appears. One bad package no longer leaves your guests unpatched. |
 | **Roll back** | Any failed check: `pct rollback` to the pre-update snapshot, restart, check again. The evidence is kept first: a diagnostics bundle (what broke, logs, package diff) and, on LVM-thin, a snapshot of the broken state that `pve-patchpilot inspect` copies into an offline guest for debugging. |
-| **Stay safe** | Refuses when the thin pool / zpool is nearly full, skips locked guests, never touches majors or distro releases, refuses on cluster nodes, updates the guests serving your DNS last. |
+| **Stay safe** | Refuses when the thin pool / zpool is nearly full, skips locked guests, never touches majors or distro releases, reboots cluster nodes one at a time and only with quorum to spare, updates the guests serving your DNS last. |
 | **Host** | Weekly `full-upgrade` of the PVE host, reboot only for a new kernel, post-boot verification. Protected PVE packages are never removed. On the default LVM layout `/` is snapshotted first: if the host isn't healthy after the reboot, it rolls itself back and holds further host updates. On UEFI, a new kernel is booted once first (firmware `BootNext`) and only becomes the default if the host is healthy on it; a kernel that panics or doesn't boot falls back to the old one by itself. |
 | **Watch the setup** | Backups: which guests have one, how old, made by which job, and where data exists in one place only; restore drills prove a backup actually restores and boots (an offline copy, checked against the live guest). Links: config references to LAN addresses that stopped answering, explained (the old address of a guest, a network the host isn't on). Addresses: a guest whose DHCP address moved. Space: what each snapshot really costs, and when the thin pool fills up at the current rate. |
 | **Remember** | Each guest's `/etc` and app configs go into a local git repository before and after every update (secrets masked), so "what changed since it last worked, and who changed it" has an answer. |
@@ -36,7 +36,7 @@ new major version, edit your `docker-compose.yml`, or delete snapshots and backu
 ## Requirements
 The full list of what is tested, what should work and what is skipped: [docs/compatibility.md](docs/compatibility.md).
 
-- Proxmox VE 9 (8.x will likely work but is untested), single node (cluster nodes are refused unless you opt in), run as root on the host.
+- Proxmox VE 9 (8.x will likely work but is untested), single node, or a cluster node in per-node mode ([docs/cluster.md](docs/cluster.md), opt-in), run as root on the host.
 - Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken (to `VZDUMP_STORAGE`,
   a Proxmox Backup Server storage works) and rollback is manual. Updates are refused when the storage is nearly full:
   thin pool / zpool limits, and `pvesm status` usage for every other storage type.
