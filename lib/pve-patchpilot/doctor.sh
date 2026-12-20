@@ -351,6 +351,12 @@ doctor_guest() { # id -> one line per guest, sub-lines for issues
         fi
         t="health: ${init:-?} units"; [ "$FINGERPRINT" = 1 ] && t+=" + fingerprint"; [ "$checks" -gt 0 ] && t+=" + $checks check(s)"
         f=$(outdated_report "$id"); [ -n "$f" ] && issues+=("still runs replaced code: $f (the next update run restarts it; RESTART_OUTDATED)")
+        # compose apps configured: can they be updated with this guest's container engine (Docker / Podman)?
+        if [ -r "$PP_CONF_DIR/guests.d/$id.conf" ] && grep -qE '^APPS=.*(compose|pin|immich):' "$PP_CONF_DIR/guests.d/$id.conf"; then
+            COMPOSE_ENGINE_ID=""
+            if ! compose_check "$id"; then issues+=("compose apps are not updated: $COMPOSE_WHY"); lvl=bad
+            elif [[ $COMPOSE_ENGINE == podman* ]]; then t+=", Podman"; fi
+        fi
     else
         t="stopped: updated by the monthly run"; [ "$mode" = notify ] && t="stopped, notify-only: not started"
     fi

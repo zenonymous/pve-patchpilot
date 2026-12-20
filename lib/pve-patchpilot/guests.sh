@@ -70,8 +70,46 @@ notice() { # key text [urgent] -> deduplicated notify-only item; "urgent" ones a
 # ---------- guest helpers ----------
 GSH_ENV=(PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
          LANG=C.UTF-8 LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a APT_LISTCHANGES_FRONTEND=none TERM=dumb)
+# ---- Podman: guest scripts are written for the docker CLI. In a guest with Podman and no usable Docker, a `docker`
+# that runs podman is put first on PATH (in /run: a tmpfs, never part of a snapshot) and DOCKER_HOST points at
+# podman.socket, so `docker compose` reaches Podman's compose provider. Only docker-compose as that provider is
+# compatible (podman-compose lacks `ls`, `ps -a`, `pull -q`, `config --images/--format json`): compose_check says so.
+# "usable Docker" = a docker CLI that is not Podman's wrapper, with a daemon to talk to (which may be Podman's API).
+DOCKER_REAL_SH='command -v docker >/dev/null 2>&1 && ! docker --version 2>/dev/null | grep -qi podman && { [ -n "${DOCKER_HOST:-}" ] || [ -S /var/run/docker.sock ]; }'
+PODMAN_SHIM_SH="if command -v podman >/dev/null 2>&1 && ! { $DOCKER_REAL_SH; }; then
+    ppd=\${PP_SHIM_DIR:-/run/pve-patchpilot/podman-shim}
+    [ -x \"\$ppd/docker\" ] || { mkdir -p \"\$ppd\" && printf '#!/bin/sh\\nexec podman \"\$@\"\\n' >\"\$ppd/docker\" && chmod 755 \"\$ppd/docker\"; } 2>/dev/null
+    PATH=\$ppd:\$PATH; export PATH PODMAN_COMPOSE_WARNING_LOGS=false
+    [ -n \"\${DOCKER_HOST:-}\" ] || { [ -S /run/podman/podman.sock ] && export DOCKER_HOST=unix:///run/podman/podman.sock; }
+fi
+"
+# compose_engine_sh -> guest script printing: docker | podman <docker-compose|podman-compose|none|other> <socket|no-socket> | none
+COMPOSE_ENGINE_SH="if $DOCKER_REAL_SH; then echo docker; exit 0; fi
+command -v podman >/dev/null 2>&1 || { echo none; exit 0; }
+p=\$(PODMAN_COMPOSE_WARNING_LOGS=true podman compose version 2>&1 | sed -n 's/.*external compose provider \"\\([^\"]*\\)\".*/\\1/p' | head -n 1)
+s=no-socket; { [ -n \"\${DOCKER_HOST:-}\" ] || [ -S /run/podman/podman.sock ]; } && s=socket
+case \$p in *podman-compose*) p=podman-compose ;; *docker-compose*) p=docker-compose ;; '') p=none ;; *) p=other ;; esac
+echo \"podman \$p \$s\""
+# compose_verdict ENGINE-LINE -> rc 0 if compose apps can be updated; otherwise rc 1 and COMPOSE_WHY   (pure, unit-tested)
+compose_verdict() {
+    COMPOSE_WHY=""
+    case $1 in
+        docker|"podman docker-compose socket") return 0 ;;
+        "podman docker-compose no-socket") COMPOSE_WHY="Podman's API socket is off, which its compose provider (docker-compose) needs: systemctl enable --now podman.socket" ;;
+        "podman podman-compose "*) COMPOSE_WHY="Podman uses podman-compose, which lacks options pve-patchpilot relies on (compose ls, ps -a, pull -q, config --format json): install docker-compose (Podman then uses it as its compose provider) and systemctl enable --now podman.socket" ;;
+        "podman none "*|"podman other "*) COMPOSE_WHY="Podman has no supported compose provider: install docker-compose and systemctl enable --now podman.socket" ;;
+        *) COMPOSE_WHY="no container engine found (docker or podman)" ;;
+    esac
+    return 1
+}
+# compose_check ID -> compose_verdict for the guest (detected once per guest and run)
+compose_check() {
+    if [ "${COMPOSE_ENGINE_ID:-}" != "$1" ]; then COMPOSE_ENGINE=$(gsh "$1" "$COMPOSE_ENGINE_SH" 2>/dev/null | tail -n 1); COMPOSE_ENGINE_ID=$1; fi
+    compose_verdict "$COMPOSE_ENGINE"
+}
 gsh() { # id script [args...] -- run a sh script inside the guest, stdin closed
     local id=$1 script=$2; shift 2
+    [[ $script == *docker* ]] && script=$PODMAN_SHIM_SH$script
     if [ "$(g_kind "$id")" = qemu ]; then gsh_qm "$id" "$script" "$@"; return; fi
     timeout --kill-after=30 "$GUEST_CMD_TIMEOUT" pct exec "$id" -- env "${GSH_ENV[@]}" \
         "${GSH_SHELL:-sh}" -c "$script" sh "$@" </dev/null
@@ -80,7 +118,7 @@ gsh() { # id script [args...] -- run a sh script inside the guest, stdin closed
 # default --timeout 30, returns early while the command keeps running. So: --timeout 0, the time limit enforced by
 # coreutils timeout *inside* the guest, and stdout/stderr/exit code taken from the JSON (qm_exec_unwrap).
 gsh_qm() {
-    local id=$1 script=$2 out; shift 2
+    local id=$1 script=$2 out; shift 2   # (gsh already added the Podman shim)
     out=$(timeout --kill-after=30 "$((GUEST_CMD_TIMEOUT + 60))" qm guest exec "$id" --timeout 0 -- \
         timeout --kill-after=30 "$GUEST_CMD_TIMEOUT" env "${GSH_ENV[@]}" "${GSH_SHELL:-sh}" -c "$script" sh "$@" </dev/null 2>&1) ||
         { printf 'qm guest exec failed: %s\n' "$out" >&2; return 125; }
@@ -994,6 +1032,12 @@ APP_LOG=""; APP_CHANGED=0
 app_step() {
     local id=$1 name=$2 app phase=$4 dir var repo policy cur plan action arg info latest inst out rc now target ack pre_changed
     app=$(normalise_app "$3")
+    case $app in compose:*|pin:*)   # Docker, or Podman with a compatible compose provider
+        if ! compose_check "$id"; then
+            notice "compose-engine:$GL$id" "$GL$id $name: its compose apps are not updated: $COMPOSE_WHY"
+            APP_LOG+="${app%%:*} ${app#*:}: skipped ($COMPOSE_ENGINE); "; return 2
+        fi ;;
+    esac
     case $app in
     pin:*)
         IFS=: read -r _ dir var repo policy <<<"$app"; policy=${policy:-minor}

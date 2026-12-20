@@ -41,6 +41,8 @@ The full list of what is tested, what should work and what is skipped: [docs/com
   a Proxmox Backup Server storage works) and rollback is manual. Updates are refused when the storage is nearly full:
   thin pool / zpool limits, and `pvesm status` usage for every other storage type.
 - VMs only with the QEMU guest agent enabled and running.
+- Compose apps: Docker with the compose plugin, or Podman with docker-compose as its compose provider and `podman.socket`
+  enabled ([docs/operations.md](docs/operations.md#podman-instead-of-docker)).
 - Guest OS packages via apt, dnf/yum or apk (Debian, Ubuntu, Fedora/RHEL family, Alpine, ...). A guest without one of
   these (Arch, openSUSE, ...) gets a notice that its OS is not updated; snapshots, apps and health checks still run.
   Windows VMs are skipped (Windows Update's job).

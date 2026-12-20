@@ -1707,5 +1707,35 @@ mkdir -p "$PP_PVE_DIR/ha"; printf 'ct: 101\n\tstate started\n' >"$PP_PVE_DIR/ha/
 eq "is_ha_guest" "0 1" "$(is_ha_guest 101; echo -n "$? "; is_ha_guest 102; echo $?)"
 rm -rf "$PP_PVE_DIR/ha" "$PP_PVE_DIR/pve-patchpilot"
 
+echo "== Podman (docker CLI shim + compose provider check)"
+eq "compose_verdict: docker, podman+docker-compose+socket -> ok" "0 0" "$(compose_verdict docker; echo -n "$? "; compose_verdict 'podman docker-compose socket'; echo $?)"
+eq "compose_verdict: no socket -> enable podman.socket" "1|1" "$(compose_verdict 'podman docker-compose no-socket'; echo "$?|$(grep -c 'enable --now podman.socket' <<<"$COMPOSE_WHY")")"
+eq "compose_verdict: podman-compose -> install docker-compose" "1|1" "$(compose_verdict 'podman podman-compose socket'; echo "$?|$(grep -c 'install docker-compose' <<<"$COMPOSE_WHY")")"
+eq "compose_verdict: no provider, nothing at all" "1 1|no container engine found (docker or podman)" "$(compose_verdict 'podman none no-socket'; echo -n "$? "; compose_verdict none; echo "$?|$COMPOSE_WHY")"
+gs() { ( g_kind() { echo lxc; }; timeout() { shift 2; "$@"; }; pct() { while [ "$1" != -c ]; do shift; done; printf '%s' "$2"; }; gsh 100 "$1" ) }
+eq "gsh: the shim only goes into scripts that use docker" "1|0" "$(gs 'docker ps' | grep -c 'podman-shim')|$(gs 'apt-get -s upgrade' | grep -c 'podman')"
+PS=$(mktemp -d); mkdir -p "$PS/bin" "$PS/shim"
+printf '#!/bin/sh\n[ "$1 $2" = "compose version" ] && echo ">>>> Executing external compose provider \\"/usr/bin/${FAKE_PROVIDER:-docker-compose}\\". Please see podman-compose(1)" >&2\necho "PODMAN $*"\n' >"$PS/bin/podman"
+chmod 755 "$PS/bin/podman"
+# the system's tools without any docker/podman of its own (CI runners have Docker in /usr/bin): only the stubs in $PS/bin count
+mkdir -p "$PS/sys"; for f in /usr/bin/* /bin/*; do n=${f##*/}; case $n in docker*|podman*) continue ;; esac; [ -e "$PS/sys/$n" ] || ln -s "$f" "$PS/sys/$n"; done
+# and the machine's own sockets don't count either (runners have a running Docker): they point into $PS, where there are none
+ps_run() { local c="$PODMAN_SHIM_SH$1"; c=${c//\/var\/run\/docker.sock/$PS/docker.sock}; c=${c//\/run\/podman\/podman.sock/$PS/podman.sock}
+           ( PATH=$PS/bin:$PS/sys; export PATH PP_SHIM_DIR=$PS/shim; sh -c "$c" ) 2>&1; }
+eq "shim: podman, no docker -> docker runs podman (also for xargs)" "PODMAN ps -q|PODMAN inspect x" "$(ps_run 'docker ps -q')|$(ps_run 'echo x | xargs docker inspect')"
+eq "shim: the docker wrapper it writes" '#!/bin/sh|exec podman "$@"' "$(paste -sd'|' "$PS/shim/docker")"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "Docker version 27.3.1"; exit 0; }\necho "DOCKER $*"\n' >"$PS/bin/docker"; chmod 755 "$PS/bin/docker"
+eq "shim: a real docker CLI with a daemon (DOCKER_HOST) is left alone" "DOCKER ps" "$(DOCKER_HOST=tcp://x:2375 ps_run 'docker ps')"
+eq "shim: a docker CLI without a daemon (Fedora's docker-compose brings one) -> podman" "PODMAN ps" "$(ps_run 'docker ps')"
+eq "engine: podman + docker-compose, no socket" "podman docker-compose no-socket" "$(ps_run "$COMPOSE_ENGINE_SH")"
+eq "engine: podman + podman-compose" "podman podman-compose no-socket" "$(FAKE_PROVIDER=podman-compose ps_run "$COMPOSE_ENGINE_SH")"
+eq "engine: real docker with a daemon" "docker" "$(DOCKER_HOST=tcp://x:2375 ps_run "$COMPOSE_ENGINE_SH")"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "podman version 5.2.0"; exit 0; }\nexec podman "$@"\n' >"$PS/bin/docker"
+eq "engine: podman-docker's wrapper is Podman, even with DOCKER_HOST" "podman docker-compose socket" "$(DOCKER_HOST=unix:///run/podman/podman.sock ps_run "$COMPOSE_ENGINE_SH")"
+rm -rf "$PS"
+eq "app_step: compose app on podman-compose -> skipped with a notice, rc 2" "2|compose /opt/app: skipped (podman podman-compose no-socket); |1" \
+   "$( (RUN_DIR=$(mktemp -d); log() { :; }; GL=CT; COMPOSE_ENGINE_ID=""; gsh() { echo 'podman podman-compose no-socket'; }; notify_due() { return 0; }
+        APP_LOG=""; app_step 102 beta compose:/opt/app apply; r=$?; echo "$r|$APP_LOG|$(grep -c 'install docker-compose' "$RUN_DIR/notices")"; rm -rf "$RUN_DIR") )"
+
 echo; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
