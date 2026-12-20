@@ -1,0 +1,13 @@
+#!/bin/bash
+# test stub: zfs list (snapshots: $STUB_ZFS_SNAPS, ';'-separated; datasets under -r: $STUB_ZFS_TREE) | get | snapshot | destroy
+# (snapshot/destroy are only logged to $PP_STATE_DIR/stub.log; rc from $STUB_ZFS_RC)
+case $1 in
+  list) case "$*" in
+          *"-t snapshot"*) [ -n "${STUB_ZFS_SNAPS:-}" ] && tr ';' '\n' <<<"$STUB_ZFS_SNAPS" ;;
+          *" -r "*) tr ';' '\n' <<<"${STUB_ZFS_TREE:-rpool/ROOT/pve-1}" ;;
+          *) echo "stub zfs: unsupported $*" >&2; exit 99 ;;
+        esac ;;
+  get) echo "${STUB_ZFS_ENC:-off}" ;;
+  snapshot|destroy) echo "ZFS-$(tr '[:lower:]' '[:upper:]' <<<"$1") $2" >>"$PP_STATE_DIR/stub.log"; exit "${STUB_ZFS_RC:-0}" ;;
+  *) echo "stub zfs: unsupported $*" >&2; exit 99 ;;
+esac

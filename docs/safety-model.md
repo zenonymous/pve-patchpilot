@@ -8,7 +8,9 @@ A guest is **skipped** (nothing changes) when:
 - it is a VM without a responding QEMU guest agent;
 - a storage pool behind any of its disks is over the limit: LVM-thin data ≥ `THIN_MAX_DATA_PCT` (90) or metadata ≥
   `THIN_MAX_META_PCT` (80), zpool capacity ≥ `ZFS_MAX_CAP_PCT` (85). A snapshot on a full thin pool can take every guest on it down;
-- the node is part of a cluster (unless `ALLOW_CLUSTER=1`).
+- the node is part of a cluster (unless `ALLOW_CLUSTER=1`: per-node mode, [cluster.md](cluster.md)). In that mode HA-managed
+  guests are skipped, and a host reboot needs quorum without this node, no HA resource running here (or
+  `shutdown_policy=migrate`) and the cluster-wide reboot lock.
 
 `MODE=notify` / `patchpilot-notify` guests are only checked and reported, never changed.
 
@@ -90,9 +92,9 @@ exactly that version for `QUARANTINE_DAYS` (14), or until a newer one appears. `
 `pve-patchpilot quarantine release <name>` installs it again on the next run.
 Not for Alpine (apk has no per-run exclude): those guests are rolled back as below.
 
-**Rehearsal (`REHEARSE=1`, containers on LVM-thin with apt/dnf, running guests):** before anything is installed, the real
+**Rehearsal (`REHEARSE=1`, guests on LVM-thin or ZFS with apt/dnf, running guests):** before anything is installed, the real
 guest only *downloads* its updates (`apt-get -d`, `dnf --downloadonly`) and pulls new Compose images. After the
-pre-update snapshot, a thin clone of that snapshot is created as a new, temporary container: no network (so no
+pre-update snapshot, a thin clone of that snapshot (LVM-thin snapshot or `zfs clone`) is created as a new, temporary container: no network (so no
 duplicate services, alerts or IP clashes), no bind mounts or devices (so no access to your real data), tagged so updates
 skip it. The clone boots, its own baseline is taken, the update is installed from the cache offline and the Compose
 stacks are started; then the same health checks run (failed units, fingerprint, Compose health; `CHECKS` and web
@@ -137,7 +139,36 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
     (`--rollback-root` or `--drop-root-snapshot`).
   **What a host rollback loses:** everything written to `/` after the snapshot, which includes `/etc/pve` changes (guest
   configs) and files in `/var/lib/vz` made during the upgrade window (minutes). Guest disks are not on `/` and are not
-  touched. ZFS/Btrfs roots: not yet (no snapshot, as before).
+  touched. Btrfs root: not supported (no snapshot, the upgrade still runs with the post-boot check).
+- **Host root snapshot on ZFS root** (`rpool/ROOT/pve-1` on `/`, UEFI with systemd-boot managed by `proxmox-boot-tool`,
+  which is what the PVE installer sets up for "ZFS (RAID0/1/...)" without Secure Boot). The same check after boot
+  decides; what differs:
+  - Snapshot: `zfs snapshot rpool/ROOT/pve-1@pve-patchpilot-pre-update`, the **root dataset only**. `rpool/data`
+    (guest disks), `rpool/var-lib-vz` (ISOs, templates, backups) and any other dataset are never snapshotted or
+    rolled back. A ZFS snapshot reserves no space: it grows with every block the upgrade rewrites, so the pool needs
+    `HOST_SNAP_MIN_GB` free and must be below 90 % full. `/boot` lives in the root dataset here, so the snapshot holds
+    the pre-update kernels and their modules; the EFI partitions are not backed up (they are rebuilt from `/boot`).
+  - Rollback: `/` can't be rolled back while it is mounted, so it happens during the next boot, in the initramfs. The
+    pre-update kernel, initrd and `/etc/kernel/cmdline` are copied out of the snapshot (`/.zfs/snapshot/...`) to every
+    EFI partition (`\EFI\pp-rollback\`) with a loader entry that boots `root=ZFS=rpool/ROOT/pve-1@pve-patchpilot-pre-update
+    rollback=on`; Debian's zfs-initramfs then runs `zfs rollback -Rf` on the dataset before mounting it. That entry is
+    booted **once**: through systemd-boot's one-shot variable (`LoaderEntryOneShot`), which the boot loader deletes
+    itself before starting it, so a rollback boot that fails can't repeat; a reset boots normally. A flag written
+    after the snapshot tells the check after that boot whether `/` really was rolled back. If it was: the entry and
+    the snapshot are removed and `proxmox-boot-tool refresh` puts the EFI partitions back in step with the rolled-back
+    `/boot` (the upgrade's new kernel disappears from them), then the usual hold. If it wasn't: hold, snapshot kept,
+    notification, never armed again by itself.
+  - `-R` also destroys snapshots of the root dataset taken *after* ours (only possible in the upgrade window).
+  - The failed boot's journal goes to every EFI partition (they are mounted only for that moment) and ends up in
+    `/var/lib/pve-patchpilot/evidence/`, as on LVM: the rollback erases the journal on `/`.
+  - Not done (no snapshot, logged; the upgrade still runs with the post-boot check): GRUB under `proxmox-boot-tool`
+    (Secure Boot on, or legacy BIOS), an encrypted root dataset, child datasets under the root dataset, a separate
+    `/boot`, EFI partitions without room for one more kernel + initrd.
+  - Verified on a real host (nested PVE 9.3.1 VM, ZFS RAID0, systemd-boot 257 via `proxmox-boot-tool`, one EFI
+    partition, 2026-12-20): `--check-root-snapshot`, `--test-root-snapshot all` (ALL PASSED), a real upgrade with a
+    new kernel (snapshot dropped after the good boot), a real upgrade whose check failed (rolled back to the
+    pre-update kernel and root, hold, notifications), and `--rollback-root` / `--drop-root-snapshot` by hand. Several EFI partitions (mirrored boot disks) use the same code
+    per partition but were not tested.
 - **Kernel trial boot** (UEFI, after the one-time `pve-patchpilot host --setup-kernel-trial`): a new kernel is not
   made the default by the upgrade. GRUB keeps booting the last good kernel (`GRUB_DEFAULT=saved`); the reboot after the
   upgrade uses the firmware's one-time `BootNext` to start the new kernel directly (its EFI stub, copied with its initrd
@@ -145,7 +176,18 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   reboot) or hangs and is reset, the firmware boots normally, i.e. the old kernel: the new one is held back until a
   newer one is installed, and you get a notification. This also covers a kernel that doesn't boot at all, which the
   root rollback can't. A kernel that hangs without panicking still needs a reset (power button or a watchdog).
-  Not with Secure Boot on, and not on hosts managed by `proxmox-boot-tool` (use its `kernel pin --next-boot`).
+  Not with Secure Boot on.
+- **Kernel trial with `proxmox-boot-tool` + systemd-boot** (ZFS-root installs): the setup adds `panic=30` to
+  `/etc/kernel/cmdline` and runs `proxmox-boot-tool refresh`; nothing else is installed. Before the reboot the previous
+  kernel is kept as the default with `proxmox-boot-tool kernel pin <previous>` (remembered as pve-patchpilot's own pin:
+  it is not mistaken for yours in the reboot decision) and the new kernel's entry is set as systemd-boot's one-shot
+  entry (`LoaderEntryOneShot`). Not `kernel pin --next-boot`: that changes the default in `loader.conf` and only a
+  service in the booted system reverts it, so a kernel that panics before that would be booted again and again. If the
+  check after boot passes, the pin is removed (or the new kernel pinned, when it isn't the newest installed one);
+  if the new kernel doesn't come up, the old one stays pinned and the new one is held as above.
+  Verified with `--test-kernel-trial` (ALL PASSED, including the deliberately broken trial: panic, back on the default
+  after 30 s) and a real upgrade on the host named above. GRUB under `proxmox-boot-tool` (Secure Boot, legacy BIOS):
+  refused by `--setup-kernel-trial`.
   Undo: `pve-patchpilot host --remove-kernel-trial`. Try it: `pve-patchpilot host --check-root-snapshot` (no
   reboot), `--test-root-snapshot all` (3 reboots, unattended, reports the result).
 - A new Proxmox VE major is reported, never installed.

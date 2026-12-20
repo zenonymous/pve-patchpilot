@@ -106,7 +106,10 @@ eq "guest_storages skips bind mounts" "local-lvm" "$(guest_storages 100 | paste 
 eq "storages multi" "local-lvm zfs1" "$(guest_storages 102 | paste -sd' ')"
 eq "spec lvmthin" "lvmthin pve/data" "$(storage_pool_spec local-lvm)"
 eq "spec zfs (pool root)" "zfs zfs1" "$(storage_pool_spec zfs1)"
-eq "spec dir" "none dir" "$(storage_pool_spec local)"
+eq "spec dir, nfs, rbd -> pvesm (generic guard)" "pvesm local|pvesm nfs1|pvesm ceph1" "$(storage_pool_spec local)|$(storage_pool_spec nfs1)|$(storage_pool_spec ceph1)"
+eq "spec pbs -> none (backups, not guest disks)" "none pbs" "$(storage_pool_spec pbs1)"
+eq "zfs_storage_dataset: full dataset; not zfs -> nothing" "zfs1/subvols|" "$(zfs_storage_dataset zfs1)|$(zfs_storage_dataset local)"
+eq "storage_type" "pbs|rbd|" "$(storage_type pbs1)|$(storage_type ceph1)|$(storage_type nope)"
 eq "spec missing" "none unknown" "$(storage_pool_spec nope)"
 THIN_POOL=""; THIN_MAX_DATA_PCT=90; THIN_MAX_META_PCT=80; ZFS_MAX_CAP_PCT=85
 STUB_LVS="83.4 3.0" STUB_ZPOOL_CAP=40 guest_pools_ok 102; eq "both pools fine" "0" "$?"
@@ -115,6 +118,12 @@ STUB_LVS="50 81"; guest_pools_ok 100; eq "lvm meta over 80 -> refuse" "1" "$?"
 STUB_LVS="50 3"; STUB_ZPOOL_CAP=86; export STUB_ZPOOL_CAP; guest_pools_ok 102; eq "zfs over 85 -> refuse" "1" "$?"
 eq "msg lists each storage" "local-lvm: thin pool pve/data data=50% meta=3%; zfs1: zpool zfs1 capacity=86%" "$THIN_MSG"
 unset STUB_LVS STUB_ZPOOL_CAP
+echo "== generic storage guard (pvesm status: directory/qcow2, NFS, CIFS, Ceph, ...)"
+STORAGE_MAX_PCT=92; STORAGE_WARN_PCT=85
+pool_ok pvesm nfs1; eq "pvesm 10% -> ok, no warning" "0|storage nfs1 used=10.0%|" "$?|$POOL_MSG|$POOL_WARN"
+STUB_PVESM_USED=87000000 pool_ok pvesm nfs1; eq "pvesm 87% -> warn, still ok" "0|storage nfs1 at 87.0% (warning from 85%, updates refused from 92%)" "$?|$POOL_WARN"
+STUB_PVESM_USED=93500000 pool_ok pvesm ceph1; eq "pvesm 93.5% -> refused" "1|storage ceph1 used=93.5%" "$?|$POOL_MSG"
+STUB_PVESM_STATE=inactive pool_ok pvesm nfs1; eq "inactive storage -> no guard, said so" "0|storage nfs1: no usage reported (inactive)" "$?|$POOL_MSG"
 THIN_POOL=pve/data; guest_pools_ok 102; eq "forced THIN_POOL ignores zfs" "thin pool pve/data data=83.4% meta=3.0%" "$THIN_MSG"; THIN_POOL=""
 echo "== pool early warning (THIN_WARN_* / ZFS_WARN_CAP_PCT)"
 eq "pct_level ok/warn/over/edges" "ok warn over warn over" "$(pct_level 79.9 80 90) $(pct_level 85.15 80 90) $(pct_level 90 80 90) $(pct_level 80 80 90) $(pct_level 95 90 90)"
@@ -1058,6 +1067,83 @@ eq "snap state: invalid (I attr)" "invalid" "$(printf '  pp-root-snap swi-I-s---
 eq "snap state: invalid (full)"   "invalid" "$(printf '  pp-root-snap swi-a-s--- 100.00\n' | snap_state)"
 eq "marker profile accepts the snapshot info keys" "0" "$(f=$(mktemp); printf 'SNAP_VG="pve"\nSNAP_CREATED="2026-11-30T14:00:00+01:00"\nKERNEL_BEFORE="7.0.14-31-pve"\nRUNNING_BEFORE="100 102"\nFAILED_BEFORE=""\nESP_BACKUP="/var/lib/pve-patchpilot/esp-backup.tar"\nREASON="kernel 7.0.15 instead of 7.0.14; pveproxy not running"\nTEST="fail"\n' >"$f"; python3 -I "$LIB/ppconf.py" marker "$f" >/dev/null; echo $?; rm -f "$f")"
 
+echo "== host root on ZFS (pure helpers)"
+eq "zfs root: dataset"                 "rpool/ROOT/pve-1" "$(echo 'rpool/ROOT/pve-1 zfs' | zfs_root_parse)"
+eq "zfs root: LVM root is not ZFS"     "" "$(echo '/dev/mapper/pve-root ext4' | zfs_root_parse)"
+eq "zfs root: booted from a snapshot"  "" "$(echo 'rpool/ROOT/pve-1@x zfs' | zfs_root_parse)"
+eq "zfs root: a bare pool is no root dataset" "" "$(echo 'rpool zfs' | zfs_root_parse)"
+eq "zfs snap state: none"     "none"     "$(printf 'rpool/ROOT/pve-1@daily\nrpool/ROOT/pve-1/x@pve-patchpilot-pre-update\n' | zfs_snap_state rpool/ROOT/pve-1)"
+eq "zfs snap state: snapshot" "snapshot" "$(printf 'rpool/ROOT/pve-1@daily\nrpool/ROOT/pve-1@pve-patchpilot-pre-update\n' | zfs_snap_state rpool/ROOT/pve-1)"
+eq "zfs snap state: no snapshots at all" "none" "$(zfs_snap_state rpool/ROOT/pve-1 </dev/null)"
+eq "zfs room: plenty"                  "55" "$(HOST_SNAP_MIN_GB=2 zfs_snap_room 60000000000 67000000000)"
+eq "zfs room: below HOST_SNAP_MIN_GB"  ""   "$(HOST_SNAP_MIN_GB=2 zfs_snap_room 1500000000 67000000000)"
+eq "zfs room: pool over 90 % full"     ""   "$(HOST_SNAP_MIN_GB=2 zfs_snap_room 50000000000 1000000000000)"
+eq "zfs room: unknown pool"            ""   "$(HOST_SNAP_MIN_GB=2 zfs_snap_room 0 0)"
+eq "zfs rollback cmdline" "root=ZFS=rpool/ROOT/pve-1@pve-patchpilot-pre-update boot=zfs quiet rollback=on" \
+   "$(echo 'root=ZFS=rpool/ROOT/pve-1 boot=zfs quiet' | zfs_rollback_cmdline rpool/ROOT/pve-1 pve-patchpilot-pre-update)"
+eq "zfs rollback cmdline: drops initrd= and an old rollback=" "root=ZFS=rpool/ROOT/pve-1@s boot=zfs rollback=on" \
+   "$(echo 'initrd=\EFI\x root=ZFS=rpool/ROOT/pve-1 rollback=no boot=zfs' | zfs_rollback_cmdline rpool/ROOT/pve-1 s)"
+eq "zfs rollback cmdline: other root -> nothing, rc 1" "|1" "$(echo 'root=ZFS=rpool/ROOT/pve-2 boot=zfs' | zfs_rollback_cmdline rpool/ROOT/pve-1 s; echo "|$?")"
+eq "zfs rollback cmdline: no prefix confusion" "|1" "$(echo 'root=ZFS=rpool/ROOT/pve-10 boot=zfs' | zfs_rollback_cmdline rpool/ROOT/pve-1 s; echo "|$?")"
+eq "cmdline_panic adds panic=30" "root=ZFS=rpool/ROOT/pve-1 boot=zfs panic=30" "$(echo 'root=ZFS=rpool/ROOT/pve-1 boot=zfs ' | cmdline_panic)"
+eq "cmdline_panic keeps a panic="  "root=x panic=10" "$(echo 'root=x panic=10' | cmdline_panic)"
+eq "sdboot entry" "title    T|version  7.0.1-1-pve|options  root=x|linux    /a|initrd   /b" "$(sdboot_entry T 7.0.1-1-pve root=x /a /b | paste -sd'|')"
+eq "marker profile accepts the ZFS + sdboot keys" "0" "$(f=$(mktemp); printf "SNAP_DS='rpool/ROOT/pve-1'\nBACKEND='sdboot'\nPANIC_ADDED='1'\nOWN_PIN='7.0.14-30-pve'\n" >"$f"; python3 -I "$LIB/ppconf.py" marker "$f" >/dev/null; echo $?; rm -f "$f")"
+
+echo "== host root snapshot: ZFS + LVM dispatch (host.sh functions, stubs)"
+hfn() { awk -v n="$1" 'index($0, n "() {") == 1 { p = 1; if ($0 ~ /}$/ && gsub(/{/, "{") == gsub(/}/, "}")) { print; exit } }
+                      p { print } p && /^}/ { exit }' "$LIB/host.sh"; }
+for f in snap_kind snap_label snap_vg snap_now host_snap_create host_snap_drop zfs_snap_create zfs_snap_drop kt_get kt_bootnum kt_backend; do eval "$(hfn "$f")"; done
+SNAPINFO=$PP_STATE_DIR/host-snapshot.info ZFS_RB_ARMED=$PP_STATE_DIR/host-rollback.armed HOST_ROOT_SNAPSHOT=1 HOST_SNAP_MIN_GB=2
+zt() { # run host-snapshot code with a ZFS root; rollback readiness + ESP room stubbed as OK
+    ( export STUB_FINDMNT='rpool/ROOT/pve-1 zfs'; : >"$PP_STATE_DIR/stub.log"
+      log() { echo "LOG $*"; }; zfs_rollback_ready() { [ -z "${ZT_NOTREADY:-}" ] || { log "not ready"; return 1; }; }; esp_each() { return 0; }; running_guest_ids() { echo 100; }; host_failed_units() { :; }
+      "$@"; echo "rc=$?"; cat "$PP_STATE_DIR/stub.log"; [ -r "$SNAPINFO" ] && grep -E '^(SNAP_DS|ESP_BACKUP)=' "$SNAPINFO" ) | paste -sd'|'; }
+eq "snap kind: LVM root"  "lvm" "$(STUB_LVS_ROOT='pve root linear' snap_kind)"
+eq "snap kind: ZFS root"  "zfs" "$(STUB_FINDMNT='rpool/ROOT/pve-1 zfs' snap_kind)"
+eq "snap kind: neither"   ""    "$(STUB_FINDMNT='/dev/sda2 ext4' snap_kind)"
+eq "snap label: ZFS"      "rpool/ROOT/pve-1@pve-patchpilot-pre-update" "$(STUB_FINDMNT='rpool/ROOT/pve-1 zfs' snap_label)"
+eq "snap_now ZFS: none"     "none"     "$(STUB_FINDMNT='rpool/ROOT/pve-1 zfs' STUB_ZFS_SNAPS='rpool/ROOT/pve-1@other' snap_now)"
+eq "snap_now ZFS: snapshot" "snapshot" "$(STUB_FINDMNT='rpool/ROOT/pve-1 zfs' STUB_ZFS_SNAPS='rpool/ROOT/pve-1@other;rpool/ROOT/pve-1@pve-patchpilot-pre-update' snap_now)"
+eq "snap_now LVM path unchanged" "snapshot" "$(lvs() { printf '  root owi-aos--- \n  pp-root-snap swi-a-s--- 3.2\n'; }; root_lv() { echo pve root; }; snap_now)"
+eq "ZFS create: snapshot + SNAPINFO, no ESP tar" \
+   "LOG host root snapshot rpool/ROOT/pve-1@pve-patchpilot-pre-update taken before the upgrade (55 GB free in pool rpool)|rc=0|ZFS-SNAPSHOT rpool/ROOT/pve-1@pve-patchpilot-pre-update|SNAP_DS='rpool/ROOT/pve-1'|ESP_BACKUP=''" \
+   "$(zt host_snap_create)"
+eq "ZFS create: leftover snapshot replaced" "ZFS-DESTROY rpool/ROOT/pve-1@pve-patchpilot-pre-update|ZFS-SNAPSHOT rpool/ROOT/pve-1@pve-patchpilot-pre-update" \
+   "$(STUB_ZFS_SNAPS='rpool/ROOT/pve-1@pve-patchpilot-pre-update' zt host_snap_create | tr '|' '\n' | grep '^ZFS-' | paste -sd'|')"
+rm -f "$SNAPINFO"
+eq "ZFS create: refused when the pool is short of space (nothing written)" \
+   "LOG no host root snapshot: pool rpool has 1 of 62 GB free (needs HOST_SNAP_MIN_GB=2 and < 90 % used)|rc=1" \
+   "$(STUB_ZPOOL_FREE_SIZE='1500000000 67000000000' zt host_snap_create)"
+eq "ZFS create: refused when rollback can't be booted here (nothing written)" "LOG not ready|rc=1" "$(ZT_NOTREADY=1 zt host_snap_create)"
+eq "ZFS create: failed zfs snapshot -> no SNAPINFO left" "rc=1|ZFS-SNAPSHOT rpool/ROOT/pve-1@pve-patchpilot-pre-update" \
+   "$(STUB_ZFS_RC=1 zt host_snap_create | tr '|' '\n' | grep -v '^LOG' | paste -sd'|')"
+eq "HOST_ROOT_SNAPSHOT=0: nothing" "rc=1" "$(HOST_ROOT_SNAPSHOT=0 zt host_snap_create)"
+: >"$SNAPINFO"; : >"$ZFS_RB_ARMED"
+eq "ZFS drop: destroys only our snapshot" "LOG root snapshot dropped (t)|rc=0|ZFS-DESTROY rpool/ROOT/pve-1@pve-patchpilot-pre-update" \
+   "$(STUB_ZFS_SNAPS='rpool/ROOT/pve-1@pve-patchpilot-pre-update' zt host_snap_drop t)"
+eq "ZFS drop: SNAPINFO + armed flag gone" "no|no" "$([ -e "$SNAPINFO" ] && echo yes || echo no)|$([ -e "$ZFS_RB_ARMED" ] && echo yes || echo no)"
+eq "ZFS drop: no snapshot -> no destroy" "rc=0" "$(zt host_snap_drop)"
+eq "LVM root: the LVM path runs, not the ZFS one" "LOG no host root snapshot: only 0.5 GB free in VG pve (HOST_SNAP_MIN_GB=2)|LVM" \
+   "$( ( STUB_LVS_ROOT='pve root linear'; export STUB_LVS_ROOT; : >"$PP_STATE_DIR/stub.log"; log() { echo "LOG $*"; }; zfs_snap_create() { echo ZFS; }
+     vgs() { echo 0.5; }; mountpoint() { return 1; }; host_snap_create; [ -s "$PP_STATE_DIR/stub.log" ] || echo LVM ) | paste -sd'|')"
+eq "no LVM, no ZFS: refused" "LOG no host root snapshot: / is not on a linear LVM volume or a ZFS dataset|rc=1" "$( (STUB_FINDMNT='/dev/sda2 ext4'; export STUB_FINDMNT; log() { echo "LOG $*"; }; host_snap_create; echo "rc=$?") | paste -sd'|')"
+
+echo "== kernel trial state"
+eval "$(grep -E '^(SDB_GUID=|sdb_oneshot_get\(\))' "$LIB/host.sh")"
+SDB_VARS=$(mktemp -d); printf '\x07\x00\x00\x00' >"$SDB_VARS/LoaderEntryOneShot-$SDB_GUID"; printf 'proxmox-7.0.14-30-pve.conf' | sed 's/./&\x00/g' >>"$SDB_VARS/LoaderEntryOneShot-$SDB_GUID"
+eq "systemd-boot one-shot variable: attributes + UTF-16 id" "proxmox-7.0.14-30-pve.conf" "$(sdb_oneshot_get)"
+rm -f "$SDB_VARS/LoaderEntryOneShot-$SDB_GUID"; eq "systemd-boot one-shot variable: none" "" "$(sdb_oneshot_get)"; rm -rf "$SDB_VARS"
+KT_STATE=$(mktemp); eval "$(sed -n '/^kv() {/,/^}/p' "$LIB/host.sh")"; eval "$(grep -E '^kt_(get|bootnum)\(\)' "$LIB/host.sh")"
+kv "$KT_STATE" "BOOTNUM=0003"
+eq "kt_bootnum reads what kv writes (BOOTNUM='0003')" "0003" "$(kt_bootnum)"
+eq "kt backend: grub" "grub" "$(kt_backend)"
+printf 'BOOTNUM="000A"\n' >"$KT_STATE"
+eq "kt_bootnum: older double-quoted state" "000A" "$(kt_bootnum)"
+kv "$KT_STATE" "BACKEND=sdboot" "PANIC_ADDED=1" "OWN_PIN=7.0.14-30-pve"
+eq "kt state: sdboot backend + own pin" "sdboot|7.0.14-30-pve|1|" "$(kt_backend)|$(kt_get OWN_PIN)|$(kt_get PANIC_ADDED)|$(kt_bootnum)"
+rm -f "$KT_STATE"; unset KT_STATE
+
 echo "== kernel trial helpers"
 GC=$(mktemp); cat >"$GC" <<'G'
 menuentry 'Proxmox VE GNU/Linux' --class proxmox $menuentry_id_option 'gnulinux-simple-5b49' {
@@ -1090,6 +1176,34 @@ eq "rehearsal config: kept" "4" "$(grep -cE '^(arch|cores|memory|lxc.cgroup2.dev
 eq "rehearsal config: identity" "hostname: beta-rehearsal|onboot: 0|tags: patchpilot-rehearsal;patchpilot-exclude" "$(grep -E '^(hostname|onboot|tags):' <<<"$RHC" | paste -sd'|')"
 eq "rehearsal config: one description, ours" "1|1" "$(grep -c '^description:' <<<"$RHC")|$(grep -c 'rehearsal clone of CT102' <<<"$RHC")"
 eq "rehearsal config: stops at the next snapshot section" "0" "$(grep -c 'net1' <<<"$RHC")"
+eq "rehearsal config: ZFS subvol renamed too" "rootfs: zfs1:subvol-9999-disk-0,size=8G" "$(printf 'rootfs: zfs1:subvol-102-disk-0,size=8G\n' | TAG_PREFIX=patchpilot rh_config 102 9999 beta | grep '^rootfs')"
+
+echo "== rehearsal on ZFS (zfs clone of the snapshot) and LVM-thin"
+eq "rh_clone_name: vm-, subvol-; another ID's disk untouched" "vm-9999-disk-1|subvol-9999-disk-0|vm-1020-disk-0" \
+   "$(rh_clone_name 102 9999 vm-102-disk-1)|$(rh_clone_name 102 9999 subvol-102-disk-0)|$(rh_clone_name 102 9999 vm-1020-disk-0)"
+RZ=$(mktemp -d); mkdir -p "$RZ/lxc"
+rzc() { ( PP_PVE_DIR=$RZ; log() { echo "LOG $*"; }; zfs() { echo "ZFS $*" >>"$RZ/calls"; [ "$1" = get ] && echo "${ZFS_QUOTA:-53687091200}"; [ "$1" != clone ] || [ -z "${ZFS_FAIL:-}" ]; }
+          lvcreate() { echo "LVCREATE $*" >>"$RZ/calls"; [ -z "${LV_FAIL:-}" ]; }; lvremove() { echo "LVREMOVE $*" >>"$RZ/calls"; }
+          rh_clone 102 patchpilot-1; echo "rc=$? id=$RH_ID" ) }
+: >"$RZ/calls"; out=$(rzc)
+eq "rh_clone (zfs + lvm disks): ok, next free ID" "rc=0 id=9999" "$(tail -n 1 <<<"$out")"
+eq "rh_clone: zfs clone of the snapshot, with the subvol's refquota" "ZFS clone -o refquota=53687091200 zfs1/subvols/subvol-102-disk-0@patchpilot-1 zfs1/subvols/subvol-9999-disk-0" "$(grep 'ZFS clone' "$RZ/calls")"
+eq "rh_clone: thin snapshot for the LVM disk" "LVCREATE -s -kn -n vm-9999-disk-1 pve/snap_vm-102-disk-1_patchpilot-1" "$(grep LVCREATE "$RZ/calls")"
+eq "rh_clone: clone config points at the clones" "rootfs: zfs1:subvol-9999-disk-0,size=50G|mp0: local-lvm:vm-9999-disk-1,mp=/x,size=4G" "$(grep -E '^(rootfs|mp0):' "$RZ/lxc/9999.conf" | paste -sd'|')"
+: >"$RZ/calls"; rm -f "$RZ/lxc/9999.conf"; out=$(LV_FAIL=1 rzc)
+eq "rh_clone: second disk fails -> rc 1, the zfs clone destroyed, no config" "rc=1|ZFS destroy zfs1/subvols/subvol-9999-disk-0|no" \
+   "$(tail -n 1 <<<"$out" | cut -d' ' -f1)|$(grep 'ZFS destroy' "$RZ/calls")|$([ -e "$RZ/lxc/9999.conf" ] && echo yes || echo no)"
+: >"$RZ/calls"; out=$(ZFS_QUOTA=0 rzc)
+eq "rh_clone: no refquota (0 = none) -> plain clone" "ZFS clone zfs1/subvols/subvol-102-disk-0@patchpilot-1 zfs1/subvols/subvol-9999-disk-0" "$(grep 'ZFS clone' "$RZ/calls")"
+rm -rf "$RZ"
+eq "rh_supported: zfs + lvm-thin guest, apt -> yes; apk -> no; dir storage -> no" "0 1 1" \
+   "$(rh_supported 102 apt-get; echo -n "$? "; rh_supported 102 apk; echo -n "$? "; (guest_storages() { echo local; }; rh_supported 102 apt-get; echo $?))"
+
+echo "== vzdump fallback to Proxmox Backup Server"
+vf() { ( log() { :; }; g_cfg() { printf 'rootfs: local-lvm:vm-102-disk-0,size=8G\n'; }; vzdump_list() { echo "$VZDUMP_STORAGE:backup/x"; }
+         vzdump() { echo "VZDUMP $*" >"$PP_STATE_DIR/vz"; }; snap=""; VZDUMP_STORAGE=$1; vzdump_fallback 102; cat "$PP_STATE_DIR/vz"; echo "snap=$snap" ) }
+eq "vzdump to a dir storage: zstd" "1" "$(vf local | grep -c -- '--compress zstd')"
+eq "vzdump to PBS: no --compress (PBS compresses itself); backup recorded" "0|snap=pbs1:backup/x" "$(o=$(vf pbs1); echo "$(grep -c -- '--compress' <<<"$o")|$(tail -n 1 <<<"$o")")"
 eq "notes block: rehearsal-failed" "**pve-patchpilot** 🧪 held: the update failed its rehearsal (this guest was not changed) · w" "$(notes_block 'ct=1 name=x status=rehearsal-failed reason="r"' w '' | sed -n 2p)"
 
 echo "== review fixes (2)"
@@ -1243,6 +1357,48 @@ dg_cfg='net0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:0A,ip=manual,type=vet
 printf 'CT102\t192.168.10.134\t%s\t%s\t192.168.10.130\tBC:24:11:00:00:0A\n' "$(date +%s)" "$(( $(date +%s) - 86400 ))" >"$DG/addresses.tsv"
 eq "doctor: unknown address mode + recent change -> warning" "!" "$(dg | awk 'NR==1{print $1}')"
 eq "doctor: unknown address mode, no change -> no address line" "1" "$(rm -f "$DG/addresses.tsv"; dg | grep -c .)"
+
+echo "== doctor --report (categories and counts only)"
+eq "tally: most first, then by name, empty lines skipped" "debian ×2, alpine ×1, ubuntu ×1" "$(printf 'ubuntu\ndebian\n\nalpine\ndebian\n' | tally)"
+eq "tally: nothing -> nothing" "" "$(tally </dev/null)"
+eq "guest_os_family: lxc ostype as is, none -> unknown" "alpine|unknown" "$(printf 'ostype: alpine\n' | guest_os_family lxc)|$(printf 'cores: 1\n' | guest_os_family lxc)"
+eq "guest_os_family: VMs linux/windows/other/unknown" "linux windows windows other unknown" \
+   "$(for o in l26 win11 w2k8 solaris; do printf 'ostype: %s\n' "$o" | guest_os_family qemu | tr '\n' ' '; done; printf 'cores: 1\n' | guest_os_family qemu)"
+RP=$(mktemp -d); mkdir -p "$RP/lxc" "$RP/qemu-server" "$RP/conf/guests.d"
+printf 'hostname: secret-photos\nostype: debian\nrootfs: zfs1:subvol-102-disk-0\nnet0: ip=192.168.10.130/24\n' >"$RP/lxc/102.conf"
+printf 'hostname: secret-dns\nostype: debian\n' >"$RP/lxc/103.conf"
+printf 'hostname: secret-mon\nostype: alpine\n' >"$RP/lxc/105.conf"
+printf 'name: secret-vm\nostype: l26\n' >"$RP/qemu-server/900.conf"
+printf 'APPS=(compose:/opt/app)\nREHEARSE=1\n' >"$RP/conf/guests.d/102.conf"
+printf 'tags: web;patchpilot-notify\n' >>"$RP/lxc/105.conf"
+REP=$( unset OS_UPDATE REHEARSE MODE; hostname() { echo secret-host; }; HOSTNAME=secret-host; PP_PVE_DIR=$RP PP_CONF_DIR=$RP/conf NTFY_URL=https://ntfy.sh/secret-topic PP_BIN=/bin/false
+       pvesh() { echo '[{"storage":"local","type":"dir"},{"storage":"local-lvm","type":"lvmthin"},{"storage":"zfs1","type":"zfspool"}]'; }
+       pveversion() { echo 'pve-manager/9.1.2/abcdef (running kernel: 6.17.2-1-pve)'; }
+       doctor_report 2>/dev/null )
+eq "report: guests counted by OS family" "containers: 3 (debian ×2, alpine ×1)|vms: 1 (linux ×1)" "$(grep -E '^(containers|vms):' <<<"$REP" | paste -sd'|')"
+eq "report: storage types, not names" "storage types: dir ×1, lvmthin ×1, zfspool ×1" "$(grep '^storage types:' <<<"$REP")"
+eq "report: proxmox version only" "pve-manager/9.1.2/abcdef" "$(sed -n 's/^proxmox: \([^ ]*\).*/\1/p' <<<"$REP")"
+eq "report: notify URL only as 'set'" "1|0" "$(grep -c 'ntfy=set' <<<"$REP")|$(grep -c 'secret-topic' <<<"$REP")"
+eq "report: no names, storage IDs, addresses or the host name" "0" "$(grep -ciE "secret|zfs1|local-lvm|192\.168|/opt/app" <<<"$REP")"
+eq "report: per-guest settings counted (guests.d + tags), not named" "guest configs: 1 in guests.d; rehearse=1 security-only=0 notify-only=1 excluded=0" "$(grep '^guest configs:' <<<"$REP")"
+rm -rf "$RP"
+echo "== guests it can't update: Windows VMs, no supported package manager"
+eq "is_windows: win11, w2k8, wxp, wvista yes; l26, other, none no" "0 0 0 0 1 1 1" \
+   "$(for o in win11 w2k8 wxp wvista l26 other; do printf 'ostype: %s\n' "$o" | is_windows; echo -n "$? "; done; printf 'cores: 2\n' | is_windows; echo $?)"
+eq "os_name: first line, quotes and backslashes stripped" "Arch Linux" "$(gsh() { printf '%s\n' 'Arch "Linux"\' 'second line'; }; os_name 102)"
+RT3=$( RUN_DIR=$(mktemp -d); DRY_RUN=1; log() { :; }; OS_NOTE='not updated: no apt, dnf/yum or apk in Arch Linux'
+       result "ct=102 name=beta status=ok pkgs=0"; cat "$RUN_DIR/results"; rm -rf "$RUN_DIR" )
+eq "result line carries os= (so a never-patched guest doesn't read as up to date)" \
+   'ct=102 name=beta status=ok pkgs=0 os="not updated: no apt, dnf/yum or apk in Arch Linux"' "$RT3"
+mkdir -p "$DG/guests"
+printf '{"results": [{"ct": "102", "status": "ok", "os": "not updated: no apt, dnf/yum or apk in Arch Linux"}]}' >"$DG/guests/102.json"
+dg_cfg='net0: name=eth0,bridge=vmbr0,gw=192.168.10.1,ip=192.168.10.4/24,type=veth'
+eq "doctor: OS not updated -> bad, with what to do" "✗|OS packages not updated: no apt, dnf/yum or apk in Arch Linux: update the OS yourself, or tag it patchpilot-exclude" \
+   "$(dg | awk 'NR==1{print $1} NR==2{sub(/^ *- /,""); print}' | paste -sd'|')"
+rm -f "$DG/guests/102.json"
+dw() { ( g_cfg() { printf 'name: win\nostype: win11\n'; }; g_kind() { echo qemu; }; g_name() { echo win; }; g_label() { echo VM; }
+         g_status() { echo running; }; g_tags() { :; }; N_OK=0; N_WARN=0; N_BAD=0; doctor_guest 300 ) 2>&1; }
+eq "doctor: Windows VM -> one info line, no agent complaints" "1|VM300 win: Windows VM (skipped" "$(o=$(dw); echo "$(grep -c . <<<"$o")|$(sed -E 's/^[^V]*//; s/: Windows Update.*//' <<<"$o")")"
 PP_STATE_DIR=$OLD_STATE; rm -rf "$DG"
 
 echo "== compose_update: old images (COMPOSE_REMOVE_OLD_IMAGES), nothing else pruned"
@@ -1570,6 +1726,93 @@ eq "migrate: dry run changes nothing" "0|no" "$(ROOT=$MR "$HERE/../tools/migrate
 eq "migrate: config + old names pinned, guests.d and state copied, state dir stays 0700, no systemctl" "0|3|yes|yes|700|600" \
    "$(ROOT=$MR "$HERE/../tools/migrate-from-autoupdate.sh" --apply >/dev/null 2>&1; echo $?)|$(grep -cE '^(SNAP_PREFIX|TAG_PREFIX|VZDUMP_NOTES_PREFIX)=' "$MR/etc/pve-patchpilot/pve-patchpilot.conf")|$([ -e "$MR/etc/pve-patchpilot/guests.d/100.conf" ] && echo yes)|$([ -e "$MR/var/lib/pve-patchpilot/last-run-guests.json" ] && echo yes)|$(stat -c %a "$MR/var/lib/pve-patchpilot")|$(stat -c %a "$MR/etc/pve-patchpilot/pve-patchpilot.conf")"
 rm -rf "$MR"
+
+echo "== cluster: per-node mode"
+PVECM3='Quorum information
+------------------
+Quorate:          Yes
+
+Votequorum information
+----------------------
+Expected votes:   3
+Highest expected: 3
+Total votes:      3
+Quorum:           2  
+Flags:            Quorate 
+
+Membership information
+----------------------
+    Nodeid      Votes Name
+0x00000001          1 192.0.2.11 (local)
+0x00000002          1 192.0.2.12
+0x00000003          1 192.0.2.13'
+eq "quorum_spare: 3 nodes up -> one may reboot" "ok 3 2 1|0" "$(quorum_spare <<<"$PVECM3")|$?"
+eq "quorum_spare: 3 nodes, one already down -> no" "no 2 2 1|1" "$(sed -e 's/^Total votes:      3/Total votes:      2/' -e '/0x00000003/d' <<<"$PVECM3" | quorum_spare)|$?"
+eq "quorum_spare: 2 nodes -> no; with a QDevice vote -> ok" "no 2 2 1|ok 3 2 1" \
+   "$(sed -e 's/Total votes:      3/Total votes:      2/' <<<"$PVECM3" | quorum_spare)|$(sed -e 's/0x00000003          1 192.0.2.13/0x00000000          1 Qdevice/' <<<"$PVECM3" | quorum_spare)"
+eq "quorum_spare: two_node (quorum 1) -> ok" "ok 2 1 1" "$(sed -e 's/Total votes:      3/Total votes:      2/' -e 's/^Quorum:           2/Quorum:           1/' -e 's/Flags:            Quorate/Flags:            2Node Quorate WaitForAll/' <<<"$PVECM3" | quorum_spare)"
+eq "quorum_spare: not quorate / garbage -> no" "no 3 2 1|no ? ? ?" "$(sed -e 's/Quorate:          Yes/Quorate:          No/' -e 's/Flags:            Quorate/Flags:/' <<<"$PVECM3" | quorum_spare)|$(echo nonsense | quorum_spare)"
+eq "ha_guest_ids" "100 101" "$(printf 'vm: 100\n\tstate started\n\nct: 101\n\tgroup g1\n' | ha_guest_ids | paste -sd' ')"
+eq "ha_started_on" "vm:100" "$(printf 'quorum OK\nmaster pve1 (active, x)\nservice vm:100 (pve1, started)\nservice ct:101 (pve1, stopped)\nservice vm:102 (pve2, started)\n' | ha_started_on pve1)"
+eq "ha_migrates_on_shutdown" "0 1" "$(echo 'ha: shutdown_policy=migrate' | ha_migrates_on_shutdown; echo -n "$? "; echo 'keyboard: en-us' | ha_migrates_on_shutdown; echo $?)"
+cl() { ( log() { echo "LOG $*"; }; NODE=$1; shift; "$@" ) 2>&1; }
+eq "lock: pve1 takes it, pve2 is refused, pve2 can't release it" "0|1|node pve1 hold|pve1" \
+   "$(cl pve1 cluster_lock_take; echo -n "$?|"; ( NODE=pve2; cluster_lock_take; echo -n "$?|${CLUSTER_WHY:0:14}|" ); cl pve2 cluster_lock_release >/dev/null; cut -d' ' -f1 "$(CLUSTER_LOCK_DIR)/owner")"
+eq "lock: pve1 takes it again (idempotent), releases it" "0|gone" "$(cl pve1 cluster_lock_take; echo -n "$?|"; cl pve1 cluster_lock_release >/dev/null; [ -e "$(CLUSTER_LOCK_DIR)" ] || echo gone)"
+mkdir -p "$(CLUSTER_LOCK_DIR)"; echo "pve3 $(( $(date +%s) - 7*3600 ))" >"$(CLUSTER_LOCK_DIR)/owner"
+eq "lock: a stale one (7h > CLUSTER_LOCK_MAX_H) is taken over" "0|pve1|1" "$( (NODE=pve1; log() { echo "$*" >>"$PP_STATE_DIR/l"; }; cluster_lock_take; echo -n "$?|$(cut -d' ' -f1 "$(CLUSTER_LOCK_DIR)/owner")|$(grep -c 'taking over' "$PP_STATE_DIR/l")"; cluster_lock_release) )"
+rm -f "$PP_STATE_DIR/l"
+crc() { ( NODE=pve1; log() { :; }; pvecm() { printf '%s\n' "$PVECM"; }; ha-manager() { printf '%s\n' "$HAS"; }
+          cluster_reboot_check; echo "$?|${CLUSTER_WHY:0:40}|$([ -e "$(CLUSTER_LOCK_DIR)" ] && echo locked)"; cluster_lock_release >/dev/null ) }
+eq "reboot check: quorum to spare, no HA -> ok, takes the lock" "0||locked" "$(PVECM=$PVECM3 HAS="" DRY_RUN=0 crc)"
+eq "reboot check: dry run -> ok, no lock" "0||" "$(PVECM=$PVECM3 HAS="" DRY_RUN=1 crc)"
+eq "reboot check: would lose quorum -> deferred" "1|the cluster would lose quorum while this|" "$(PVECM=$(sed 's/Total votes:      3/Total votes:      2/' <<<"$PVECM3") HAS="" DRY_RUN=0 crc)"
+eq "reboot check: HA started here, no migrate policy -> deferred" "1|HA resources run on this node (vm:100) a|" "$(PVECM=$PVECM3 HAS='service vm:100 (pve1, started)' DRY_RUN=0 crc)"
+echo 'ha: shutdown_policy=migrate' >"$PP_PVE_DIR/datacenter.cfg"
+eq "reboot check: HA started here + shutdown_policy=migrate -> ok" "0||locked" "$(PVECM=$PVECM3 HAS='service vm:100 (pve1, started)' DRY_RUN=0 crc)"
+rm -f "$PP_PVE_DIR/datacenter.cfg"
+mkdir -p "$(CLUSTER_LOCK_DIR)"; echo "pve2 $(date +%s)" >"$(CLUSTER_LOCK_DIR)/owner"
+eq "reboot check: pve2 holds the lock and frees it while pve1 waits -> ok" "0|pve1|1" \
+   "$( (NODE=pve1; W=$(mktemp); log() { echo "$*" >>"$W"; }; pvecm() { printf '%s\n' "$PVECM3"; }; ha-manager() { :; }
+        sleep() { rm -rf "$(CLUSTER_LOCK_DIR)"; }; DRY_RUN=0; cluster_reboot_check; echo -n "$?|$(cut -d' ' -f1 "$(CLUSTER_LOCK_DIR)/owner")|$(grep -c 'waiting for' "$W")"; rm -f "$W"; cluster_lock_release) )"
+mkdir -p "$(CLUSTER_LOCK_DIR)"; echo "pve2 $(date +%s)" >"$(CLUSTER_LOCK_DIR)/owner"
+eq "reboot check: lock still held after CLUSTER_LOCK_WAIT_MIN -> deferred" "1|node pve2 holds" \
+   "$( (NODE=pve1; log() { :; }; pvecm() { printf '%s\n' "$PVECM3"; }; ha-manager() { :; }; sleep() { :; }; CLUSTER_LOCK_WAIT_MIN=0 DRY_RUN=0
+        cluster_reboot_check; echo "$?|${CLUSTER_WHY:0:15}") )"
+rm -rf "$PP_PVE_DIR/pve-patchpilot"
+mkdir -p "$PP_PVE_DIR/ha"; printf 'ct: 101\n\tstate started\n' >"$PP_PVE_DIR/ha/resources.cfg"
+eq "is_ha_guest" "0 1" "$(is_ha_guest 101; echo -n "$? "; is_ha_guest 102; echo $?)"
+rm -rf "$PP_PVE_DIR/ha" "$PP_PVE_DIR/pve-patchpilot"
+
+echo "== Podman (docker CLI shim + compose provider check)"
+eq "compose_verdict: docker, podman+docker-compose+socket -> ok" "0 0" "$(compose_verdict docker; echo -n "$? "; compose_verdict 'podman docker-compose socket'; echo $?)"
+eq "compose_verdict: no socket -> enable podman.socket" "1|1" "$(compose_verdict 'podman docker-compose no-socket'; echo "$?|$(grep -c 'enable --now podman.socket' <<<"$COMPOSE_WHY")")"
+eq "compose_verdict: podman-compose -> install docker-compose" "1|1" "$(compose_verdict 'podman podman-compose socket'; echo "$?|$(grep -c 'install docker-compose' <<<"$COMPOSE_WHY")")"
+eq "compose_verdict: no provider, nothing at all" "1 1|no container engine found (docker or podman)" "$(compose_verdict 'podman none no-socket'; echo -n "$? "; compose_verdict none; echo "$?|$COMPOSE_WHY")"
+gs() { ( g_kind() { echo lxc; }; timeout() { shift 2; "$@"; }; pct() { while [ "$1" != -c ]; do shift; done; printf '%s' "$2"; }; gsh 100 "$1" ) }
+eq "gsh: the shim only goes into scripts that use docker" "1|0" "$(gs 'docker ps' | grep -c 'podman-shim')|$(gs 'apt-get -s upgrade' | grep -c 'podman')"
+PS=$(mktemp -d); mkdir -p "$PS/bin" "$PS/shim"
+printf '#!/bin/sh\n[ "$1 $2" = "compose version" ] && echo ">>>> Executing external compose provider \\"/usr/bin/${FAKE_PROVIDER:-docker-compose}\\". Please see podman-compose(1)" >&2\necho "PODMAN $*"\n' >"$PS/bin/podman"
+chmod 755 "$PS/bin/podman"
+# the system's tools without any docker/podman of its own (CI runners have Docker in /usr/bin): only the stubs in $PS/bin count
+mkdir -p "$PS/sys"; for f in /usr/bin/* /bin/*; do n=${f##*/}; case $n in docker*|podman*) continue ;; esac; [ -e "$PS/sys/$n" ] || ln -s "$f" "$PS/sys/$n"; done
+# and the machine's own sockets don't count either (runners have a running Docker): they point into $PS, where there are none
+ps_run() { local c="$PODMAN_SHIM_SH$1"; c=${c//\/var\/run\/docker.sock/$PS/docker.sock}; c=${c//\/run\/podman\/podman.sock/$PS/podman.sock}
+           ( PATH=$PS/bin:$PS/sys; export PATH PP_SHIM_DIR=$PS/shim; sh -c "$c" ) 2>&1; }
+eq "shim: podman, no docker -> docker runs podman (also for xargs)" "PODMAN ps -q|PODMAN inspect x" "$(ps_run 'docker ps -q')|$(ps_run 'echo x | xargs docker inspect')"
+eq "shim: the docker wrapper it writes" '#!/bin/sh|exec podman "$@"' "$(paste -sd'|' "$PS/shim/docker")"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "Docker version 27.3.1"; exit 0; }\necho "DOCKER $*"\n' >"$PS/bin/docker"; chmod 755 "$PS/bin/docker"
+eq "shim: a real docker CLI with a daemon (DOCKER_HOST) is left alone" "DOCKER ps" "$(DOCKER_HOST=tcp://x:2375 ps_run 'docker ps')"
+eq "shim: a docker CLI without a daemon (Fedora's docker-compose brings one) -> podman" "PODMAN ps" "$(ps_run 'docker ps')"
+eq "engine: podman + docker-compose, no socket" "podman docker-compose no-socket" "$(ps_run "$COMPOSE_ENGINE_SH")"
+eq "engine: podman + podman-compose" "podman podman-compose no-socket" "$(FAKE_PROVIDER=podman-compose ps_run "$COMPOSE_ENGINE_SH")"
+eq "engine: real docker with a daemon" "docker" "$(DOCKER_HOST=tcp://x:2375 ps_run "$COMPOSE_ENGINE_SH")"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "podman version 5.2.0"; exit 0; }\nexec podman "$@"\n' >"$PS/bin/docker"
+eq "engine: podman-docker's wrapper is Podman, even with DOCKER_HOST" "podman docker-compose socket" "$(DOCKER_HOST=unix:///run/podman/podman.sock ps_run "$COMPOSE_ENGINE_SH")"
+rm -rf "$PS"
+eq "app_step: compose app on podman-compose -> skipped with a notice, rc 2" "2|compose /opt/app: skipped (podman podman-compose no-socket); |1" \
+   "$( (RUN_DIR=$(mktemp -d); log() { :; }; GL=CT; COMPOSE_ENGINE_ID=""; gsh() { echo 'podman podman-compose no-socket'; }; notify_due() { return 0; }
+        APP_LOG=""; app_step 102 beta compose:/opt/app apply; r=$?; echo "$r|$APP_LOG|$(grep -c 'install docker-compose' "$RUN_DIR/notices")"; rm -rf "$RUN_DIR") )"
 
 echo; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]

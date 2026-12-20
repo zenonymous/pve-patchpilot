@@ -82,13 +82,17 @@ nameserver in /etc/resolv.conf).
 ## Host pipeline
 1. Waits on the shared lock (up to `LOCK_WAIT_HOST`).
 2. `apt-get update`, then simulate `full-upgrade`. Abort if it would remove any `PROTECTED_HOST_PKGS`.
-3. Real `full-upgrade` + `autoremove` (confdef/confold).
+3. Root snapshot (LVM: `lvcreate -s`; ZFS root: `zfs snapshot` of the root dataset; see the [safety model](safety-model.md#the-host)),
+   then the real `full-upgrade` + `autoremove` (confdef/confold).
 4. Reboot needed if the newest `/boot/vmlinuz-*-pve` (or the pinned kernel) differs from `uname -r`, or `/run/reboot-required` exists.
 5. Major detection: HTTP 200 on `download.proxmox.com/debian/pve/dists/$NEXT_DEBIAN_CODENAME/Release` -> notify once per `NOTIFY_REPEAT_DAYS`, including the `pveXtoY --full` summary if that checker is installed. **Never upgrades.**
    The host run also pings `PING_URL_HOST` (start, success|fail), counts security updates, and writes `last-run-host.json`.
 6. Reboot (if update OK, `HOST_REBOOT=1`, no vzdump running):
    - writes `/var/lib/pve-patchpilot/host-reboot.pending` (expected kernel, running CTs), notifies, then `systemctl reboot`;
-   - after boot, `pve-patchpilot-postboot.service` (60 s delay) checks the kernel, starts missing CTs, lists failed units, notifies.
+   - with the kernel trial set up, the new kernel boots once (UEFI `BootNext` + GRUB, or systemd-boot's one-shot entry with
+     `proxmox-boot-tool`) while the old one stays the default;
+   - after boot, `pve-patchpilot-postboot.service` (60 s delay) checks the kernel, starts missing CTs, lists failed units, notifies;
+     a failed check rolls the root back (LVM: merge at the next boot; ZFS: a one-shot boot whose initramfs runs `zfs rollback`).
 
 ## Config reference (`/etc/pve-patchpilot/pve-patchpilot.conf`)
 `NOTIFY_BACKENDS(auto: ntfy if NTFY_URL, webhook if WEBHOOK_URL, else pve) WEBHOOK_URL WEBHOOK_AUTH_HEADER NTFY_URL NTFY_TOKEN NTFY_MAX_BYTES(3900) NOTIFY_ON_NOOP(1) NOTIFY_REPEAT_DAYS(7) PING_URL PING_URL_STOPPED PING_URL_HOST
@@ -97,7 +101,7 @@ HELPER_COOLDOWN_DAYS(3) PIN_MIN_AGE_DAYS(3) PIN_ACK_<VAR> SNAP_PREFIX(patchpilot
 KEEP_SNAPSHOTS(5) THIN_POOL(""=auto) THIN_MAX_DATA_PCT(90) THIN_MAX_META_PCT(80) ZFS_MAX_CAP_PCT(85) THIN_WARN_DATA_PCT(80) THIN_WARN_META_PCT(70) ZFS_WARN_CAP_PCT(75) FSTRIM(1) VZDUMP_STORAGE(local) VZDUMP_NOTES_PREFIX("pve-patchpilot ")
 GUEST_CMD_TIMEOUT(3600) HEALTH_TIMEOUT(180) RETRY_WAIT(60) BOOT_TIMEOUT(180) ORDER_LAST("dns")
 APP_MAJOR_GUARD(1) VENDOR_MAJOR_GUARD(1) APT_DISTRO_ORIGINS DNF_DISTRO_REPOS RESTART_OUTDATED(auto) IMMICH_ACK(= PIN_ACK_IMMICH_VERSION) LOCK_WAIT_GUESTS(3600) LOCK_WAIT_HOST(14400) HOST_REBOOT(1)
-NEXT_DEBIAN_CODENAME(""=host codename + 1: trixie -> forky) ALLOW_CLUSTER(0) PROTECTED_HOST_PKGS`
+NEXT_DEBIAN_CODENAME(""=host codename + 1: trixie -> forky) ALLOW_CLUSTER(0) CLUSTER_LOCK_WAIT_MIN(90) CLUSTER_LOCK_MAX_H(6) PROTECTED_HOST_PKGS`
 
 Radar (global; the first two per guest too): `SECURITY_RADAR(1) EOL_RADAR(1) CVE_LOOKUP(osv|off)`; per guest
 `ADVISORY_REPOS=("pkg=owner/repo")`.

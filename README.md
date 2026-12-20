@@ -21,8 +21,8 @@ Major versions and distribution upgrades are never done automatically; you get t
 | **Protect the data** | Data checks (`CANARIES`): counts that must not drop during an update, such as Immich's photos, Pi-hole's blocklists, Jellyfin's library or files in a folder. A "successful" update that loses data is rolled back like any other failure. |
 | **Find the culprit** | When an OS update breaks a guest (apt, dnf), it doesn't just give up: it retries with halves of the updates (~8 rounds for 100 packages) until it knows which package did it, installs all the others, and holds that one version back on **every** guest for 14 days or until a newer version appears. One bad package no longer leaves your guests unpatched. |
 | **Roll back** | Any failed check: `pct rollback` to the pre-update snapshot, restart, check again. The evidence is kept first: a diagnostics bundle (what broke, logs, package diff) and, on LVM-thin, a snapshot of the broken state that `pve-patchpilot inspect` copies into an offline guest for debugging. |
-| **Stay safe** | Refuses when the thin pool / zpool is nearly full, skips locked guests, never touches majors or distro releases, refuses on cluster nodes, updates the guests serving your DNS last. |
-| **Host** | Weekly `full-upgrade` of the PVE host, reboot only for a new kernel, post-boot verification. Protected PVE packages are never removed. On the default LVM layout `/` is snapshotted first: if the host isn't healthy after the reboot, it rolls itself back and holds further host updates. On UEFI, a new kernel is booted once first (firmware `BootNext`) and only becomes the default if the host is healthy on it; a kernel that panics or doesn't boot falls back to the old one by itself. |
+| **Stay safe** | Refuses when the thin pool / zpool is nearly full, skips locked guests, never touches majors or distro releases, reboots cluster nodes one at a time and only with quorum to spare, updates the guests serving your DNS last. |
+| **Host** | Weekly `full-upgrade` of the PVE host, reboot only for a new kernel, post-boot verification. Protected PVE packages are never removed. On the default LVM layout and on a ZFS root (UEFI + systemd-boot via `proxmox-boot-tool`) `/` is snapshotted first: if the host isn't healthy after the reboot, it rolls itself back and holds further host updates. On UEFI, a new kernel is booted once first (firmware `BootNext` with GRUB, systemd-boot's one-shot entry with `proxmox-boot-tool`) and only becomes the default if the host is healthy on it; a kernel that panics or doesn't boot falls back to the old one by itself. |
 | **Watch the setup** | Backups: which guests have one, how old, made by which job, and where data exists in one place only; restore drills prove a backup actually restores and boots (an offline copy, checked against the live guest). Links: config references to LAN addresses that stopped answering, explained (the old address of a guest, a network the host isn't on). Addresses: a guest whose DHCP address moved. Space: what each snapshot really costs, and when the thin pool fills up at the current rate. |
 | **Remember** | Each guest's `/etc` and app configs go into a local git repository before and after every update (secrets masked), so "what changed since it last worked, and who changed it" has an answer. |
 | **Away mode** | `pve-patchpilot away 2026-12-20..2027-01-04`: security updates only, app and host updates wait, only problems and urgent notices notify; a welcome-back summary when you return. |
@@ -34,9 +34,23 @@ What it will **never** do: upgrade Proxmox VE to a new major, upgrade a guest to
 new major version, edit your `docker-compose.yml`, or delete snapshots and backups it did not create.
 
 ## Requirements
-- Proxmox VE 9 (8.x will likely work but is untested), single node (cluster nodes are refused unless you opt in), run as root on the host.
-- Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken and rollback is manual.
+The full list of what is tested, what should work and what is skipped: [docs/compatibility.md](docs/compatibility.md).
+
+- Proxmox VE 9 (8.x will likely work but is untested), single node, or a cluster node in per-node mode ([docs/cluster.md](docs/cluster.md), opt-in), run as root on the host.
+- Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken (to `VZDUMP_STORAGE`,
+  a Proxmox Backup Server storage works) and rollback is manual. Updates are refused when the storage is nearly full:
+  thin pool / zpool limits, and `pvesm status` usage for every other storage type.
 - VMs only with the QEMU guest agent enabled and running.
+- Host root snapshot + automatic host rollback: root on LVM (the default ext4/xfs install, free space in the volume
+  group) or on ZFS (the installer's ZFS option: UEFI with systemd-boot managed by `proxmox-boot-tool`, pool below 90 %
+  full). Kernel trial: UEFI, GRUB on `/boot/efi` or systemd-boot via `proxmox-boot-tool`. Not on Btrfs, GRUB under
+  `proxmox-boot-tool` (Secure Boot, legacy BIOS) or an encrypted ZFS root: there the host is updated and checked after
+  the reboot, without automatic rollback. Details: [safety model](docs/safety-model.md#the-host).
+- Compose apps: Docker with the compose plugin, or Podman with docker-compose as its compose provider and `podman.socket`
+  enabled ([docs/operations.md](docs/operations.md#podman-instead-of-docker)).
+- Guest OS packages via apt, dnf/yum or apk (Debian, Ubuntu, Fedora/RHEL family, Alpine, ...). A guest without one of
+  these (Arch, openSUSE, ...) gets a notice that its OS is not updated; snapshots, apps and health checks still run.
+  Windows VMs are skipped (Windows Update's job).
 - `python3`, `curl`, `bash` (all present on PVE).
 
 ## Install
@@ -77,6 +91,7 @@ pve-patchpilot inspect ID [FAILED-SNAPSHOT] [--dry-run] [--yes]   copy a failed 
 pve-patchpilot quarantine [list | release NAME[=VERSION]]          updates held back after breaking a guest
 pve-patchpilot release-upgrade ID [--rehearse-only] [--yes]        Debian container -> next release, rehearsed first
 pve-patchpilot doctor [--send-test]                                check the setup, with the fix for each problem
+pve-patchpilot doctor --report                                     summary of the setup for bug reports (no names/addresses)
 pve-patchpilot backups                                             which guests have a backup, how old, which job
 pve-patchpilot restore-drill ID [--backup VOLID] [--keep]          prove a backup restores and boots (offline copy)
 pve-patchpilot links [--guest ID] [--dead]                         config references to LAN addresses, dead ones explained

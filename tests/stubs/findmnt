@@ -1,0 +1,8 @@
+#!/bin/bash
+# test stub: findmnt -no SOURCE[,FSTYPE] /  -> from $STUB_FINDMNT ("SOURCE FSTYPE"), default an LVM root
+r=${STUB_FINDMNT:-/dev/mapper/pve-root ext4}
+case "$*" in
+  *SOURCE,FSTYPE*) echo "$r" ;;
+  *SOURCE*) echo "${r%% *}" ;;
+  *) echo "stub findmnt: unsupported $*" >&2; exit 99 ;;
+esac

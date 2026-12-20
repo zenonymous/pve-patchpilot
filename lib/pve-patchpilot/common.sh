@@ -41,6 +41,8 @@ ZFS_MAX_CAP_PCT=85
 THIN_WARN_DATA_PCT=80       # early-warning notice (no refusal) from these levels; >= the MAX values disables it
 THIN_WARN_META_PCT=70
 ZFS_WARN_CAP_PCT=75
+STORAGE_MAX_PCT=92          # any other storage (directory/qcow2, NFS, CIFS, Ceph RBD/CephFS, ...): `pvesm status` usage
+STORAGE_WARN_PCT=85
 FSTRIM=1                    # LXC: run `pct fstrim` right before each snapshot, so freed blocks go back to the pool
 VZDUMP_STORAGE=local
 VZDUMP_NOTES_PREFIX="pve-patchpilot "  # vzdump fallback backups carry these notes; only those are listed/pruned/rolled back
@@ -70,7 +72,9 @@ LOCK_WAIT_GUESTS=3600
 LOCK_WAIT_HOST=14400
 HOST_REBOOT=1
 NEXT_DEBIAN_CODENAME=""     # "" = derived from the host's codename (next_debian_codename); set to override
-ALLOW_CLUSTER=0             # 1 (or --allow-cluster): also run on a node that is part of a PVE cluster
+ALLOW_CLUSTER=0             # 1 (or --allow-cluster): run on a cluster node, per node (see docs/cluster.md)
+CLUSTER_LOCK_WAIT_MIN=90    # cluster: how long a node that needs a reboot waits while another node holds the reboot lock
+CLUSTER_LOCK_MAX_H=6        # cluster: a reboot lock older than this is taken over (its node never came back to free it)
 FINGERPRINT=1               # zero-config health: ports/services/containers/web that worked before must work after
 FINGERPRINT_IGNORE=""       # e.g. "port:8080 svc:foo* ctr:bar" (kind:name patterns)
 KEEP_FAILED_STATE=1         # on a failed update, snapshot the broken state before rolling back (LVM-thin only)
@@ -83,8 +87,8 @@ BISECT_MAX_ROUNDS=20        # test rounds (each: rollback, install a subset, hea
 BISECT_MAX_MINUTES=60
 BISECT_MAX_CULPRITS=2       # give up (plain rollback) if more packages than this are needed to explain the failure
 QUARANTINE_DAYS=14          # a package version that broke a guest is held back on all guests this long (or until a newer one)
-HOST_ROOT_SNAPSHOT=1        # before a host upgrade: LVM snapshot of / (root on LVM with free space in its VG); dropped after a good boot
-HOST_SNAP_MIN_GB=2          # skip the snapshot if less than this is free in the VG
+HOST_ROOT_SNAPSHOT=1        # before a host upgrade: snapshot of / (LVM with free space in its VG, or ZFS root + systemd-boot); dropped after a good boot
+HOST_SNAP_MIN_GB=2          # skip the snapshot if less than this is free in the VG (ZFS: in the pool, which must also be < 90 % full)
 HOST_SNAP_MAX_GB=16         # snapshot size: min(this, VG free - 1 GB); it only has to hold the blocks the upgrade changes
 HOST_ROLLBACK=1             # post-boot check failed and a valid root snapshot exists: merge it back and reboot (then: hold)
 HELPER_REVIEW=1             # helper apps: review what changed in the community scripts before running a newer commit
@@ -102,9 +106,9 @@ BACKUP_MAX_AGE_DAYS=8       # doctor/backups: a guest whose newest backup is old
 RESTORE_DRILL=0             # 1: the monthly stopped-guest run restores each guest's newest backup offline and checks it boots
 RESTORE_DRILL_MAX_GB=50     # ...for backups up to this size
 IP_WATCH=1                  # nightly run: notice when a running guest's address changed (DHCP after a reboot breaks links)
-REHEARSE=0                  # 1 (best per guest): rehearse each update on an offline thin clone first (LXC on LVM-thin, apt/dnf)
-KERNEL_TRIAL=1              # after `pve-patchpilot host --setup-kernel-trial`: a new kernel is booted once (UEFI BootNext)
-                            # and only becomes GRUB's default if the check after boot passes
+REHEARSE=0                  # 1 (best per guest): rehearse each update on an offline thin clone first (LVM-thin or ZFS, apt/dnf)
+KERNEL_TRIAL=1              # after `pve-patchpilot host --setup-kernel-trial`: a new kernel is booted once (UEFI BootNext, or systemd-boot one-shot)
+                            # and only becomes the default (GRUB, or the proxmox-boot-tool pin) if the check after boot passes
 PROTECTED_HOST_PKGS="proxmox-ve pve-manager qemu-server pve-container pve-cluster pve-qemu-kvm"
 
 # conf_load PROFILE FILE -> sets the settings in FILE. Config files are parsed (ppconf.py: strict KEY=value / KEY=(...),
@@ -343,10 +347,19 @@ pool_ok() {
                 warn) POOL_WARN="zpool $2 at ${c}% (warning from ${ZFS_WARN_CAP_PCT}%, updates refused from ${ZFS_MAX_CAP_PCT}%)" ;;
             esac
             return 0 ;;
+        pvesm)   # every other storage type, as PVE itself reports it (Ceph: the pool's share of the cluster's free space)
+            read -r c d < <(pvesm status --storage "$2" 2>/dev/null | awk 'NR==2 {print $3, ($4 > 0 ? sprintf("%.1f", $5 * 100 / $4) : "")}')
+            if [ "$c" != active ] || [ -z "$d" ]; then POOL_MSG="storage $2: no usage reported (${c:-not found})"; return 0; fi
+            POOL_MSG="storage $2 used=${d}%"
+            case $(pct_level "$d" "$STORAGE_WARN_PCT" "$STORAGE_MAX_PCT") in
+                over) return 1 ;;
+                warn) POOL_WARN="storage $2 at ${d}% (warning from ${STORAGE_WARN_PCT}%, updates refused from ${STORAGE_MAX_PCT}%)" ;;
+            esac
+            return 0 ;;
         *) POOL_MSG="storage type $2: no pool guard"; return 0 ;;
     esac
 }
-# storage_pool_spec STORAGE_ID -> "lvmthin vg/pool" | "zfs pool" | "none <type>"
+# storage_pool_spec STORAGE_ID -> "lvmthin vg/pool" | "zfs pool" | "pvesm STORAGE_ID" (any other type) | "none <type>"
 storage_pool_spec() {
     pvesh get "/storage/$1" --output-format json 2>/dev/null | python3 -I -c 'import json,sys
 try: d=json.load(sys.stdin)
@@ -354,8 +367,20 @@ except Exception: print("none unknown"); sys.exit()
 t=d.get("type")
 if t=="lvmthin": print("lvmthin", d["vgname"]+"/"+d["thinpool"])
 elif t=="zfspool": print("zfs", d["pool"].split("/")[0])
-else: print("none", t or "unknown")'
+elif t and t != "pbs": print("pvesm", d.get("storage") or sys.argv[1])
+else: print("none", t or "unknown")' "$1"
 }
+# zfs_storage_dataset STORAGE_ID -> the dataset a zfspool storage keeps its volumes in (e.g. rpool/data)
+zfs_storage_dataset() {
+    pvesh get "/storage/$1" --output-format json 2>/dev/null | python3 -I -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit()
+if d.get("type")=="zfspool": print(d.get("pool",""))'
+}
+# storage_type STORAGE_ID -> PVE storage type (dir, lvmthin, zfspool, rbd, pbs, ...), empty if unknown
+storage_type() { pvesh get "/storage/$1" --output-format json 2>/dev/null | python3 -I -c 'import json,sys
+try: print(json.load(sys.stdin).get("type",""))
+except Exception: pass'; }
 # guest_storages ID -> unique storage ids of rootfs/mpN volumes (bind mounts skipped)
 guest_storages() {
     g_cfg "$1" | grep -v 'media=cdrom' |
@@ -503,6 +528,37 @@ root_lv() {
     lvs --noheadings -o vg_name,lv_name,segtype "$dev" 2>/dev/null | awk '$3 == "linear" {print $1, $2}'
 }
 
+# ---- host root on ZFS (proxmox-boot-tool + systemd-boot): snapshot, rolled back by zfs-initramfs on a one-shot boot ----
+HOST_ZFS_SNAP=pve-patchpilot-pre-update
+# zfs_root_parse < `findmnt -no SOURCE,FSTYPE /` -> the root dataset if / is a ZFS file system (pool/...), else nothing
+# (a root booted from a snapshot, pool/ds@snap, is not a dataset we can snapshot)   (pure, unit-tested)
+zfs_root_parse() { awk '$2 == "zfs" && $1 ~ /^[^@[:space:]]+\/[^@[:space:]]+$/ { print $1; exit }'; }
+root_zfs() { findmnt -no SOURCE,FSTYPE / 2>/dev/null | zfs_root_parse; }
+# zfs_snap_state DATASET < `zfs list -H -t snapshot -o name -d 1 DATASET` -> none|snapshot for DATASET@HOST_ZFS_SNAP
+# (a ZFS snapshot can't overflow or be half-merged like an LVM one)   (pure, unit-tested)
+zfs_snap_state() { awk -v s="$1@$HOST_ZFS_SNAP" '$1 == s { f = 1 } END { print (f ? "snapshot" : "none") }'; }
+# zfs_snap_room FREE-BYTES SIZE-BYTES -> whole GB free if a root snapshot may be taken, else nothing. A ZFS snapshot
+# reserves nothing: it grows with every block the upgrade rewrites, out of the pool's free space. Needs at least
+# HOST_SNAP_MIN_GB free and the pool below 90 % full (ZFS slows down and can fail allocations near full)   (pure, unit-tested)
+zfs_snap_room() {
+    awk -v f="$1" -v s="$2" -v mn="$HOST_SNAP_MIN_GB" 'BEGIN { g = int(f / 1073741824); if (s + 0 > 0 && g >= mn + 0 && f * 100 / s >= 10) print g }'
+}
+# zfs_rollback_cmdline DATASET SNAP < /etc/kernel/cmdline -> the same kernel arguments with root=ZFS=DATASET@SNAP and
+# rollback=on: zfs-initramfs then runs `zfs rollback -Rf DATASET@SNAP` before it mounts DATASET as /. Nothing (rc 1)
+# if there is no root=ZFS=DATASET argument to rewrite   (pure, unit-tested)
+zfs_rollback_cmdline() {
+    awk -v ds="$1" -v sn="$2" 'NR == 1 { for (i = 1; i <= NF; i++) { t = $i
+             if (t ~ /^(initrd|rollback)=/) continue
+             if (t == "root=ZFS=" ds) { t = t "@" sn; hit = 1 }
+             out = out (out == "" ? "" : " ") t } }
+         END { if (!hit) exit 1; print out " rollback=on" }'
+}
+# sdboot_entry TITLE VERSION OPTIONS LINUX INITRD -> a systemd-boot (Boot Loader Specification type #1) entry   (pure)
+sdboot_entry() { printf 'title    %s\nversion  %s\noptions  %s\nlinux    %s\ninitrd   %s\n' "$@"; }
+# cmdline_panic < cmdline -> the arguments with panic=30 added unless a panic= is there (a panicking kernel reboots
+# instead of hanging, so systemd-boot's one-shot entry falls back to the default)   (pure, unit-tested)
+cmdline_panic() { awk 'NR == 1 { out = ""; p = 0; for (i = 1; i <= NF; i++) { if ($i ~ /^panic=/) p = 1; out = out (out == "" ? "" : " ") $i }; print out (p ? "" : " panic=30") }'; }
+
 # ---- kernel trial boot (UEFI BootNext + the kernel's EFI stub; GRUB keeps booting the last good kernel) ----
 # grub_entry_id KERNEL < /boot/grub/grub.cfg -> GRUB id of that kernel's normal (non-recovery) entry, with the
 # submenu id in front ("submenu>entry") as grub-set-default expects   (pure, unit-tested)
@@ -531,19 +587,86 @@ next_debian_codename() {
     esac
 }
 
-# ---- cluster guard ----
-# Not designed for clusters: HA may fight pct/qm start/stop/rollback, guests can migrate mid-run, and an unattended
-# host reboot affects quorum. A node is clustered when the cluster fs has corosync.conf.
+# ---- cluster: per-node mode ----
+# A node is clustered when the cluster fs has corosync.conf. Refused unless ALLOW_CLUSTER=1; then each node is
+# installed and runs on its own, with these rules (docs/cluster.md):
+#  - guests: only this node's (pct/qm list are local); HA-managed guests are skipped (the HA stack would restart,
+#    migrate or recover them while pve-patchpilot stops, snapshots or rolls them back)
+#  - host reboot only if the cluster stays quorate without this node, no HA resource is running here (unless
+#    datacenter.cfg has ha: shutdown_policy=migrate), and this node holds the cluster-wide reboot lock: one node
+#    reboots at a time. The lock is a directory in /etc/pve: mkdir there is atomic cluster-wide (PVE's own cfs locks
+#    work the same way) and fails without quorum. Released by the post-boot check, taken over after CLUSTER_LOCK_MAX_H.
 is_cluster_node() { [ -e "$PP_PVE_DIR/corosync.conf" ]; }
 cluster_guard() { # -> rc 0 = may run; rc 1 = refuse (logged, and notified at most every NOTIFY_REPEAT_DAYS)
     is_cluster_node || return 0
-    if [ "$ALLOW_CLUSTER" = 1 ]; then log "cluster node: running anyway (ALLOW_CLUSTER=1 / --allow-cluster)"; return 0; fi
+    if [ "$ALLOW_CLUSTER" = 1 ]; then log "cluster node: per-node mode (only this node's guests; HA guests skipped; reboots need quorum and the cluster reboot lock)"; return 0; fi
     log "ERROR: this node is part of a Proxmox VE cluster; refusing to run (set ALLOW_CLUSTER=1 or pass --allow-cluster)"
     if [ "$DRY_RUN" != 1 ] && notify_due "cluster-refused:${PP_TAG:-pve-patchpilot}"; then
         notify "$NODE: ${PP_TAG:-pve-patchpilot} refused (cluster node)" high warning \
-            "This node is part of a Proxmox VE cluster. pve-patchpilot is built for single nodes (HA, migration and quorum are not handled) and did nothing. To run it anyway: ALLOW_CLUSTER=1 in $PP_CONF_DIR/pve-patchpilot.conf, or --allow-cluster."
+            "This node is part of a Proxmox VE cluster and pve-patchpilot did nothing. Per-node mode (only this node's guests, HA guests skipped, a host reboot only with quorum to spare and one node at a time): ALLOW_CLUSTER=1 in $PP_CONF_DIR/pve-patchpilot.conf, or --allow-cluster. See docs/cluster.md."
     fi
     return 1
+}
+# quorum_spare < `pvecm status` -> "ok|no TOTAL QUORUM LOCAL": does the cluster keep quorum while this node
+# (LOCAL votes) is down? rc 1 + "no" also when not quorate now or unparsable.   (pure, unit-tested)
+quorum_spare() {
+    awk '/^Total votes:/{t=$3} /^Quorum:/{q=$2} /^Quorate:/{qa=$2} /^Flags:/{if($0~/Quorate/) qa="Yes"}
+         /\(local\)/{for(i=1;i<NF;i++) if($i ~ /^0x/) l=$(i+1)}
+         END{ if(t==""||q==""||l=="") {print "no ? ? ?"; exit 1}
+              ok=(qa=="Yes" && t-l>=q); printf "%s %s %s %s\n", ok?"ok":"no", t, q, l; exit !ok }'
+}
+# ha_guest_ids < /etc/pve/ha/resources.cfg -> VMIDs of HA-managed guests, one per line   (pure, unit-tested)
+ha_guest_ids() { awk -F'[: \t]+' '/^(vm|ct):/{print $2}'; }
+# ha_started_on NODE < `ha-manager status` -> HA resources started on NODE ("vm:100 ct:101")   (pure, unit-tested)
+ha_started_on() { awk -v n="$1" '$1=="service" && $3=="("n"," && $4 ~ /^started\)/{printf "%s%s", s, $2; s=" "} END{print ""}'; }
+# ha_migrates_on_shutdown < datacenter.cfg -> rc 0 if HA moves services away when a node shuts down   (pure)
+ha_migrates_on_shutdown() { grep -qE '^ha:.*shutdown_policy=migrate'; }
+is_ha_guest() { [ -r "$PP_PVE_DIR/ha/resources.cfg" ] && ha_guest_ids <"$PP_PVE_DIR/ha/resources.cfg" | grep -qx "$1"; }
+CLUSTER_LOCK_DIR() { echo "$PP_PVE_DIR/pve-patchpilot/reboot-lock"; }
+# cluster_lock_take -> rc 0 with this node holding the reboot lock; rc 1 + CLUSTER_WHY otherwise
+cluster_lock_take() {
+    local d owner at age; d=$(CLUSTER_LOCK_DIR); mkdir -p "${d%/*}" 2>/dev/null
+    if ! mkdir "$d" 2>/dev/null; then
+        IFS=' ' read -r owner at <"$d/owner" 2>/dev/null || true
+        [ "$owner" = "$NODE" ] && return 0
+        age=$(( ($(date +%s) - ${at:-0}) / 3600 ))
+        if [ -n "$at" ] && [ "$age" -lt "$CLUSTER_LOCK_MAX_H" ]; then
+            CLUSTER_WHY="node ${owner:-?} holds the cluster reboot lock (since $(date -d "@$at" '+%F %R' 2>/dev/null)); one node reboots at a time"
+            CLUSTER_LOCK_HELD=1; return 1
+        fi
+        [ -e "$d" ] || { CLUSTER_WHY="cannot create $d (cluster fs read-only: no quorum?)"; return 1; }
+        log "WARN: taking over the cluster reboot lock from ${owner:-?} (${age}h old, CLUSTER_LOCK_MAX_H=$CLUSTER_LOCK_MAX_H)"
+    fi
+    printf '%s %s\n' "$NODE" "$(date +%s)" >"$d/owner" 2>/dev/null || { CLUSTER_WHY="cannot write $d/owner"; return 1; }
+}
+cluster_lock_release() { # only our own lock
+    local d owner _; d=$(CLUSTER_LOCK_DIR); [ -d "$d" ] || return 0
+    IFS=' ' read -r owner _ <"$d/owner" 2>/dev/null || true
+    [ "${owner:-}" = "$NODE" ] || [ -z "${owner:-}" ] || return 0
+    rm -f "$d/owner"; rmdir "$d" 2>/dev/null && log "cluster reboot lock released"
+}
+# cluster_reboot_check -> rc 0 if this cluster node may reboot now (taking the lock unless DRY_RUN); rc 1 + CLUSTER_WHY.
+# While another node holds the lock (it is rebooting), waits up to CLUSTER_LOCK_WAIT_MIN and checks everything again.
+cluster_reboot_check() {
+    local end=$(( $(date +%s) + ${CLUSTER_LOCK_WAIT_MIN:-90} * 60 ))
+    while :; do
+        cluster_reboot_check_once && return 0
+        [ "$CLUSTER_LOCK_HELD" = 1 ] && [ "$(date +%s)" -lt "$end" ] || return 1
+        log "waiting for the cluster reboot lock: $CLUSTER_WHY"; sleep "${CLUSTER_LOCK_POLL:-60}"
+    done
+}
+cluster_reboot_check_once() {
+    local q ha; CLUSTER_WHY="" CLUSTER_LOCK_HELD=0
+    if ! q=$(pvecm status 2>/dev/null | quorum_spare); then
+        read -r _ t qn l <<<"$q"
+        CLUSTER_WHY="the cluster would lose quorum while this node reboots ($t votes now, $qn needed, this node has $l), or is not quorate"; return 1
+    fi
+    ha=$(ha-manager status 2>/dev/null | ha_started_on "$NODE")
+    if [ -n "$ha" ] && ! ha_migrates_on_shutdown <"$PP_PVE_DIR/datacenter.cfg" 2>/dev/null; then
+        CLUSTER_WHY="HA resources run on this node ($ha) and datacenter.cfg has no ha: shutdown_policy=migrate; migrate them or set that policy"; return 1
+    fi
+    [ "$DRY_RUN" = 1 ] && return 0
+    cluster_lock_take
 }
 
 # ---- guest kind: LXC container or QEMU VM (VMIDs are unique across both) ----

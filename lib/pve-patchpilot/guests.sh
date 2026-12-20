@@ -42,7 +42,7 @@ result() {
     # per-guest findings of this run (majors.sh, outdated.sh, radar.sh) ride along on the guest's result line
     local kv f n v
     if [[ $line =~ ^(ct|vm)= ]]; then
-        for kv in majors:MAJORS restarted:RESTARTED fixes:FIXES advisories:ADVISORIES eol:EOL sec_held:SEC_HELD; do
+        for kv in majors:MAJORS restarted:RESTARTED fixes:FIXES advisories:ADVISORIES eol:EOL sec_held:SEC_HELD os:OS_NOTE; do
             f=${kv%%:*}; n=${kv#*:}; v=${!n:-}
             [ -n "$v" ] && [[ $line != *" $f="* ]] && line+=" $f=\"${v//\"/}\""
         done
@@ -70,8 +70,46 @@ notice() { # key text [urgent] -> deduplicated notify-only item; "urgent" ones a
 # ---------- guest helpers ----------
 GSH_ENV=(PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
          LANG=C.UTF-8 LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a APT_LISTCHANGES_FRONTEND=none TERM=dumb)
+# ---- Podman: guest scripts are written for the docker CLI. In a guest with Podman and no usable Docker, a `docker`
+# that runs podman is put first on PATH (in /run: a tmpfs, never part of a snapshot) and DOCKER_HOST points at
+# podman.socket, so `docker compose` reaches Podman's compose provider. Only docker-compose as that provider is
+# compatible (podman-compose lacks `ls`, `ps -a`, `pull -q`, `config --images/--format json`): compose_check says so.
+# "usable Docker" = a docker CLI that is not Podman's wrapper, with a daemon to talk to (which may be Podman's API).
+DOCKER_REAL_SH='command -v docker >/dev/null 2>&1 && ! docker --version 2>/dev/null | grep -qi podman && { [ -n "${DOCKER_HOST:-}" ] || [ -S /var/run/docker.sock ]; }'
+PODMAN_SHIM_SH="if command -v podman >/dev/null 2>&1 && ! { $DOCKER_REAL_SH; }; then
+    ppd=\${PP_SHIM_DIR:-/run/pve-patchpilot/podman-shim}
+    [ -x \"\$ppd/docker\" ] || { mkdir -p \"\$ppd\" && printf '#!/bin/sh\\nexec podman \"\$@\"\\n' >\"\$ppd/docker\" && chmod 755 \"\$ppd/docker\"; } 2>/dev/null
+    PATH=\$ppd:\$PATH; export PATH PODMAN_COMPOSE_WARNING_LOGS=false
+    [ -n \"\${DOCKER_HOST:-}\" ] || { [ -S /run/podman/podman.sock ] && export DOCKER_HOST=unix:///run/podman/podman.sock; }
+fi
+"
+# compose_engine_sh -> guest script printing: docker | podman <docker-compose|podman-compose|none|other> <socket|no-socket> | none
+COMPOSE_ENGINE_SH="if $DOCKER_REAL_SH; then echo docker; exit 0; fi
+command -v podman >/dev/null 2>&1 || { echo none; exit 0; }
+p=\$(PODMAN_COMPOSE_WARNING_LOGS=true podman compose version 2>&1 | sed -n 's/.*external compose provider \"\\([^\"]*\\)\".*/\\1/p' | head -n 1)
+s=no-socket; { [ -n \"\${DOCKER_HOST:-}\" ] || [ -S /run/podman/podman.sock ]; } && s=socket
+case \$p in *podman-compose*) p=podman-compose ;; *docker-compose*) p=docker-compose ;; '') p=none ;; *) p=other ;; esac
+echo \"podman \$p \$s\""
+# compose_verdict ENGINE-LINE -> rc 0 if compose apps can be updated; otherwise rc 1 and COMPOSE_WHY   (pure, unit-tested)
+compose_verdict() {
+    COMPOSE_WHY=""
+    case $1 in
+        docker|"podman docker-compose socket") return 0 ;;
+        "podman docker-compose no-socket") COMPOSE_WHY="Podman's API socket is off, which its compose provider (docker-compose) needs: systemctl enable --now podman.socket" ;;
+        "podman podman-compose "*) COMPOSE_WHY="Podman uses podman-compose, which lacks options pve-patchpilot relies on (compose ls, ps -a, pull -q, config --format json): install docker-compose (Podman then uses it as its compose provider) and systemctl enable --now podman.socket" ;;
+        "podman none "*|"podman other "*) COMPOSE_WHY="Podman has no supported compose provider: install docker-compose and systemctl enable --now podman.socket" ;;
+        *) COMPOSE_WHY="no container engine found (docker or podman)" ;;
+    esac
+    return 1
+}
+# compose_check ID -> compose_verdict for the guest (detected once per guest and run)
+compose_check() {
+    if [ "${COMPOSE_ENGINE_ID:-}" != "$1" ]; then COMPOSE_ENGINE=$(gsh "$1" "$COMPOSE_ENGINE_SH" 2>/dev/null | tail -n 1); COMPOSE_ENGINE_ID=$1; fi
+    compose_verdict "$COMPOSE_ENGINE"
+}
 gsh() { # id script [args...] -- run a sh script inside the guest, stdin closed
     local id=$1 script=$2; shift 2
+    [[ $script == *docker* ]] && script=$PODMAN_SHIM_SH$script
     if [ "$(g_kind "$id")" = qemu ]; then gsh_qm "$id" "$script" "$@"; return; fi
     timeout --kill-after=30 "$GUEST_CMD_TIMEOUT" pct exec "$id" -- env "${GSH_ENV[@]}" \
         "${GSH_SHELL:-sh}" -c "$script" sh "$@" </dev/null
@@ -80,7 +118,7 @@ gsh() { # id script [args...] -- run a sh script inside the guest, stdin closed
 # default --timeout 30, returns early while the command keeps running. So: --timeout 0, the time limit enforced by
 # coreutils timeout *inside* the guest, and stdout/stderr/exit code taken from the JSON (qm_exec_unwrap).
 gsh_qm() {
-    local id=$1 script=$2 out; shift 2
+    local id=$1 script=$2 out; shift 2   # (gsh already added the Podman shim)
     out=$(timeout --kill-after=30 "$((GUEST_CMD_TIMEOUT + 60))" qm guest exec "$id" --timeout 0 -- \
         timeout --kill-after=30 "$GUEST_CMD_TIMEOUT" env "${GSH_ENV[@]}" "${GSH_SHELL:-sh}" -c "$script" sh "$@" </dev/null 2>&1) ||
         { printf 'qm guest exec failed: %s\n' "$out" >&2; return 125; }
@@ -797,6 +835,11 @@ security_pkgs() { # id pm [SIM-FILE] -> names of the pending security updates (t
 }
 APT_OPTS='-q -y -o Dpkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold'
 detect_pm() { gsh "$1" 'for p in apt-get dnf yum apk; do command -v $p >/dev/null 2>&1 && { echo $p; exit 0; }; done; echo none'; }
+# os_name ID -> the guest's PRETTY_NAME (for messages about guests it can't update)
+os_name() { gsh "$1" '. /etc/os-release 2>/dev/null || . /usr/lib/os-release 2>/dev/null; echo "${PRETTY_NAME:-${ID:-an unknown OS}}"' 2>/dev/null | head -n 1 | tr -d '"\\'; }
+# is_windows < guest config -> rc 0 for a Windows VM (PVE ostype win*, w2k*, wxp, wvista): its updates are Windows
+# Update's job, and the guest agent can't run the sh scripts everything here is made of   (pure, unit-tested)
+is_windows() { grep -qE '^ostype: (win|w2k|wxp|wvista)'; }
 
 # apt_sim_count < "apt-get -s full-upgrade" output -> "TOTAL SECURITY"   (pure, unit-tested)
 apt_sim_count() { awk "$AWK_APT_COUNT"; }
@@ -989,6 +1032,12 @@ APP_LOG=""; APP_CHANGED=0
 app_step() {
     local id=$1 name=$2 app phase=$4 dir var repo policy cur plan action arg info latest inst out rc now target ack pre_changed
     app=$(normalise_app "$3")
+    case $app in compose:*|pin:*)   # Docker, or Podman with a compatible compose provider
+        if ! compose_check "$id"; then
+            notice "compose-engine:$GL$id" "$GL$id $name: its compose apps are not updated: $COMPOSE_WHY"
+            APP_LOG+="${app%%:*} ${app#*:}: skipped ($COMPOSE_ENGINE); "; return 2
+        fi ;;
+    esac
     case $app in
     pin:*)
         IFS=: read -r _ dir var repo policy <<<"$app"; policy=${policy:-minor}
@@ -1245,7 +1294,9 @@ vzdump_fallback() {
     avail=$(pvesm status --storage "$VZDUMP_STORAGE" | awk 'NR==2{print int($6/1048576)}')
     if [ -z "$need" ] || [ -z "$avail" ] || [ "$avail" -lt "$need" ]; then
         FB_REASON="snapshot failed and $VZDUMP_STORAGE has ${avail:-?}G free < ${need:-?}G disk size"; return 1; fi
-    vzdump 9>&- "$id" --storage "$VZDUMP_STORAGE" --mode snapshot --compress zstd --notes-template "${VZDUMP_NOTES_PREFIX}{{guestname}}" ||
+    local comp=(--compress zstd)   # Proxmox Backup Server compresses (and deduplicates) on its own
+    [ "$(storage_type "$VZDUMP_STORAGE")" = pbs ] && comp=()
+    vzdump 9>&- "$id" --storage "$VZDUMP_STORAGE" --mode snapshot "${comp[@]}" --notes-template "${VZDUMP_NOTES_PREFIX}{{guestname}}" ||
         { FB_REASON="snapshot failed and vzdump failed"; return 1; }
     snap=$(vzdump_list "$id" | tail -n 1)
     [ -n "$snap" ] || { FB_REASON="vzdump ran, but its backup was not found on $VZDUMP_STORAGE"; return 1; }
@@ -1372,7 +1423,7 @@ bisect_os() {
     return 1
 }
 
-# ---------- rehearsal: update an offline thin clone of the pre-update snapshot first (REHEARSE=1, LXC on LVM-thin) ----------
+# ---------- rehearsal: update an offline thin clone of the pre-update snapshot first (REHEARSE=1, LVM-thin or ZFS) ----------
 # rh_config OLDID NEWID NAME < `pct config OLDID --snapshot SNAP` -> config for the clone: disks renamed to NEWID, no network,
 # no bind mounts / devices / raw mount entries / hookscript, no autostart, tagged so updates never touch it   (pure, unit-tested)
 rh_config() {
@@ -1381,7 +1432,7 @@ rh_config() {
         $1 ~ /^(net[0-9]+|onboot|startup|description|meta|snaptime|parent|lock|hookscript|tags|hostname|dev[0-9]+)$/ { next }
         $1 == "lxc.mount.entry" || $1 ~ /^lxc\.mount/ { next }
         $1 ~ /^mp[0-9]+$/ && $2 ~ /^\// { next }
-        $1 ~ /^(rootfs|mp[0-9]+)$/ { sub("vm-" o "-disk-", "vm-" n "-disk-", $0); print; next }
+        $1 ~ /^(rootfs|mp[0-9]+)$/ { sub("vm-" o "-disk-", "vm-" n "-disk-", $0); sub("subvol-" o "-disk-", "subvol-" n "-disk-", $0); print; next }
         { print }
         END { print "hostname: " substr(name, 1, 50) "-rehearsal"; print "onboot: 0"
               print "tags: " tp "-rehearsal;" tp "-exclude"
@@ -1394,7 +1445,7 @@ rh_config_qemu() {
         /^\[/ { exit }
         $1 ~ /^(net[0-9]+|hostpci[0-9]+|usb[0-9]+|onboot|startup|description|meta|snaptime|parent|lock|hookscript|tags|name|smbios1|vmgenid|vmstate|runningmachine|runningcpu|ipconfig[0-9]+|ciuser|cipassword|citype|sshkeys|cicustom|nameserver|searchdomain)$/ { next }
         $1 ~ /^(ide|sata|scsi|virtio)[0-9]+$/ && ($2 ~ /media=cdrom/ || $2 ~ /cloudinit/) { next }
-        $1 ~ /^((ide|sata|scsi|virtio)[0-9]+|efidisk0|tpmstate0)$/ { sub("vm-" o "-disk-", "vm-" n "-disk-", $0); print; next }
+        $1 ~ /^((ide|sata|scsi|virtio)[0-9]+|efidisk0|tpmstate0)$/ { sub("vm-" o "-disk-", "vm-" n "-disk-", $0); sub("subvol-" o "-disk-", "subvol-" n "-disk-", $0); print; next }
         { print }
         END { print "name: " substr(name, 1, 50) "-rehearsal"; print "onboot: 0"
               print "tags: " tp "-rehearsal;" tp "-exclude"
@@ -1405,7 +1456,7 @@ rh_supported() { # id pm -> rc 0 if this guest can be rehearsed (containers; VMs
     local s kind name
     if [ "$(g_kind "$1")" = qemu ]; then g_agent_enabled "$1" && g_agent_up "$1" || return 1; fi
     case $2 in apt-get|dnf|yum) ;; *) return 1 ;; esac
-    for s in $(guest_storages "$1"); do read -r kind name < <(storage_pool_spec "$s"); [ "$kind" = lvmthin ] || return 1; done
+    for s in $(guest_storages "$1"); do read -r kind name < <(storage_pool_spec "$s"); [[ $kind == lvmthin || $kind == zfs ]] || return 1; done
     [ -n "$(guest_storages "$1")" ]
 }
 rh_prefetch() { # id pm -> download pending updates + compose images in the real guest (nothing installed)
@@ -1420,8 +1471,17 @@ rh_prefetch() { # id pm -> download pending updates + compose images in the real
     done
     return 0
 }
+# rh_clone_name OLD-ID NEW-ID VOLUME-NAME -> the clone's volume name (vm-/subvol-/base- prefixes)   (pure, unit-tested)
+rh_clone_name() { sed -E "s/^((vm|subvol)-)$1-disk-/\\1$2-disk-/" <<<"$3"; }
+rh_unclone() { # "lvm:VG/LV" | "zfs:DATASET"... -> remove what rh_clone created
+    local v
+    for v in "$@"; do
+        case $v in lvm:*) lvremove -y "${v#lvm:}" >/dev/null 2>&1 ;; zfs:*) zfs destroy "${v#zfs:}" >/dev/null 2>&1 ;; esac
+    done
+}
 rh_clone() { # id snap -> RH_ID (new guest ID) with thin clones of the snapshot's disks; rc 1 on failure (cleaned up)
-    local id=$1 sn=$2 cfg vol st vg pool lvname newlv out n=0 created=() kind keys dir
+    # LVM-thin: a thin snapshot of PVE's snapshot LV; ZFS: `zfs clone` of the dataset's snapshot (instant, copy-on-write)
+    local id=$1 sn=$2 cfg vol st vg pool lvname newlv out n=0 created=() kind keys dir sk ds q
     kind=$(g_kind "$id")
     RH_ID=$(pvesh get /cluster/nextid 2>/dev/null) || return 1
     cfg=$("$(g_cli "$id")" config "$id" --snapshot "$sn" 2>/dev/null) || return 1
@@ -1429,14 +1489,24 @@ rh_clone() { # id snap -> RH_ID (new guest ID) with thin clones of the snapshot'
     else keys='^(rootfs|mp[0-9]+)$'; dir=lxc; fi
     while read -r vol; do
         st=${vol%%:*}; lvname=${vol#*:}
-        read -r _ pool < <(storage_pool_spec "$st"); vg=${pool%%/*}
-        newlv=${lvname/vm-$id-disk-/vm-$RH_ID-disk-}
-        if out=$(lvcreate -s -kn -n "$newlv" "$vg/snap_${lvname}_$sn" 2>&1); then created+=("$vg/$newlv"); n=$((n + 1))
-        else log "  rehearsal: lvcreate $vg/$newlv failed: $(tail -n 1 <<<"$out")"; for vol in "${created[@]}"; do lvremove -y "$vol" >/dev/null 2>&1; done; return 1; fi
+        read -r sk pool < <(storage_pool_spec "$st")
+        newlv=$(rh_clone_name "$id" "$RH_ID" "$lvname")
+        if [ "$sk" = zfs ]; then
+            ds=$(zfs_storage_dataset "$st")
+            # a container's subvol carries its size as refquota on the dataset itself: a clone would not inherit it
+            q=$(zfs get -Hp -o value refquota "$ds/$lvname" 2>/dev/null); [[ $q =~ ^[1-9][0-9]*$ ]] && q="-o refquota=$q" || q=""
+            # shellcheck disable=SC2086
+            if [ -n "$ds" ] && out=$(zfs clone $q "$ds/$lvname@$sn" "$ds/$newlv" 2>&1); then created+=("zfs:$ds/$newlv"); n=$((n + 1))
+            else log "  rehearsal: zfs clone $ds/$newlv failed: $(tail -n 1 <<<"$out")"; rh_unclone "${created[@]}"; return 1; fi
+        else
+            vg=${pool%%/*}
+            if out=$(lvcreate -s -kn -n "$newlv" "$vg/snap_${lvname}_$sn" 2>&1); then created+=("lvm:$vg/$newlv"); n=$((n + 1))
+            else log "  rehearsal: lvcreate $vg/$newlv failed: $(tail -n 1 <<<"$out")"; rh_unclone "${created[@]}"; return 1; fi
+        fi
     done < <(awk -F': ' -v k="$keys" '/^\[/{exit} $1 ~ k && $2 !~ /^\// && $2 !~ /media=cdrom|cloudinit/ {split($2, a, ","); print a[1]}' <<<"$cfg")
     if [ "$kind" = qemu ]; then rh_config_qemu "$id" "$RH_ID" "$(g_name "$id")" <<<"$cfg" >"$PP_PVE_DIR/$dir/$RH_ID.conf"
     else rh_config "$id" "$RH_ID" "$(g_name "$id")" <<<"$cfg" >"$PP_PVE_DIR/$dir/$RH_ID.conf"; fi ||
-        { for vol in "${created[@]}"; do lvremove -y "$vol" >/dev/null 2>&1; done; return 1; }
+        { rh_unclone "${created[@]}"; return 1; }
     log "  rehearsal: $(g_label "$RH_ID")$RH_ID = offline thin clone of $sn ($n disk(s))"
 }
 rh_destroy() {
@@ -1582,7 +1652,7 @@ process_guest() { # id
     MODE=auto; OS_UPDATE=1; APPS=(); APPS_DEFER=0; CHECKS=(); DOCKER_HEALTH_IGNORE=""; AUTO_ROLLBACK=1; COMPOSE_PREFLIGHT_ACK=""; CANARIES=()
     HELPER_REPO=""; HELPER_VERSION_FILE=""; HELPER_ACK=""   # HELPER_ACK: the token(s) from a review notice (one per set of findings)
     GL=$(g_label "$id"); RK=${GL,,}; APP_FAILED=0; HELD=""; HELD_NAMES=""; SEC_HELD=""
-    PKG_ALLOW_MAJOR=(); MAJORS=""; MAJOR_EXCLUDE=""; MAJOR_TARGETS=""; MAJOR_PIN_ERR=0; RESTARTED=""; ADVISORY_REPOS=(); FIXES=""; ADVISORIES=""; EOL=""
+    PKG_ALLOW_MAJOR=(); MAJORS=""; MAJOR_EXCLUDE=""; MAJOR_TARGETS=""; MAJOR_PIN_ERR=0; RESTARTED=""; ADVISORY_REPOS=(); FIXES=""; ADVISORIES=""; EOL=""; OS_NOTE=""
     if [ -r "$PP_CONF_DIR/guests.d/$id.conf" ] && ! conf_load guest "$PP_CONF_DIR/guests.d/$id.conf"; then
         name=$(g_name "$id")
         while IFS= read -r l; do log "  ERROR: config: $l"; done <<<"$CONF_ERR"
@@ -1595,6 +1665,13 @@ process_guest() { # id
 
     if [ "$MODE" = exclude ]; then result "$RK=$id name=$name status=excluded"; return; fi
     if g_cfg "$id" | grep -qE '^template: 1'; then result "$RK=$id name=$name status=skipped reason=template"; return; fi
+    if [ "$GL" = VM ] && g_cfg "$id" | is_windows; then
+        notice "os-windows:$id" "VM$id $name: a Windows VM; pve-patchpilot doesn't update Windows (that's Windows Update's job), so it is skipped. Tag it $TAG_PREFIX-exclude to silence this"
+        result "$RK=$id name=$name status=skipped reason=windows"; return; fi
+    if is_cluster_node && is_ha_guest "$id"; then   # the HA stack would fight stop/snapshot/rollback
+        notice "ha-guest:$id" "$GL$id $name is HA-managed: not updated by pve-patchpilot (update it by hand, or take it out of HA)"
+        result "$RK=$id name=$name status=skipped reason=ha"; return
+    fi
     if lock=$(g_cfg "$id" | awk '/^lock:/{print $2}') && [ -n "$lock" ]; then
         result "$RK=$id name=$name status=failed reason=locked($lock)"; return; fi
     if ! g_agent_enabled "$id"; then
@@ -1650,6 +1727,12 @@ process_guest() { # id
     fi
     [ "$DRY_RUN" = 1 ] || history_before "$id" "$name"
     pm=$(detect_pm "$id")
+    if [ "$pm" = none ] && [ "$OS_UPDATE" != 0 ]; then
+        # not "0 pending": that would report a guest that is never patched as up to date, night after night
+        local osn; osn=$(os_name "$id")
+        OS_NOTE="not updated: no apt, dnf/yum or apk in $osn"
+        notice "os-unsupported:$GL$id" "$GL$id $name: its OS packages are NOT updated: $osn has no apt, dnf/yum or apk, the package managers pve-patchpilot supports. Snapshots, apps and health checks still run. Update the OS yourself, or tag it $TAG_PREFIX-exclude"
+    fi
     release_check "$id" "$name"
     detect_unconfigured "$id"
 
@@ -1675,7 +1758,7 @@ process_guest() { # id
     fi
     [[ $pending =~ ^[0-9]+$ ]] || pending=0; [[ $sec =~ ^[0-9]+$ ]] || sec=0
     if [ "$OS_UPDATE" = security ]; then
-        case $pm in apt-get|dnf|yum) pending=$sec ;; *) log "  security-only updates are not supported for $pm: doing a full update" ;; esac
+        case $pm in apt-get|dnf|yum) pending=$sec ;; none) ;; *) log "  security-only updates are not supported for $pm: doing a full update" ;; esac
     fi
     log "  pm=$pm pending=$pending security=$sec"
     # fleet quarantine: versions that broke a guest recently are held back here too; keep the pending list for bisect
@@ -1728,7 +1811,7 @@ process_guest() { # id
     elif [ "${REHEARSE:-0}" = 1 ] && [ "$pending" -gt 0 ] && [ -z "$snap" ] && rh_supported "$id" "$pm"; then
         if rh_prefetch "$id" "$pm"; then rh_on=1; log "  rehearsal: updates downloaded (not installed)"
         else log "  rehearsal skipped: download failed"; fi
-    elif [ "${REHEARSE:-0}" = 1 ] && [ "$pending" -gt 0 ]; then log "  rehearsal not possible here (LVM-thin, apt/dnf, VMs with a running agent only); updating directly"; fi
+    elif [ "${REHEARSE:-0}" = 1 ] && [ "$pending" -gt 0 ]; then log "  rehearsal not possible here (LVM-thin or ZFS, apt/dnf, VMs with a running agent only); updating directly"; fi
     if [ -z "$snap" ]; then
         trim_guest "$id"
         pools_guard "$id" || { result "$RK=$id name=$name status=failed reason=\"$THIN_MSG\""; return; }

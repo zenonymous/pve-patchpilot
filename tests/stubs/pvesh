@@ -7,6 +7,10 @@ case $2 in
   /storage/local-lvm) echo '{"storage":"local-lvm","type":"lvmthin","vgname":"pve","thinpool":"data"}' ;;
   /storage/zfs1)      echo '{"storage":"zfs1","type":"zfspool","pool":"zfs1/subvols"}' ;;
   /storage/local)     echo '{"storage":"local","type":"dir","path":"/var/lib/vz"}' ;;
+  /storage/nfs1)      echo '{"storage":"nfs1","type":"nfs","path":"/mnt/pve/nfs1"}' ;;
+  /storage/ceph1)     echo '{"storage":"ceph1","type":"rbd","pool":"vms"}' ;;
+  /storage/pbs1)      echo '{"storage":"pbs1","type":"pbs","datastore":"store1"}' ;;
+  /storage)           echo '[{"storage":"local","type":"dir"},{"storage":"local-lvm","type":"lvmthin"},{"storage":"zfs1","type":"zfspool"},{"storage":"pbs1","type":"pbs"}]' ;;
   /storage/*)         echo "storage does not exist" >&2; exit 2 ;;
   */storage/*/content) cat "$PP_FIXTURES/vzdump-content.json" ;;
   */snapshot) cat <<'J'

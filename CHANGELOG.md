@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**Host on ZFS root**
+- Root snapshot + automatic rollback on ZFS-root hosts (`rpool/ROOT/pve-1`, UEFI + systemd-boot via
+  `proxmox-boot-tool`): the root dataset only is snapshotted (`@pve-patchpilot-pre-update`; guest disks in `rpool/data`
+  and `rpool/var-lib-vz` never are). A failed check after the reboot boots the pre-update kernel once, from the snapshot,
+  with `rollback=on`: zfs-initramfs rolls the root back before mounting it; the EFI partitions are re-synced afterwards.
+  One-shot by systemd-boot itself (`LoaderEntryOneShot`), so a failing rollback boot can't loop.
+- Kernel trial on `proxmox-boot-tool` hosts: `--setup-kernel-trial` no longer refuses there. The new kernel boots once via
+  systemd-boot's one-shot entry while a pin keeps the previous one as the default until the check passes.
+- Fixed: on GRUB hosts the kernel trial set up by `--setup-kernel-trial` was never armed (its state file was misread).
+- Verified on a nested PVE 9.3.1 ZFS-root host (systemd-boot 257, 2026-12-20): `--test-root-snapshot all`,
+  `--test-kernel-trial`, a real upgrade with a new kernel, and a real upgrade rolled back after a failed check.
+
 ## 0.1.0 (unreleased)
 
 First public cut of what ran privately as `autoupdate` since 2026-11-28. Developed and tested on a Proxmox VE 9 host:
@@ -11,7 +25,26 @@ unit tests (`make test`), release tests (`make release-test`) and end-to-end tes
   program in `/usr`, units in `/usr/lib/systemd/system`; the config is created only if missing and never overwritten;
   timers are not enabled; `apt purge` removes config and state.
 
+**Clusters**
+- Per-node mode (`ALLOW_CLUSTER=1`): each node updates its own guests and skips HA-managed ones. A host reboot needs
+  quorum without this node, no HA resource running on it (unless `shutdown_policy=migrate`) and a cluster-wide reboot
+  lock in `/etc/pve`, so nodes reboot one at a time (`CLUSTER_LOCK_WAIT_MIN`, `CLUSTER_LOCK_MAX_H`). See docs/cluster.md.
+
+**Using it elsewhere**
+- `doctor --report`: a summary of the setup for bug reports (versions, boot type, root filesystem, storage types, guest
+  OS families, features on), with no host or guest names, IDs, addresses, storage names or URLs.
+- docs/compatibility.md: what is tested, what should work, what is refused or skipped. Issue templates. CI also runs
+  on Debian bookworm (PVE 8) and trixie (PVE 9).
+
 **Updating guests**
+- Podman: compose apps in guests with Podman (docker-compose as its compose provider, `podman.socket` on) are updated
+  like Docker ones, through a `docker` shim in the guest's `/run`; with podman-compose or no socket, a notice says what
+  to install and those apps are skipped. `discover` and `doctor` show it.
+- Storage: a space guard for every storage type, not only LVM-thin and ZFS (`STORAGE_MAX_PCT`/`STORAGE_WARN_PCT` on
+  `pvesm status` usage: directory/qcow2, NFS, CIFS, Ceph, ...); rehearsals also on ZFS (`zfs clone` of the snapshot);
+  the vzdump fallback to a Proxmox Backup Server storage skips `--compress`; `doctor` checks `VZDUMP_STORAGE` exists.
+- Guests it can't update are said so instead of counted as up to date: no apt, dnf/yum or apk -> `os=` on the result
+  line, a notice and a `doctor` error (apps and health checks still run); Windows VMs are skipped with a notice.
 - Snapshot, update (apt, dnf/yum, apk; security-only mode), apps (Docker Compose, version pins with policy/cooldown/
   release-note scan, community helper scripts on a commit cooldown, Pi-hole), health check, automatic rollback.
 - Zero-config health check (fingerprint): ports, services, containers and web answers that worked before must work after.

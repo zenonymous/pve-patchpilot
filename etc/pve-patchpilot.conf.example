@@ -35,6 +35,10 @@ THIN_MAX_DATA_PCT=90        # refuse to snapshot/update above this thin-pool usa
 THIN_MAX_META_PCT=80
 THIN_WARN_DATA_PCT=80       # notice (no refusal) from this usage; repeated at most every NOTIFY_REPEAT_DAYS
 THIN_WARN_META_PCT=70
+ZFS_MAX_CAP_PCT=85          # zpool capacity (ZFS slows down when nearly full)
+ZFS_WARN_CAP_PCT=75
+STORAGE_MAX_PCT=92          # any other storage (directory/qcow2, NFS, CIFS, Ceph, ...), usage as `pvesm status` shows it
+STORAGE_WARN_PCT=85
 FSTRIM=1                    # containers: `pct fstrim` right before each snapshot (0 = off; per guest in guests.d)
 VZDUMP_STORAGE=local        # fallback only if a guest's storage cannot snapshot
 VZDUMP_NOTES_PREFIX="pve-patchpilot "  # notes of those fallback backups; only backups with these notes are pruned or rolled back
@@ -63,7 +67,10 @@ IMMICH_ACK=""               # = PIN_ACK_IMMICH_VERSION. After reviewing flagged 
 # --- host ---
 HOST_REBOOT=1               # reboot automatically when a newer kernel is installed
 NEXT_DEBIAN_CODENAME=""     # "" = derive from the host (trixie -> forky); set a codename to override
-ALLOW_CLUSTER=0             # 1 (or --allow-cluster): also run on a PVE cluster node (not designed for HA/quorum)
+ALLOW_CLUSTER=0             # 1 (or --allow-cluster): run on a cluster node in per-node mode: this node's guests only,
+                            # HA guests skipped, host reboots only with quorum to spare, one node at a time (docs/cluster.md)
+#CLUSTER_LOCK_WAIT_MIN=90   # wait this long while another node holds the cluster reboot lock, then defer
+#CLUSTER_LOCK_MAX_H=6       # take over a reboot lock older than this (its node never came back)
 
 # --- health, evidence, GUI (all can also be set per guest) ---
 FINGERPRINT=1               # zero-config health check: TCP ports, enabled services, containers and web ports that worked
@@ -85,10 +92,10 @@ QUARANTINE_DAYS=14          # a version that broke a guest is held back on all g
 
 # --- host root snapshot (root on LVM, free space in its volume group) ---
 HOST_ROOT_SNAPSHOT=1        # snapshot / before a host upgrade; dropped after a good boot
-HOST_SNAP_MIN_GB=2          # skip the snapshot if less is free in the VG
+HOST_SNAP_MIN_GB=2          # skip the snapshot if less is free in the VG (ZFS root: in the pool, also skipped if >= 90 % full)
 HOST_SNAP_MAX_GB=16         # size: min(this, VG free - 1 GB); it only holds the blocks the upgrade changes
 HOST_ROLLBACK=1             # failed check after the reboot: merge the snapshot back, reboot, hold host updates
-KERNEL_TRIAL=1              # UEFI, after `pve-patchpilot host --setup-kernel-trial`: boot a new kernel once first
+KERNEL_TRIAL=1              # UEFI, after `pve-patchpilot host --setup-kernel-trial`: boot a new kernel once first (GRUB or systemd-boot)
 
 # --- visibility ---
 METRICS_FILE=auto           # Prometheus textfile: auto = /var/lib/prometheus/node-exporter/pve-patchpilot.prom if that dir exists; "" = off
