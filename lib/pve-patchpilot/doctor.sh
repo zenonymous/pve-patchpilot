@@ -2,7 +2,11 @@
 # pve-patchpilot doctor -- check this host's setup and say exactly what to fix. Changes nothing.
 #
 #   pve-patchpilot doctor [--guest ID]... [--send-test]
+#   pve-patchpilot doctor --report
 #
+#   --report     : print a summary of this setup to paste into a bug report: versions, boot type, root filesystem,
+#                  storage TYPES, guest OS families and which features are on. Only categories and counts: no host or
+#                  guest names, IDs, addresses, storage names, URLs or tokens. Read it before you paste it.
 #   --guest ID   : only check these guests (repeatable); default: every guest on this node
 #   --send-test  : also send one low-priority test notification through the configured backends
 #
@@ -28,15 +32,25 @@ doctor_verdict() {
     printf 'Result: %s ok, %s warning(s), %s problem(s): %s\n' "$1" "$2" "$3" "$v"
     [ "$3" -gt 0 ] && return 2; [ "$2" -gt 0 ] && return 1; return 0
 }
+# tally < one item per line -> "a ×2, b ×1" (most first, then by name; empty lines skipped)   (pure, unit-tested)
+tally() { sed '/^$/d' | sort | uniq -c | sort -k1,1nr -k2 | awk '{n=$1; $1=""; sub(/^ /,""); printf "%s%s ×%d", (NR>1?", ":""), $0, n}'; }
+# guest_os_family KIND < guest config -> a family word for the report: the container's ostype, "linux"/"windows"/"other"
+# for VMs (PVE's own ostype values; nothing the user named)   (pure, unit-tested)
+guest_os_family() {
+    awk -v k="$1" -F': ' '$1=="ostype" {o=$2} END {
+        if (k == "lxc") { print (o == "" ? "unknown" : o); exit }
+        if (o ~ /^l(24|26)$/) print "linux"; else if (o ~ /^(win|w2k|wxp|wvista)/) print "windows"; else if (o == "") print "unknown"; else print "other" }'
+}
 # age_days ISO-TIMESTAMP -> whole days since then ("" if unparsable)
 age_days() { local t; t=$(date -d "$1" +%s 2>/dev/null) || return 0; echo $(( ($(date +%s) - t) / 86400 )); }
 
 doctor_main() {
-    local sel=() send=0 id st kind f s t u n
+    local sel=() send=0 report=0 id st kind f s t u n
     while [ $# -gt 0 ]; do
         case $1 in
             --guest) sel+=("${2:?--guest needs an ID}"); shift ;;
             --send-test) send=1 ;;
+            --report) report=1 ;;
             -h|--help) sed -n '2,/^[^#]/{/^#/p}' "$0"; return 0 ;;
             *) echo "unknown argument: $1" >&2; return 64 ;;
         esac
@@ -56,6 +70,7 @@ doctor_main() {
     # shellcheck source=/dev/null
     . "$PP_LIB_DIR/guests.sh"   # functions + common.sh (config loaded); main() is guarded
     PP_TAG=pve-patchpilot-doctor
+    [ "$report" = 1 ] && { doctor_report; return 0; }
 
     section "Host"
     [ "$(id -u)" = 0 ] && ok "running as root" || bad "not running as root" "run as root on the PVE host"
@@ -179,6 +194,16 @@ print(len(m), ", ".join("%s -> %s" % (x["name"], "/".join(x.get("target") or [])
             else bad "$s: $POOL_MSG -- over the limit, updates are refused" "free space: pct fstrim <id>, delete old snapshots"; fi
         done
     done
+    # where the vzdump fallback goes (guests whose storage can't snapshot): a missing storage would only show at night
+    local vt pbs
+    vt=$(storage_type "$VZDUMP_STORAGE")
+    pbs=$(pvesh get /storage --output-format json 2>/dev/null | python3 -I -c 'import json,sys
+try: print(" ".join(s["storage"] for s in json.load(sys.stdin) if s.get("type") == "pbs"))
+except Exception: pass')
+    if [ -z "$vt" ]; then bad "VZDUMP_STORAGE=$VZDUMP_STORAGE: no such storage (the vzdump fallback would fail)" "set VZDUMP_STORAGE to a backup storage from: pvesm status --content backup"
+    elif [ "$vt" = pbs ]; then info "vzdump fallback: $VZDUMP_STORAGE (Proxmox Backup Server: deduplicated)"
+    elif [ -n "$pbs" ]; then info "vzdump fallback: $VZDUMP_STORAGE ($vt); a Proxmox Backup Server storage exists ($pbs): VZDUMP_STORAGE=${pbs%% *} would deduplicate these backups"
+    else info "vzdump fallback: $VZDUMP_STORAGE ($vt)"; fi
     local p rate cur dw dm
     for p in $(thin_pools); do   # trend from the nightly runs' history (no metadata snapshot: doctor changes nothing)
         if IFS=$'\t' read -r rate cur dw dm < <(pool_forecast "$p"); then
@@ -245,6 +270,34 @@ print(len(m), ", ".join("%s -> %s" % (x["name"], "/".join(x.get("target") or [])
 
     section "Summary"
     doctor_verdict "$N_OK" "$N_WARN" "$N_BAD"
+}
+
+# doctor_report -> Markdown summary for bug reports (see --report above): categories and counts only
+doctor_report() {
+    local boot root rootfs loader f lx=() vm=()
+    if [ -d /sys/firmware/efi ]; then boot=UEFI; else boot=BIOS; fi
+    if [ -e /etc/kernel/proxmox-boot-uuids ]; then loader="proxmox-boot-tool ($(proxmox-boot-tool status 2>/dev/null | grep -oE 'uefi|grub|systemd-boot' | sort -u | paste -sd/ -))"
+    elif [ -d /boot/grub ]; then loader=GRUB; else loader=unknown; fi
+    rootfs=$(findmnt -no FSTYPE / 2>/dev/null)
+    root=${rootfs:-unknown}; [ -n "$(root_lv)" ] && root+=" on LVM (linear)"
+    mountpoint -q /boot 2>/dev/null && root+=", separate /boot"
+    for f in "$PP_PVE_DIR"/lxc/*.conf; do [ -e "$f" ] && lx+=("$(guest_os_family lxc <"$f")"); done
+    for f in "$PP_PVE_DIR"/qemu-server/*.conf; do [ -e "$f" ] && vm+=("$(guest_os_family qemu <"$f")"); done
+    echo '```'
+    echo "pve-patchpilot: $("${PP_BIN:-pve-patchpilot}" version 2>/dev/null | awk '{print $2}')"
+    echo "proxmox: $(pveversion 2>/dev/null | head -n 1 | cut -d' ' -f1)   kernel: $(uname -r)   debian: $(cat /etc/debian_version 2>/dev/null)"
+    echo "boot: $boot, $loader   root: $root   cluster: $(is_cluster_node && echo yes || echo no)"
+    echo "storage types: $(pvesh get /storage --output-format json 2>/dev/null | python3 -I -c 'import json,sys
+for s in json.load(sys.stdin): print(s.get("type", "?"))' 2>/dev/null | tally)"
+    echo "containers: ${#lx[@]}${lx[*]:+ ($(printf '%s\n' "${lx[@]}" | tally))}"
+    echo "vms: ${#vm[@]}${vm[*]:+ ($(printf '%s\n' "${vm[@]}" | tally))}"
+    echo "notify: backends=$NOTIFY_BACKENDS style=$NOTIFY_STYLE$([ -n "${NTFY_URL:-}" ] && echo ' ntfy=set')$([ -n "${WEBHOOK_URL:-}" ] && echo ' webhook=set')"
+    echo "features: fingerprint=$FINGERPRINT host_root_snapshot=$HOST_ROOT_SNAPSHOT kernel_trial=$KERNEL_TRIAL$([ -e /etc/default/grub.d/pve-patchpilot.cfg ] && echo '(set up)') security_radar=$SECURITY_RADAR eol_radar=$EOL_RADAR"
+    # per-guest settings, counted: guests.d lines and PVE tags (never which guest)
+    local gd=("$PP_CONF_DIR"/guests.d/*.conf) pv=("$PP_PVE_DIR"/lxc/*.conf "$PP_PVE_DIR"/qemu-server/*.conf)
+    [ -e "${gd[0]}" ] || gd=(); cnt() { [ $# -gt 1 ] || { echo 0; return; }; local rx=$1; shift; grep -lE "$rx" "$@" 2>/dev/null | grep -c .; }
+    echo "guest configs: ${#gd[@]} in guests.d; rehearse=$(cnt '^REHEARSE=1' "${gd[@]}") security-only=$(( $(cnt '^OS_UPDATE=security' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-security" "${pv[@]}") )) notify-only=$(( $(cnt '^MODE=notify' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-notify" "${pv[@]}") )) excluded=$(( $(cnt '^MODE=exclude' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-exclude" "${pv[@]}") ))"
+    echo '```'
 }
 
 doctor_guest() { # id -> one line per guest, sub-lines for issues

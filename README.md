@@ -34,8 +34,12 @@ What it will **never** do: upgrade Proxmox VE to a new major, upgrade a guest to
 new major version, edit your `docker-compose.yml`, or delete snapshots and backups it did not create.
 
 ## Requirements
+The full list of what is tested, what should work and what is skipped: [docs/compatibility.md](docs/compatibility.md).
+
 - Proxmox VE 9 (8.x will likely work but is untested), single node, or a cluster node in per-node mode ([docs/cluster.md](docs/cluster.md), opt-in), run as root on the host.
-- Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken and rollback is manual.
+- Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken (to `VZDUMP_STORAGE`,
+  a Proxmox Backup Server storage works) and rollback is manual. Updates are refused when the storage is nearly full:
+  thin pool / zpool limits, and `pvesm status` usage for every other storage type.
 - VMs only with the QEMU guest agent enabled and running.
 - Guest OS packages via apt, dnf/yum or apk (Debian, Ubuntu, Fedora/RHEL family, Alpine, ...). A guest without one of
   these (Arch, openSUSE, ...) gets a notice that its OS is not updated; snapshots, apps and health checks still run.
@@ -73,6 +77,7 @@ pve-patchpilot inspect ID [FAILED-SNAPSHOT] [--dry-run] [--yes]   copy a failed 
 pve-patchpilot quarantine [list | release NAME[=VERSION]]          updates held back after breaking a guest
 pve-patchpilot release-upgrade ID [--rehearse-only] [--yes]        Debian container -> next release, rehearsed first
 pve-patchpilot doctor [--send-test]                                check the setup, with the fix for each problem
+pve-patchpilot doctor --report                                     summary of the setup for bug reports (no names/addresses)
 pve-patchpilot backups                                             which guests have a backup, how old, which job
 pve-patchpilot restore-drill ID [--backup VOLID] [--keep]          prove a backup restores and boots (offline copy)
 pve-patchpilot links [--guest ID] [--dead]                         config references to LAN addresses, dead ones explained

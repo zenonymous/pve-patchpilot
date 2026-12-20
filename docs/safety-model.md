@@ -92,9 +92,9 @@ exactly that version for `QUARANTINE_DAYS` (14), or until a newer one appears. `
 `pve-patchpilot quarantine release <name>` installs it again on the next run.
 Not for Alpine (apk has no per-run exclude): those guests are rolled back as below.
 
-**Rehearsal (`REHEARSE=1`, containers on LVM-thin with apt/dnf, running guests):** before anything is installed, the real
+**Rehearsal (`REHEARSE=1`, guests on LVM-thin or ZFS with apt/dnf, running guests):** before anything is installed, the real
 guest only *downloads* its updates (`apt-get -d`, `dnf --downloadonly`) and pulls new Compose images. After the
-pre-update snapshot, a thin clone of that snapshot is created as a new, temporary container: no network (so no
+pre-update snapshot, a thin clone of that snapshot (LVM-thin snapshot or `zfs clone`) is created as a new, temporary container: no network (so no
 duplicate services, alerts or IP clashes), no bind mounts or devices (so no access to your real data), tagged so updates
 skip it. The clone boots, its own baseline is taken, the update is installed from the cache offline and the Compose
 stacks are started; then the same health checks run (failed units, fingerprint, Compose health; `CHECKS` and web

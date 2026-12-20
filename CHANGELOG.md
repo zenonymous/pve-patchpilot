@@ -11,7 +11,16 @@ unit tests (`make test`), release tests (`make release-test`) and end-to-end tes
   quorum without this node, no HA resource running on it (unless `shutdown_policy=migrate`) and a cluster-wide reboot
   lock in `/etc/pve`, so nodes reboot one at a time (`CLUSTER_LOCK_WAIT_MIN`, `CLUSTER_LOCK_MAX_H`). See docs/cluster.md.
 
+**Using it elsewhere**
+- `doctor --report`: a summary of the setup for bug reports (versions, boot type, root filesystem, storage types, guest
+  OS families, features on), with no host or guest names, IDs, addresses, storage names or URLs.
+- docs/compatibility.md: what is tested, what should work, what is refused or skipped. Issue templates. CI also runs
+  on Debian bookworm (PVE 8) and trixie (PVE 9).
+
 **Updating guests**
+- Storage: a space guard for every storage type, not only LVM-thin and ZFS (`STORAGE_MAX_PCT`/`STORAGE_WARN_PCT` on
+  `pvesm status` usage: directory/qcow2, NFS, CIFS, Ceph, ...); rehearsals also on ZFS (`zfs clone` of the snapshot);
+  the vzdump fallback to a Proxmox Backup Server storage skips `--compress`; `doctor` checks `VZDUMP_STORAGE` exists.
 - Guests it can't update are said so instead of counted as up to date: no apt, dnf/yum or apk -> `os=` on the result
   line, a notice and a `doctor` error (apps and health checks still run); Windows VMs are skipped with a notice.
 - Snapshot, update (apt, dnf/yum, apk; security-only mode), apps (Docker Compose, version pins with policy/cooldown/
