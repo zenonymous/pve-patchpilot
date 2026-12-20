@@ -14,6 +14,9 @@ echo "== release.sh"
 "$ROOT/tools/release.sh" "$V" --from-index --out "$T/d1" --skip-checks >"$T/build1.log" 2>&1; eq "build 1 rc" 0 $?
 "$ROOT/tools/release.sh" "$V" --from-index --out "$T/d2" --skip-checks >"$T/build2.log" 2>&1; eq "build 2 rc" 0 $?
 eq "reproducible: identical tarballs" "$(sha256sum <"$T/d1/pve-patchpilot-$V.tar.gz")" "$(sha256sum <"$T/d2/pve-patchpilot-$V.tar.gz")"
+# with the checks (unit tests leave __pycache__ behind): still the same bytes, nothing from the test run packed
+"$ROOT/tools/release.sh" "$V" --from-index --out "$T/d3" >"$T/build3.log" 2>&1; eq "build with checks rc" 0 $?
+eq "reproducible: running the checks changes nothing" "$(sha256sum <"$T/d1/pve-patchpilot-$V.tar.gz")" "$(sha256sum <"$T/d3/pve-patchpilot-$V.tar.gz" 2>/dev/null)"
 eq "SHA256SUMS lists tarball + get.sh" "pve-patchpilot-$V.tar.gz get.sh" "$(awk '{print $2}' "$T/d1/SHA256SUMS" | paste -sd' ')"
 eq "SHA256SUMS is correct" "0" "$(cd "$T/d1" && sha256sum -c --quiet SHA256SUMS >/dev/null 2>&1; echo $?)"
 eq "version stamped" "PP_VERSION=$V" "$(tar -xzOf "$T/d1/pve-patchpilot-$V.tar.gz" "pve-patchpilot-$V/bin/pve-patchpilot" | grep '^PP_VERSION=')"
@@ -47,7 +50,7 @@ tar -C "$T/evil/x" -czf "$T/evil/pve-patchpilot-$V.tar.gz" "pve-patchpilot-$V" o
 refused "file outside the top directory" "$T/evil" "unexpected path"
 refused "missing release" "$T/does-not-exist" "download failed"
 eq "no 'latest' or bare names" "1" "$(bash "$GET" latest --base-url "file://$T/d1" >/dev/null 2>&1; echo $?)"
-eq "unpublished repo needs --base-url" "1|1" "$(out=$(bash "$GET" "$V" 2>&1); echo "$?|$(grep -c 'no repository set' <<<"$out")")"
+eq "placeholder repo needs --base-url" "1|1" "$(out=$(PP_REPO='<owner>/pve-patchpilot' bash "$GET" "$V" 2>&1); echo "$?|$(grep -c 'no repository set' <<<"$out")")"
 
 echo; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]

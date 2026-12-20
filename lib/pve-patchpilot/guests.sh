@@ -42,7 +42,7 @@ result() {
     # per-guest findings of this run (majors.sh, outdated.sh, radar.sh) ride along on the guest's result line
     local kv f n v
     if [[ $line =~ ^(ct|vm)= ]]; then
-        for kv in majors:MAJORS restarted:RESTARTED fixes:FIXES advisories:ADVISORIES eol:EOL sec_held:SEC_HELD; do
+        for kv in majors:MAJORS restarted:RESTARTED fixes:FIXES advisories:ADVISORIES eol:EOL sec_held:SEC_HELD os:OS_NOTE; do
             f=${kv%%:*}; n=${kv#*:}; v=${!n:-}
             [ -n "$v" ] && [[ $line != *" $f="* ]] && line+=" $f=\"${v//\"/}\""
         done
@@ -835,6 +835,11 @@ security_pkgs() { # id pm [SIM-FILE] -> names of the pending security updates (t
 }
 APT_OPTS='-q -y -o Dpkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold'
 detect_pm() { gsh "$1" 'for p in apt-get dnf yum apk; do command -v $p >/dev/null 2>&1 && { echo $p; exit 0; }; done; echo none'; }
+# os_name ID -> the guest's PRETTY_NAME (for messages about guests it can't update)
+os_name() { gsh "$1" '. /etc/os-release 2>/dev/null || . /usr/lib/os-release 2>/dev/null; echo "${PRETTY_NAME:-${ID:-an unknown OS}}"' 2>/dev/null | head -n 1 | tr -d '"\\'; }
+# is_windows < guest config -> rc 0 for a Windows VM (PVE ostype win*, w2k*, wxp, wvista): its updates are Windows
+# Update's job, and the guest agent can't run the sh scripts everything here is made of   (pure, unit-tested)
+is_windows() { grep -qE '^ostype: (win|w2k|wxp|wvista)'; }
 
 # apt_sim_count < "apt-get -s full-upgrade" output -> "TOTAL SECURITY"   (pure, unit-tested)
 apt_sim_count() { awk "$AWK_APT_COUNT"; }
@@ -1626,7 +1631,7 @@ process_guest() { # id
     MODE=auto; OS_UPDATE=1; APPS=(); APPS_DEFER=0; CHECKS=(); DOCKER_HEALTH_IGNORE=""; AUTO_ROLLBACK=1; COMPOSE_PREFLIGHT_ACK=""; CANARIES=()
     HELPER_REPO=""; HELPER_VERSION_FILE=""; HELPER_ACK=""   # HELPER_ACK: the token(s) from a review notice (one per set of findings)
     GL=$(g_label "$id"); RK=${GL,,}; APP_FAILED=0; HELD=""; HELD_NAMES=""; SEC_HELD=""
-    PKG_ALLOW_MAJOR=(); MAJORS=""; MAJOR_EXCLUDE=""; MAJOR_TARGETS=""; MAJOR_PIN_ERR=0; RESTARTED=""; ADVISORY_REPOS=(); FIXES=""; ADVISORIES=""; EOL=""
+    PKG_ALLOW_MAJOR=(); MAJORS=""; MAJOR_EXCLUDE=""; MAJOR_TARGETS=""; MAJOR_PIN_ERR=0; RESTARTED=""; ADVISORY_REPOS=(); FIXES=""; ADVISORIES=""; EOL=""; OS_NOTE=""
     if [ -r "$PP_CONF_DIR/guests.d/$id.conf" ] && ! conf_load guest "$PP_CONF_DIR/guests.d/$id.conf"; then
         name=$(g_name "$id")
         while IFS= read -r l; do log "  ERROR: config: $l"; done <<<"$CONF_ERR"
@@ -1639,6 +1644,9 @@ process_guest() { # id
 
     if [ "$MODE" = exclude ]; then result "$RK=$id name=$name status=excluded"; return; fi
     if g_cfg "$id" | grep -qE '^template: 1'; then result "$RK=$id name=$name status=skipped reason=template"; return; fi
+    if [ "$GL" = VM ] && g_cfg "$id" | is_windows; then
+        notice "os-windows:$id" "VM$id $name: a Windows VM; pve-patchpilot doesn't update Windows (that's Windows Update's job), so it is skipped. Tag it $TAG_PREFIX-exclude to silence this"
+        result "$RK=$id name=$name status=skipped reason=windows"; return; fi
     if lock=$(g_cfg "$id" | awk '/^lock:/{print $2}') && [ -n "$lock" ]; then
         result "$RK=$id name=$name status=failed reason=locked($lock)"; return; fi
     if ! g_agent_enabled "$id"; then
@@ -1694,6 +1702,12 @@ process_guest() { # id
     fi
     [ "$DRY_RUN" = 1 ] || history_before "$id" "$name"
     pm=$(detect_pm "$id")
+    if [ "$pm" = none ] && [ "$OS_UPDATE" != 0 ]; then
+        # not "0 pending": that would report a guest that is never patched as up to date, night after night
+        local osn; osn=$(os_name "$id")
+        OS_NOTE="not updated: no apt, dnf/yum or apk in $osn"
+        notice "os-unsupported:$GL$id" "$GL$id $name: its OS packages are NOT updated: $osn has no apt, dnf/yum or apk, the package managers pve-patchpilot supports. Snapshots, apps and health checks still run. Update the OS yourself, or tag it $TAG_PREFIX-exclude"
+    fi
     release_check "$id" "$name"
     detect_unconfigured "$id"
 
@@ -1719,7 +1733,7 @@ process_guest() { # id
     fi
     [[ $pending =~ ^[0-9]+$ ]] || pending=0; [[ $sec =~ ^[0-9]+$ ]] || sec=0
     if [ "$OS_UPDATE" = security ]; then
-        case $pm in apt-get|dnf|yum) pending=$sec ;; *) log "  security-only updates are not supported for $pm: doing a full update" ;; esac
+        case $pm in apt-get|dnf|yum) pending=$sec ;; none) ;; *) log "  security-only updates are not supported for $pm: doing a full update" ;; esac
     fi
     log "  pm=$pm pending=$pending security=$sec"
     # fleet quarantine: versions that broke a guest recently are held back here too; keep the pending list for bisect

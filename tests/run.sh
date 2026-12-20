@@ -1243,6 +1243,24 @@ dg_cfg='net0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:0A,ip=manual,type=vet
 printf 'CT102\t192.168.10.134\t%s\t%s\t192.168.10.130\tBC:24:11:00:00:0A\n' "$(date +%s)" "$(( $(date +%s) - 86400 ))" >"$DG/addresses.tsv"
 eq "doctor: unknown address mode + recent change -> warning" "!" "$(dg | awk 'NR==1{print $1}')"
 eq "doctor: unknown address mode, no change -> no address line" "1" "$(rm -f "$DG/addresses.tsv"; dg | grep -c .)"
+
+echo "== guests it can't update: Windows VMs, no supported package manager"
+eq "is_windows: win11, w2k8, wxp, wvista yes; l26, other, none no" "0 0 0 0 1 1 1" \
+   "$(for o in win11 w2k8 wxp wvista l26 other; do printf 'ostype: %s\n' "$o" | is_windows; echo -n "$? "; done; printf 'cores: 2\n' | is_windows; echo $?)"
+eq "os_name: first line, quotes and backslashes stripped" "Arch Linux" "$(gsh() { printf '%s\n' 'Arch "Linux"\' 'second line'; }; os_name 102)"
+RT3=$( RUN_DIR=$(mktemp -d); DRY_RUN=1; log() { :; }; OS_NOTE='not updated: no apt, dnf/yum or apk in Arch Linux'
+       result "ct=102 name=beta status=ok pkgs=0"; cat "$RUN_DIR/results"; rm -rf "$RUN_DIR" )
+eq "result line carries os= (so a never-patched guest doesn't read as up to date)" \
+   'ct=102 name=beta status=ok pkgs=0 os="not updated: no apt, dnf/yum or apk in Arch Linux"' "$RT3"
+mkdir -p "$DG/guests"
+printf '{"results": [{"ct": "102", "status": "ok", "os": "not updated: no apt, dnf/yum or apk in Arch Linux"}]}' >"$DG/guests/102.json"
+dg_cfg='net0: name=eth0,bridge=vmbr0,gw=192.168.10.1,ip=192.168.10.4/24,type=veth'
+eq "doctor: OS not updated -> bad, with what to do" "✗|OS packages not updated: no apt, dnf/yum or apk in Arch Linux: update the OS yourself, or tag it patchpilot-exclude" \
+   "$(dg | awk 'NR==1{print $1} NR==2{sub(/^ *- /,""); print}' | paste -sd'|')"
+rm -f "$DG/guests/102.json"
+dw() { ( g_cfg() { printf 'name: win\nostype: win11\n'; }; g_kind() { echo qemu; }; g_name() { echo win; }; g_label() { echo VM; }
+         g_status() { echo running; }; g_tags() { :; }; N_OK=0; N_WARN=0; N_BAD=0; doctor_guest 300 ) 2>&1; }
+eq "doctor: Windows VM -> one info line, no agent complaints" "1|VM300 win: Windows VM (skipped" "$(o=$(dw); echo "$(grep -c . <<<"$o")|$(sed -E 's/^[^V]*//; s/: Windows Update.*//' <<<"$o")")"
 PP_STATE_DIR=$OLD_STATE; rm -rf "$DG"
 
 echo "== compose_update: old images (COMPOSE_REMOVE_OLD_IMAGES), nothing else pruned"
