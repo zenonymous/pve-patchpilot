@@ -1058,6 +1058,14 @@ eq "snap state: invalid (I attr)" "invalid" "$(printf '  pp-root-snap swi-I-s---
 eq "snap state: invalid (full)"   "invalid" "$(printf '  pp-root-snap swi-a-s--- 100.00\n' | snap_state)"
 eq "marker profile accepts the snapshot info keys" "0" "$(f=$(mktemp); printf 'SNAP_VG="pve"\nSNAP_CREATED="2026-11-30T14:00:00+01:00"\nKERNEL_BEFORE="7.0.14-31-pve"\nRUNNING_BEFORE="100 102"\nFAILED_BEFORE=""\nESP_BACKUP="/var/lib/pve-patchpilot/esp-backup.tar"\nREASON="kernel 7.0.15 instead of 7.0.14; pveproxy not running"\nTEST="fail"\n' >"$f"; python3 -I "$LIB/ppconf.py" marker "$f" >/dev/null; echo $?; rm -f "$f")"
 
+echo "== kernel trial state"
+KT_STATE=$(mktemp); eval "$(sed -n '/^kv() {/,/^}/p' "$LIB/host.sh")"; eval "$(grep -E '^kt_(get|bootnum)\(\)' "$LIB/host.sh")"
+kv "$KT_STATE" "BOOTNUM=0003"
+eq "kt_bootnum reads what kv writes (BOOTNUM='0003')" "0003" "$(kt_bootnum)"
+printf 'BOOTNUM="000A"\n' >"$KT_STATE"
+eq "kt_bootnum: older double-quoted state" "000A" "$(kt_bootnum)"
+rm -f "$KT_STATE"; unset KT_STATE
+
 echo "== kernel trial helpers"
 GC=$(mktemp); cat >"$GC" <<'G'
 menuentry 'Proxmox VE GNU/Linux' --class proxmox $menuentry_id_option 'gnulinux-simple-5b49' {

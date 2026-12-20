@@ -153,7 +153,9 @@ KT_HELD=$PP_STATE_DIR/kernel-held             # a kernel that failed its trial: 
 KT_DROPIN=/etc/default/grub.d/pve-patchpilot.cfg
 KT_PLAN=$PP_STATE_DIR/kernel-test.plan
 KT_REPORT=$PP_STATE_DIR/kernel-test-report.txt
-kt_bootnum() { [ -r "$KT_STATE" ] && sed -n 's/^BOOTNUM="\{0,1\}\([0-9A-Fa-f]*\)"\{0,1\}$/\1/p' "$KT_STATE"; }
+# kt_get KEY -> its value in KT_STATE (written by kv: KEY='value'; older files: KEY="value" or bare)
+kt_get() { [ -r "$KT_STATE" ] && sed -n "s/^$1='\{0,1\}\"\{0,1\}\([^'\"]*\)['\"]\{0,1\}\$/\1/p" "$KT_STATE"; }
+kt_bootnum() { kt_get BOOTNUM | grep -xE '[0-9A-Fa-f]+'; }
 kt_ready() { # -> rc 0 if a trial boot can be armed
     local n; n=$(kt_bootnum)
     [ "$KERNEL_TRIAL" = 1 ] && [ -n "$n" ] && [ -n "$(esp_dir)" ] && efibootmgr 2>/dev/null | grep -q "^Boot$n"
