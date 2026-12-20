@@ -20,6 +20,8 @@ jobs:
         run: tools/release.sh "${GITHUB_REF_NAME#v}" --out dist
       - name: Release tests (verifying installer against the built files)
         run: make release-test
+      - name: Debian package (from the tarball just built; added to SHA256SUMS)
+        run: tools/build-deb.sh "${GITHUB_REF_NAME#v}" --dist dist
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -27,6 +29,7 @@ jobs:
           set -euo pipefail
           v=${GITHUB_REF_NAME#v}
           sum=$(awk -v f="pve-patchpilot-$v.tar.gz" '$2==f {print $1}' dist/SHA256SUMS)
+          deb="pve-patchpilot_${v/-/\~}_all.deb"
           # the CHANGELOG section of this version, up to the next "## " heading
           notes=$(awk -v v="$v" '$0 ~ "^## "v"( |$)" {on=1; next} on && /^## / {exit} on {print}' CHANGELOG.md)
           {
@@ -38,8 +41,14 @@ jobs:
             echo "bash get.sh $v --sha256 $sum"
             echo '```'
             echo
+            echo "Or as a Debian package (timers are not enabled by it; check it against SHA256SUMS first):"
+            echo '```bash'
+            echo "curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$deb"
+            echo "apt install ./$deb"
+            echo '```'
+            echo
             echo "$notes"
           } >dist/notes.md
           pre=""; [[ $v == *-* ]] && pre="--prerelease"
           gh release create "$GITHUB_REF_NAME" --draft $pre --title "pve-patchpilot $v" --notes-file dist/notes.md \
-            "dist/pve-patchpilot-$v.tar.gz" dist/get.sh dist/SHA256SUMS
+            "dist/pve-patchpilot-$v.tar.gz" dist/get.sh "dist/$deb" dist/SHA256SUMS

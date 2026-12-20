@@ -20,6 +20,11 @@ First public cut of what ran privately as `autoupdate` since 2026-11-28. Develop
 unit tests (`make test`), release tests (`make release-test`) and end-to-end tests on real throwaway guests
 (`tests/e2e.sh`: Debian, AlmaLinux, Alpine, a VM, a non-snapshot storage, bisect, rehearsals, release upgrades).
 
+**Installing**
+- Debian package `pve-patchpilot_X.Y.Z_all.deb` with each release (built from the release tarball, reproducible):
+  program in `/usr`, units in `/usr/lib/systemd/system`; the config is created only if missing and never overwritten;
+  timers are not enabled; `apt purge` removes config and state.
+
 **Clusters**
 - Per-node mode (`ALLOW_CLUSTER=1`): each node updates its own guests and skips HA-managed ones. A host reboot needs
   quorum without this node, no HA resource running on it (unless `shutdown_policy=migrate`) and a cluster-wide reboot

@@ -1,0 +1,38 @@
+#!/bin/sh
+# postinst for pve-patchpilot: config only when missing (never overwritten), state dir, units known to systemd.
+# The timers are NOT enabled here: that is the admin's decision after reviewing the config.
+set -e
+# SPDX-License-Identifier: GPL-3.0-or-later
+ETC=/etc/pve-patchpilot
+SHARE=/usr/share/pve-patchpilot
+
+if [ "$1" = configure ]; then
+    install -d -m 755 "$ETC" "$ETC/guests.d"
+    install -m 644 "$SHARE/pve-patchpilot.conf.example" "$ETC/pve-patchpilot.conf.example"
+    install -m 644 "$SHARE/guests.d-example.conf" "$ETC/guests.d/example.conf.sample"
+    if [ ! -e "$ETC/pve-patchpilot.conf" ]; then
+        install -m 600 "$SHARE/pve-patchpilot.conf.example" "$ETC/pve-patchpilot.conf"   # 600: may hold tokens
+        echo "pve-patchpilot: wrote $ETC/pve-patchpilot.conf (review it, then: pve-patchpilot doctor)"
+    fi
+    install -d -m 700 /var/lib/pve-patchpilot
+
+    # a copy installed by install.sh lives in /usr/local and its units in /etc/systemd/system, which override the
+    # package's units of the same name: the timers would keep running the old copy
+    if [ -e /usr/local/sbin/pve-patchpilot ] || [ -e /etc/systemd/system/pve-patchpilot-guests.service ]; then
+        echo "pve-patchpilot: WARNING: an install.sh copy is still present (/usr/local, /etc/systemd/system)."
+        echo "  Its units override this package's. Remove it, keeping config and state:"
+        echo "    rm -f /usr/local/sbin/pve-patchpilot /etc/systemd/system/pve-patchpilot-*.service /etc/systemd/system/pve-patchpilot-*.timer"
+        echo "    rm -rf /usr/local/lib/pve-patchpilot; systemctl daemon-reload"
+    fi
+
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || true
+        systemctl enable pve-patchpilot-postboot.service >/dev/null 2>&1 || true   # acts only after its own reboots
+        # an upgrade: timers that were enabled keep running the new version (nothing to restart: oneshot services)
+    fi
+    if [ -z "$2" ]; then
+        echo "pve-patchpilot: next: pve-patchpilot doctor; pve-patchpilot guests --dry-run; then"
+        echo "  systemctl enable --now pve-patchpilot-guests.timer pve-patchpilot-guests-stopped.timer pve-patchpilot-host.timer"
+    fi
+fi
+exit 0

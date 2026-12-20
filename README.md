@@ -60,6 +60,11 @@ curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.1.
 less get.sh                       # it runs as root: read it
 bash get.sh 0.1.0 --sha256 <hash from the release notes>
 ```
+Or as a Debian package from the same release (`apt` handles upgrades and removal; check it against the release's `SHA256SUMS`):
+```bash
+curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.1.0/pve-patchpilot_0.1.0_all.deb
+apt install ./pve-patchpilot_0.1.0_all.deb    # program to /usr, config to /etc/pve-patchpilot, timers NOT enabled
+```
 Or from a checkout:
 ```bash
 git clone https://github.com/zenonymous/pve-patchpilot.git && cd pve-patchpilot
@@ -72,7 +77,9 @@ pve-patchpilot guests --dry-run   # what would happen (refreshes package indexes
 pve-patchpilot host --dry-run
 systemctl enable --now pve-patchpilot-guests.timer pve-patchpilot-guests-stopped.timer pve-patchpilot-host.timer
 ```
-Uninstall: `./install.sh --uninstall` (add `--purge` to remove config and state too). Snapshots are left alone.
+Uninstall: `./install.sh --uninstall` (add `--purge` to remove config and state too), or `apt remove pve-patchpilot`
+(`apt purge` removes config and state). Snapshots are left alone. Switching from `install.sh` to the package: run
+`./install.sh --uninstall` first (config and state are kept), then install the package.
 
 ## Commands
 ```
