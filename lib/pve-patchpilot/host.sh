@@ -330,6 +330,7 @@ kt_set_default() { # KERNEL -> the kernel that boots by default (GRUB saved_entr
         if [ "$1" = "$(newest_kernel)" ]; then pbt kernel unpin && kt_state_set OWN_PIN=
         else pbt kernel pin "$1" && kt_state_set "OWN_PIN=$1"; fi || { log "WARN: proxmox-boot-tool could not make $1 the default"; return 1; }
         pbt refresh || { log "WARN: proxmox-boot-tool refresh failed"; return 1; }
+        log "default kernel: $1 ($([ -n "$(kt_get OWN_PIN)" ] && echo "pinned until a trial passes" || echo "newest, unpinned"))"
         return 0
     fi
     id=$(grub_entry_id "$1" </boot/grub/grub.cfg)
@@ -617,7 +618,7 @@ if [ "$POST_BOOT" = 1 ]; then
         why=${why%; }
         if [ $bad = 0 ]; then
             if [ -n "${KT_PROMOTE:-}" ] && kt_set_default "$KT_PROMOTE"; then
-                rm -f "$KT_HELD"; log "kernel $KT_PROMOTE passed its trial boot: now the GRUB default"
+                rm -f "$KT_HELD"; log "kernel $KT_PROMOTE passed its trial boot: now the default"
                 body+="kernel $KT_PROMOTE passed its trial boot and is now the default"$'\n'
             fi
             [ "$(snap_now)" != none ] && { host_snap_drop "the host is fine"; body+="root snapshot dropped (the host is fine)"$'\n'; }
@@ -869,7 +870,7 @@ if [ "$do_reboot" = 1 ]; then
     if [ -z "$trial" ] && [ "$target_k" != "$running_k" ] && { [ -e "$KT_DROPIN" ] || [ -n "$(kt_get OWN_PIN)" ]; }; then
         # GRUB_DEFAULT=saved / our proxmox-boot-tool pin: without a trial the old kernel would boot; boot the new one directly instead
         if kt_set_default "$target_k"; then log "kernel trial not armed: booting $target_k directly (made the default)"
-        else log "WARN: could not make $target_k the GRUB default; expecting $running_k after the reboot"; target_k=$running_k; fi
+        else log "WARN: could not make $target_k the default; expecting $running_k after the reboot"; target_k=$running_k; fi
     fi
     kv "$MARKER" "EXPECTED_KERNEL=$target_k" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
         "FAILED_BEFORE=${FAILED_PRE:-}" "TRIAL_KERNEL=$trial" "OLD_KERNEL=$running_k"
