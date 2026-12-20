@@ -17,6 +17,12 @@ eq "reproducible: identical tarballs" "$(sha256sum <"$T/d1/pve-patchpilot-$V.tar
 # with the checks (unit tests leave __pycache__ behind): still the same bytes, nothing from the test run packed
 "$ROOT/tools/release.sh" "$V" --from-index --out "$T/d3" >"$T/build3.log" 2>&1; eq "build with checks rc" 0 $?
 eq "reproducible: running the checks changes nothing" "$(sha256sum <"$T/d1/pve-patchpilot-$V.tar.gz")" "$(sha256sum <"$T/d3/pve-patchpilot-$V.tar.gz" 2>/dev/null)"
+# the umask (root keeps git archive's 0664, a user's umask turns it into 0644) must not change the bytes
+(umask 0002; "$ROOT/tools/release.sh" "$V" --from-index --out "$T/d4" --skip-checks >/dev/null 2>&1)
+(umask 0077; "$ROOT/tools/release.sh" "$V" --from-index --out "$T/d5" --skip-checks >/dev/null 2>&1)
+eq "reproducible: same bytes under umask 0002 and 0077" "$(sha256sum <"$T/d1/pve-patchpilot-$V.tar.gz")|$(sha256sum <"$T/d1/pve-patchpilot-$V.tar.gz")" \
+   "$(sha256sum <"$T/d4/pve-patchpilot-$V.tar.gz" 2>/dev/null)|$(sha256sum <"$T/d5/pve-patchpilot-$V.tar.gz" 2>/dev/null)"
+eq "no group- or world-writable entries" "0" "$(tar tvzf "$T/d1/pve-patchpilot-$V.tar.gz" | awk '$1 ~ /^.....w/ || $1 ~ /^........w/' | wc -l)"
 eq "SHA256SUMS lists tarball + get.sh" "pve-patchpilot-$V.tar.gz get.sh" "$(awk '{print $2}' "$T/d1/SHA256SUMS" | paste -sd' ')"
 eq "SHA256SUMS is correct" "0" "$(cd "$T/d1" && sha256sum -c --quiet SHA256SUMS >/dev/null 2>&1; echo $?)"
 eq "version stamped" "PP_VERSION=$V" "$(tar -xzOf "$T/d1/pve-patchpilot-$V.tar.gz" "pve-patchpilot-$V/bin/pve-patchpilot" | grep '^PP_VERSION=')"

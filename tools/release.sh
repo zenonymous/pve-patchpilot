@@ -64,8 +64,9 @@ if [ "$CHECKS" = 1 ]; then
     fi
 fi
 
-# reproducible tarball: sorted names, fixed mtime/owner, no gzip timestamp
-tar --sort=name --mtime="@$MTIME" --owner=0 --group=0 --numeric-owner --format=gnu \
+# reproducible tarball: sorted names, fixed mtime/owner/modes, no gzip timestamp. --mode: git archive writes 0664/0775;
+# extracting as root keeps that, as a user the umask decides, so the same tag gave different bytes as root.
+tar --sort=name --mtime="@$MTIME" --owner=0 --group=0 --numeric-owner --mode=go-w --format=gnu \
     -C "$W" -cf - "$NAME" | gzip -n -9 >"$OUT/$NAME.tar.gz"
 install -m 755 "$W/$NAME/tools/get.sh" "$OUT/get.sh"
 (cd "$OUT" && sha256sum "$NAME.tar.gz" get.sh >SHA256SUMS)

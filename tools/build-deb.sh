@@ -66,7 +66,10 @@ printf 'pve-patchpilot (%s) unstable; urgency=medium\n\n  * Release %s; see /usr
     gzip -n -9 >"$P/usr/share/doc/pve-patchpilot/changelog.gz"
 
 sed "s/@VERSION@/$DEBVER/" "$ROOT/packaging/deb/control.in" >"$P/DEBIAN/control"
-printf 'Installed-Size: %s\n' "$(du -sk --exclude=DEBIAN "$P" | cut -f1)" >>"$P/DEBIAN/control"
+# Installed-Size as dpkg-gencontrol counts it (KiB per file rounded up, 1 per directory): du would give the block size of
+# the filesystem the build ran on, so the same tarball built on ZFS and on ext4 gave different .debs
+printf 'Installed-Size: %s\n' "$(find "$P" -mindepth 1 -path "$P/DEBIAN" -prune -o -printf '%y %s\n' |
+    awk '$1 == "f" {k += int(($2 + 1023) / 1024); next} {k += 1} END {print k}')" >>"$P/DEBIAN/control"
 for f in postinst prerm postrm; do install -m 755 "$ROOT/packaging/deb/$f" "$P/DEBIAN/$f"; done
 find "$P" -type d -exec chmod 755 {} +
 find "$P" -exec touch -h -d "@$EPOCH" {} +
