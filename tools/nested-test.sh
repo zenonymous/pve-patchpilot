@@ -323,10 +323,10 @@ run() {
                     host_test kernel-trial "pve-patchpilot host --test-kernel-trial" /var/lib/pve-patchpilot/kernel-test-report.txt || rc=1
                 else result kernel-trial "skipped: only one kernel installed"; fi ;;
             e2e:*)
-                local sc=${s#e2e:} gst; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
-                if on "cd /root/pve-patchpilot && E2E_STORAGE=$gst tests/e2e.sh --only $sc" >"$NT_OUT/e2e-${sc//,/-}.log" 2>&1; then
-                    result "e2e $sc" "passed ($(grep -E 'passed=' "$NT_OUT/e2e-${sc//,/-}.log" | tail -n 1))"
-                else result "e2e $sc" "FAILED ($(grep -E 'passed=' "$NT_OUT/e2e-${sc//,/-}.log" | tail -n 1); log: $NT_OUT/e2e-${sc//,/-}.log)"; rc=1; fi ;;
+                local sc=${s#e2e:} gst lg; lg=$NT_OUT/e2e-${sc//,/-}.log; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
+                if on "cd /root/pve-patchpilot && E2E_STORAGE=$gst tests/e2e.sh --only $sc" >"$lg" 2>&1; then
+                    result "e2e $sc" "passed ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1))"
+                else result "e2e $sc" "FAILED ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1); log: $lg)"; rc=1; fi ;;
             *) die "unknown suite: $s" ;;
         esac
     done
