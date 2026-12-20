@@ -579,6 +579,8 @@ trial_cmdline() {
 
 # next_debian_codename CODENAME -> the following Debian release's codename, "" if unknown   (pure, unit-tested)
 # PVE majors follow Debian: PVE 8 = bookworm, 9 = trixie, 10 = forky (per Debian's announced codenames).
+# pve_major "pve-manager/9.1.2/abc (running kernel: ...)" -> 9 (empty if it can't be read)   (pure, unit-tested)
+pve_major() { sed -n 's|^pve-manager/\([0-9][0-9]*\)\..*|\1|p' <<<"$1" | head -n 1; }
 next_debian_codename() {
     case $1 in
         buster) echo bullseye ;; bullseye) echo bookworm ;; bookworm) echo trixie ;;

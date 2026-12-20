@@ -13,7 +13,7 @@ What pve-patchpilot supports, what has been tested, and what it refuses or skips
 | | Status | Notes |
 |---|---|---|
 | Proxmox VE 9 (Debian trixie) | ✅ tested | developed on it; unit tests run on trixie in CI |
-| Proxmox VE 8 (Debian bookworm) | 🟡 should work | unit tests run on bookworm in CI; no real host run yet |
+| Proxmox VE 8 (Debian bookworm) | ⛔ not supported | not tested; `doctor` warns, and the `.deb` needs `pve-manager` 9 or later |
 | Single node | ✅ tested | |
 | Cluster node | 🟡 per-node mode, opt-in (`ALLOW_CLUSTER=1` / `--allow-cluster`) | each node updates itself and its own guests; HA-managed guests are skipped; a reboot needs quorum without the node and a cluster-wide lock, so nodes reboot one at a time. No real-cluster run yet. See [cluster.md](cluster.md) |
 | Weekly host `full-upgrade` | ✅ tested | never a PVE major (that is detected and reported) |

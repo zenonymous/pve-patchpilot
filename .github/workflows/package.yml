@@ -1,6 +1,6 @@
 name: package
-# The .deb's whole life cycle (build, install, upgrade, remove, purge) with dpkg, as root, in throwaway containers of
-# the Debian releases Proxmox VE is built on. tests/deb-test.sh refuses to run where pve-patchpilot is installed.
+# The .deb's whole life cycle (build, install, upgrade, remove, purge) with dpkg, as root, in a throwaway container of
+# the Debian release Proxmox VE 9 is built on. tests/deb-test.sh refuses to run where pve-patchpilot is installed.
 on:
   push:
   pull_request:
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        debian: [bookworm, trixie]
+        debian: [trixie]
     container: debian:${{ matrix.debian }}
     steps:
       - name: Tools

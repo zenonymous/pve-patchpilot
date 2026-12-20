@@ -23,8 +23,8 @@ echo "== build"
 eq "reproducible: identical .deb" "$(sha256sum <"$DEB")" "$(sha256sum <"$T/d2/pve-patchpilot_${DV}_all.deb" 2>/dev/null)"
 eq "SHA256SUMS lists tarball, get.sh, .deb (and is correct)" "pve-patchpilot-$V.tar.gz get.sh pve-patchpilot_${DV}_all.deb|0" \
    "$(awk '{print $2}' "$T/d1/SHA256SUMS" | paste -sd' ')|$(cd "$T/d1" && sha256sum -c --quiet SHA256SUMS >/dev/null 2>&1; echo $?)"
-eq "control: name, version, arch, depends on pve-manager" "pve-patchpilot|$DV|all|1" \
-   "$(dpkg-deb -f "$DEB" Package)|$(dpkg-deb -f "$DEB" Version)|$(dpkg-deb -f "$DEB" Architecture)|$(dpkg-deb -f "$DEB" Depends | grep -c pve-manager)"
+eq "control: name, version, arch, depends on pve-manager 9" "pve-patchpilot|$DV|all|1" \
+   "$(dpkg-deb -f "$DEB" Package)|$(dpkg-deb -f "$DEB" Version)|$(dpkg-deb -f "$DEB" Architecture)|$(dpkg-deb -f "$DEB" Depends | grep -c 'pve-manager (>= 9)')"
 LS=$(dpkg-deb -c "$DEB")
 eq "files: binary, lib, units, examples" "1 1 1 1" \
    "$(for f in ./usr/sbin/pve-patchpilot ./usr/lib/pve-patchpilot/guests.sh ./usr/lib/systemd/system/pve-patchpilot-guests.timer ./usr/share/pve-patchpilot/pve-patchpilot.conf.example; do grep -c " $f\$" <<<"$LS" | tr '\n' ' '; done | sed 's/ $//')"
