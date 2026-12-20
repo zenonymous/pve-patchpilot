@@ -53,7 +53,8 @@ What pve-patchpilot supports, what has been tested, and what it refuses or skips
 | Version pins in a compose `.env` (`pin:...`, Immich preset) | 🟡 unit-tested |
 | community-scripts helper apps (`helper`) | 🟡 unit-tested against real script formats |
 | Pi-hole (`pihole`) | 🟡 unit-tested |
-| Podman / Quadlet | ⛔ not yet |
+| Podman (rootful) with docker-compose as its compose provider and `podman.socket` on | 🟡 checked against real Podman 6.2 in a container; no e2e yet |
+| podman-compose, Quadlet, `podman auto-update` | ⛔ podman-compose: a notice, compose apps skipped; Quadlet / auto-update units: health-checked, not updated |
 | Docker without Compose, Snap, Flatpak | ⛔ not handled (OS packages around them are) |
 
 ## Notifications
