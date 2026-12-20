@@ -1601,7 +1601,9 @@ printf '#!/bin/sh\n[ "$1 $2" = "compose version" ] && echo ">>>> Executing exter
 chmod 755 "$PS/bin/podman"
 # the system's tools without any docker/podman of its own (CI runners have Docker in /usr/bin): only the stubs in $PS/bin count
 mkdir -p "$PS/sys"; for f in /usr/bin/* /bin/*; do n=${f##*/}; case $n in docker*|podman*) continue ;; esac; [ -e "$PS/sys/$n" ] || ln -s "$f" "$PS/sys/$n"; done
-ps_run() { ( PATH=$PS/bin:$PS/sys; export PATH PP_SHIM_DIR=$PS/shim; sh -c "$PODMAN_SHIM_SH$1" ) 2>&1; }
+# and the machine's own sockets don't count either (runners have a running Docker): they point into $PS, where there are none
+ps_run() { local c="$PODMAN_SHIM_SH$1"; c=${c//\/var\/run\/docker.sock/$PS/docker.sock}; c=${c//\/run\/podman\/podman.sock/$PS/podman.sock}
+           ( PATH=$PS/bin:$PS/sys; export PATH PP_SHIM_DIR=$PS/shim; sh -c "$c" ) 2>&1; }
 eq "shim: podman, no docker -> docker runs podman (also for xargs)" "PODMAN ps -q|PODMAN inspect x" "$(ps_run 'docker ps -q')|$(ps_run 'echo x | xargs docker inspect')"
 eq "shim: the docker wrapper it writes" '#!/bin/sh|exec podman "$@"' "$(paste -sd'|' "$PS/shim/docker")"
 printf '#!/bin/sh\n[ "$1" = --version ] && { echo "Docker version 27.3.1"; exit 0; }\necho "DOCKER $*"\n' >"$PS/bin/docker"; chmod 755 "$PS/bin/docker"
