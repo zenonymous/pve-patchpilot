@@ -51,11 +51,13 @@ grep -q '^PP_VERSION=' "$W/$NAME/bin/pve-patchpilot" || die "bin/pve-patchpilot 
 sed -i "s/^PP_VERSION=.*/PP_VERSION=$VERSION/" "$W/$NAME/bin/pve-patchpilot"
 
 if [ "$CHECKS" = 1 ]; then
+    # on a copy: running the tests leaves files behind (__pycache__/*.pyc), which must not end up in the tarball
     echo "checks: unit tests + lint on the archive contents"
-    bash "$W/$NAME/tests/run.sh" >"$W/tests.log" 2>&1 || { tail -20 "$W/tests.log"; die "unit tests failed"; }
+    mkdir "$W/check" && cp -a "$W/$NAME" "$W/check/"
+    bash "$W/check/$NAME/tests/run.sh" >"$W/tests.log" 2>&1 || { tail -20 "$W/tests.log"; die "unit tests failed"; }
     tail -n 1 "$W/tests.log"
     if command -v shellcheck >/dev/null; then
-        (cd "$W/$NAME" && shellcheck -x -S warning -e SC1090,SC1091,SC2034 bin/pve-patchpilot lib/pve-patchpilot/*.sh \
+        (cd "$W/check/$NAME" && shellcheck -x -S warning -e SC1090,SC1091,SC2034 bin/pve-patchpilot lib/pve-patchpilot/*.sh \
             install.sh tools/*.sh tests/*.sh) || die "shellcheck failed"
     else
         echo "  (shellcheck not installed: lint skipped)"

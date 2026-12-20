@@ -1,0 +1,45 @@
+name: release
+# Pushing a tag vX.Y.Z builds the release exactly like tools/release.sh does locally (reproducible: anyone can rebuild
+# the same tag and compare SHA256SUMS) and creates a DRAFT GitHub release with the three files attached. A maintainer
+# reviews the draft and publishes it by hand: nothing reaches users without that step.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0            # tools/release.sh builds from the tag object
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck python3 bc
+      - name: Build (unit tests + shellcheck run on the archive contents)
+        run: tools/release.sh "${GITHUB_REF_NAME#v}" --out dist
+      - name: Release tests (verifying installer against the built files)
+        run: make release-test
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          v=${GITHUB_REF_NAME#v}
+          sum=$(awk -v f="pve-patchpilot-$v.tar.gz" '$2==f {print $1}' dist/SHA256SUMS)
+          # the CHANGELOG section of this version, up to the next "## " heading
+          notes=$(awk -v v="$v" '$0 ~ "^## "v"( |$)" {on=1; next} on && /^## / {exit} on {print}' CHANGELOG.md)
+          {
+            echo "**Tarball SHA-256** (pin it when installing): \`$sum\`"
+            echo
+            echo '```bash'
+            echo "curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/get.sh"
+            echo "less get.sh   # it runs as root: read it"
+            echo "bash get.sh $v --sha256 $sum"
+            echo '```'
+            echo
+            echo "$notes"
+          } >dist/notes.md
+          pre=""; [[ $v == *-* ]] && pre="--prerelease"
+          gh release create "$GITHUB_REF_NAME" --draft $pre --title "pve-patchpilot $v" --notes-file dist/notes.md \
+            "dist/pve-patchpilot-$v.tar.gz" dist/get.sh dist/SHA256SUMS
