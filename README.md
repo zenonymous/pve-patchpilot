@@ -42,13 +42,13 @@ new major version, edit your `docker-compose.yml`, or delete snapshots and backu
 ## Install
 From a release (verifies the SHA-256 before installing; take the hash from the release notes):
 ```bash
-curl -fsSLO https://github.com/<owner>/pve-patchpilot/releases/download/v0.1.0/get.sh
+curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.1.0/get.sh
 less get.sh                       # it runs as root: read it
 bash get.sh 0.1.0 --sha256 <hash from the release notes>
 ```
 Or from a checkout:
 ```bash
-git clone https://github.com/<owner>/pve-patchpilot.git && cd pve-patchpilot
+git clone https://github.com/zenonymous/pve-patchpilot.git && cd pve-patchpilot
 ./install.sh                      # program to /usr/local, config to /etc/pve-patchpilot, timers installed but NOT enabled
 # then, either way:
 $EDITOR /etc/pve-patchpilot/pve-patchpilot.conf
