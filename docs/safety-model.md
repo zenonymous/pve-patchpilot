@@ -164,8 +164,8 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
     `/boot`, EFI partitions without room for one more kernel + initrd.
   - Verified on a real host (nested PVE 9.3.1 VM, ZFS RAID0, systemd-boot 257 via `proxmox-boot-tool`, one EFI
     partition, 2026-12-20): `--check-root-snapshot`, `--test-root-snapshot all` (ALL PASSED), a real upgrade with a
-    new kernel (snapshot dropped after the good boot) and a real upgrade whose check failed (rolled back to the
-    pre-update kernel and root, hold, notifications). Several EFI partitions (mirrored boot disks) use the same code
+    new kernel (snapshot dropped after the good boot), a real upgrade whose check failed (rolled back to the
+    pre-update kernel and root, hold, notifications), and `--rollback-root` / `--drop-root-snapshot` by hand. Several EFI partitions (mirrored boot disks) use the same code
     per partition but were not tested.
 - **Kernel trial boot** (UEFI, after the one-time `pve-patchpilot host --setup-kernel-trial`): a new kernel is not
   made the default by the upgrade. GRUB keeps booting the last good kernel (`GRUB_DEFAULT=saved`); the reboot after the
