@@ -4,7 +4,7 @@
 the apps inside, health-check, and **roll back automatically** if anything broke. Then one notification with what happened.
 Major versions and distribution upgrades are never done automatically; you get told about them instead.
 
-> Status: **pre-release (0.1.0-dev)**. Developed and run on a single Proxmox VE 9 node with LXC containers
+> Status: **0.1.0**, the first release. Developed and run on a single Proxmox VE 9 node with LXC containers
 > (Debian, Ubuntu, AlmaLinux, Alpine) and agent-enabled VMs. Expect rough edges; read the [safety model](docs/safety-model.md) first.
 
 ## What it does

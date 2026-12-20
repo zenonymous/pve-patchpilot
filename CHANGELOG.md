@@ -1,39 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-20)
 
-**Evidence**
-- When an update needs a guest reboot, the evidence keeps the journal from the update up to that reboot as its own
-  section (and the notification shows its end), instead of a tail that was all shutdown messages. A guest without a
-  persistent journal gets a hint that `mkdir /var/log/journal` keeps it.
-
-**Testing**
-- `tools/nested-test.sh`: real-host tests in a throwaway nested PVE VM (ZFS or ext4 install): unit tests, the host
-  reboot self-tests and `tests/e2e.sh`, with a snapshot before every reboot. A weekly `nested` workflow runs it on a
-  self-hosted runner with an API token limited to its own pool. e2e scenarios no longer depend on whether the
-  template's updates need a reboot, and expect no kept failed state on storage other than LVM-thin.
+First public cut of what ran privately as `autoupdate` since 2026-11-28. Developed and tested on a Proxmox VE 9 host:
+unit tests (`make test`), release tests (`make release-test`) and end-to-end tests on real throwaway guests
+(`tests/e2e.sh`: Debian, AlmaLinux, Alpine, a VM, a non-snapshot storage, bisect, rehearsals, release upgrades), and
+the host reboot self-tests plus e2e in nested PVE 9.3.1 hosts with a ZFS and an ext4/LVM root (`tools/nested-test.sh`).
 
 **Proxmox VE 9 only**
 - PVE 8 is not supported: `doctor` warns on a PVE 8 host, the `.deb` depends on `pve-manager (>= 9)`, and CI no longer
   runs on Debian bookworm.
-
-**Host on ZFS root**
-- Root snapshot + automatic rollback on ZFS-root hosts (`rpool/ROOT/pve-1`, UEFI + systemd-boot via
-  `proxmox-boot-tool`): the root dataset only is snapshotted (`@pve-patchpilot-pre-update`; guest disks in `rpool/data`
-  and `rpool/var-lib-vz` never are). A failed check after the reboot boots the pre-update kernel once, from the snapshot,
-  with `rollback=on`: zfs-initramfs rolls the root back before mounting it; the EFI partitions are re-synced afterwards.
-  One-shot by systemd-boot itself (`LoaderEntryOneShot`), so a failing rollback boot can't loop.
-- Kernel trial on `proxmox-boot-tool` hosts: `--setup-kernel-trial` no longer refuses there. The new kernel boots once via
-  systemd-boot's one-shot entry while a pin keeps the previous one as the default until the check passes.
-- Fixed: on GRUB hosts the kernel trial set up by `--setup-kernel-trial` was never armed (its state file was misread).
-- Verified on a nested PVE 9.3.1 ZFS-root host (systemd-boot 257, 2026-12-20): `--test-root-snapshot all`,
-  `--test-kernel-trial`, a real upgrade with a new kernel, and a real upgrade rolled back after a failed check.
-
-## 0.1.0 (unreleased)
-
-First public cut of what ran privately as `autoupdate` since 2026-11-28. Developed and tested on a Proxmox VE 9 host:
-unit tests (`make test`), release tests (`make release-test`) and end-to-end tests on real throwaway guests
-(`tests/e2e.sh`: Debian, AlmaLinux, Alpine, a VM, a non-snapshot storage, bisect, rehearsals, release upgrades).
 
 **Installing**
 - Debian package `pve-patchpilot_X.Y.Z_all.deb` with each release (built from the release tarball, reproducible):
@@ -93,6 +69,18 @@ unit tests (`make test`), release tests (`make release-test`) and end-to-end tes
   of a different setting per kind; optional ntfy buttons (Approve / Snooze) with signed, single-use commands that the
   host picks up from a command topic (`pve-patchpilot-listen.service`, outbound only).
 
+**Host on ZFS root**
+- Root snapshot + automatic rollback on ZFS-root hosts (`rpool/ROOT/pve-1`, UEFI + systemd-boot via
+  `proxmox-boot-tool`): the root dataset only is snapshotted (`@pve-patchpilot-pre-update`; guest disks in `rpool/data`
+  and `rpool/var-lib-vz` never are). A failed check after the reboot boots the pre-update kernel once, from the snapshot,
+  with `rollback=on`: zfs-initramfs rolls the root back before mounting it; the EFI partitions are re-synced afterwards.
+  One-shot by systemd-boot itself (`LoaderEntryOneShot`), so a failing rollback boot can't loop.
+- Kernel trial on `proxmox-boot-tool` hosts: `--setup-kernel-trial` no longer refuses there. The new kernel boots once via
+  systemd-boot's one-shot entry while a pin keeps the previous one as the default until the check passes.
+- Fixed: on GRUB hosts the kernel trial set up by `--setup-kernel-trial` was never armed (its state file was misread).
+- Verified on a nested PVE 9.3.1 ZFS-root host (systemd-boot 257, 2026-12-20): `--test-root-snapshot all`,
+  `--test-kernel-trial`, a real upgrade with a new kernel, and a real upgrade rolled back after a failed check.
+
 **Updating the host**
 - Weekly full-upgrade, protected PVE packages, reboot only for a new kernel, post-boot check.
 - Root snapshot (LVM root) with automatic rollback, the failed boot's log kept; kernel trial boot (UEFI BootNext).
@@ -109,3 +97,12 @@ unit tests (`make test`), release tests (`make release-test`) and end-to-end tes
   config in a local git repository, secrets masked, "who changed what"); `away` (security-only while you're away,
   welcome-back summary).
 - Config files are parsed, never executed (`check-config`); PVE tags for exclude/notify/security/last; cluster nodes refused.
+- When an update needs a guest reboot, the evidence keeps the journal from the update up to that reboot as its own
+  section (and the notification shows its end), instead of a tail that was all shutdown messages. A guest without a
+  persistent journal gets a hint that `mkdir /var/log/journal` keeps it.
+
+**Testing**
+- `tools/nested-test.sh`: real-host tests in a throwaway nested PVE VM (ZFS or ext4 install): unit tests, the host
+  reboot self-tests and `tests/e2e.sh`, with a snapshot before every reboot. A weekly `nested` workflow runs it on a
+  self-hosted runner with an API token limited to its own pool. e2e scenarios no longer depend on whether the
+  template's updates need a reboot, and expect no kept failed state on storage other than LVM-thin.
