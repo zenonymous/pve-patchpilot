@@ -37,7 +37,9 @@ new major version, edit your `docker-compose.yml`, or delete snapshots and backu
 The full list of what is tested, what should work and what is skipped: [docs/compatibility.md](docs/compatibility.md).
 
 - Proxmox VE 9 (8.x will likely work but is untested), single node (cluster nodes are refused unless you opt in), run as root on the host.
-- Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken and rollback is manual.
+- Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken (to `VZDUMP_STORAGE`,
+  a Proxmox Backup Server storage works) and rollback is manual. Updates are refused when the storage is nearly full:
+  thin pool / zpool limits, and `pvesm status` usage for every other storage type.
 - VMs only with the QEMU guest agent enabled and running.
 - Guest OS packages via apt, dnf/yum or apk (Debian, Ubuntu, Fedora/RHEL family, Alpine, ...). A guest without one of
   these (Arch, openSUSE, ...) gets a notice that its OS is not updated; snapshots, apps and health checks still run.

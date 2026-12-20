@@ -184,6 +184,16 @@ print(len(m), ", ".join("%s -> %s" % (x["name"], "/".join(x.get("target") or [])
             else bad "$s: $POOL_MSG -- over the limit, updates are refused" "free space: pct fstrim <id>, delete old snapshots"; fi
         done
     done
+    # where the vzdump fallback goes (guests whose storage can't snapshot): a missing storage would only show at night
+    local vt pbs
+    vt=$(storage_type "$VZDUMP_STORAGE")
+    pbs=$(pvesh get /storage --output-format json 2>/dev/null | python3 -I -c 'import json,sys
+try: print(" ".join(s["storage"] for s in json.load(sys.stdin) if s.get("type") == "pbs"))
+except Exception: pass')
+    if [ -z "$vt" ]; then bad "VZDUMP_STORAGE=$VZDUMP_STORAGE: no such storage (the vzdump fallback would fail)" "set VZDUMP_STORAGE to a backup storage from: pvesm status --content backup"
+    elif [ "$vt" = pbs ]; then info "vzdump fallback: $VZDUMP_STORAGE (Proxmox Backup Server: deduplicated)"
+    elif [ -n "$pbs" ]; then info "vzdump fallback: $VZDUMP_STORAGE ($vt); a Proxmox Backup Server storage exists ($pbs): VZDUMP_STORAGE=${pbs%% *} would deduplicate these backups"
+    else info "vzdump fallback: $VZDUMP_STORAGE ($vt)"; fi
     local p rate cur dw dm
     for p in $(thin_pools); do   # trend from the nightly runs' history (no metadata snapshot: doctor changes nothing)
         if IFS=$'\t' read -r rate cur dw dm < <(pool_forecast "$p"); then

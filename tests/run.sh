@@ -106,7 +106,10 @@ eq "guest_storages skips bind mounts" "local-lvm" "$(guest_storages 100 | paste 
 eq "storages multi" "local-lvm zfs1" "$(guest_storages 102 | paste -sd' ')"
 eq "spec lvmthin" "lvmthin pve/data" "$(storage_pool_spec local-lvm)"
 eq "spec zfs (pool root)" "zfs zfs1" "$(storage_pool_spec zfs1)"
-eq "spec dir" "none dir" "$(storage_pool_spec local)"
+eq "spec dir, nfs, rbd -> pvesm (generic guard)" "pvesm local|pvesm nfs1|pvesm ceph1" "$(storage_pool_spec local)|$(storage_pool_spec nfs1)|$(storage_pool_spec ceph1)"
+eq "spec pbs -> none (backups, not guest disks)" "none pbs" "$(storage_pool_spec pbs1)"
+eq "zfs_storage_dataset: full dataset; not zfs -> nothing" "zfs1/subvols|" "$(zfs_storage_dataset zfs1)|$(zfs_storage_dataset local)"
+eq "storage_type" "pbs|rbd|" "$(storage_type pbs1)|$(storage_type ceph1)|$(storage_type nope)"
 eq "spec missing" "none unknown" "$(storage_pool_spec nope)"
 THIN_POOL=""; THIN_MAX_DATA_PCT=90; THIN_MAX_META_PCT=80; ZFS_MAX_CAP_PCT=85
 STUB_LVS="83.4 3.0" STUB_ZPOOL_CAP=40 guest_pools_ok 102; eq "both pools fine" "0" "$?"
@@ -115,6 +118,12 @@ STUB_LVS="50 81"; guest_pools_ok 100; eq "lvm meta over 80 -> refuse" "1" "$?"
 STUB_LVS="50 3"; STUB_ZPOOL_CAP=86; export STUB_ZPOOL_CAP; guest_pools_ok 102; eq "zfs over 85 -> refuse" "1" "$?"
 eq "msg lists each storage" "local-lvm: thin pool pve/data data=50% meta=3%; zfs1: zpool zfs1 capacity=86%" "$THIN_MSG"
 unset STUB_LVS STUB_ZPOOL_CAP
+echo "== generic storage guard (pvesm status: directory/qcow2, NFS, CIFS, Ceph, ...)"
+STORAGE_MAX_PCT=92; STORAGE_WARN_PCT=85
+pool_ok pvesm nfs1; eq "pvesm 10% -> ok, no warning" "0|storage nfs1 used=10.0%|" "$?|$POOL_MSG|$POOL_WARN"
+STUB_PVESM_USED=87000000 pool_ok pvesm nfs1; eq "pvesm 87% -> warn, still ok" "0|storage nfs1 at 87.0% (warning from 85%, updates refused from 92%)" "$?|$POOL_WARN"
+STUB_PVESM_USED=93500000 pool_ok pvesm ceph1; eq "pvesm 93.5% -> refused" "1|storage ceph1 used=93.5%" "$?|$POOL_MSG"
+STUB_PVESM_STATE=inactive pool_ok pvesm nfs1; eq "inactive storage -> no guard, said so" "0|storage nfs1: no usage reported (inactive)" "$?|$POOL_MSG"
 THIN_POOL=pve/data; guest_pools_ok 102; eq "forced THIN_POOL ignores zfs" "thin pool pve/data data=83.4% meta=3.0%" "$THIN_MSG"; THIN_POOL=""
 echo "== pool early warning (THIN_WARN_* / ZFS_WARN_CAP_PCT)"
 eq "pct_level ok/warn/over/edges" "ok warn over warn over" "$(pct_level 79.9 80 90) $(pct_level 85.15 80 90) $(pct_level 90 80 90) $(pct_level 80 80 90) $(pct_level 95 90 90)"
@@ -1090,6 +1099,34 @@ eq "rehearsal config: kept" "4" "$(grep -cE '^(arch|cores|memory|lxc.cgroup2.dev
 eq "rehearsal config: identity" "hostname: beta-rehearsal|onboot: 0|tags: patchpilot-rehearsal;patchpilot-exclude" "$(grep -E '^(hostname|onboot|tags):' <<<"$RHC" | paste -sd'|')"
 eq "rehearsal config: one description, ours" "1|1" "$(grep -c '^description:' <<<"$RHC")|$(grep -c 'rehearsal clone of CT102' <<<"$RHC")"
 eq "rehearsal config: stops at the next snapshot section" "0" "$(grep -c 'net1' <<<"$RHC")"
+eq "rehearsal config: ZFS subvol renamed too" "rootfs: zfs1:subvol-9999-disk-0,size=8G" "$(printf 'rootfs: zfs1:subvol-102-disk-0,size=8G\n' | TAG_PREFIX=patchpilot rh_config 102 9999 beta | grep '^rootfs')"
+
+echo "== rehearsal on ZFS (zfs clone of the snapshot) and LVM-thin"
+eq "rh_clone_name: vm-, subvol-; another ID's disk untouched" "vm-9999-disk-1|subvol-9999-disk-0|vm-1020-disk-0" \
+   "$(rh_clone_name 102 9999 vm-102-disk-1)|$(rh_clone_name 102 9999 subvol-102-disk-0)|$(rh_clone_name 102 9999 vm-1020-disk-0)"
+RZ=$(mktemp -d); mkdir -p "$RZ/lxc"
+rzc() { ( PP_PVE_DIR=$RZ; log() { echo "LOG $*"; }; zfs() { echo "ZFS $*" >>"$RZ/calls"; [ "$1" = get ] && echo "${ZFS_QUOTA:-53687091200}"; [ "$1" != clone ] || [ -z "${ZFS_FAIL:-}" ]; }
+          lvcreate() { echo "LVCREATE $*" >>"$RZ/calls"; [ -z "${LV_FAIL:-}" ]; }; lvremove() { echo "LVREMOVE $*" >>"$RZ/calls"; }
+          rh_clone 102 patchpilot-1; echo "rc=$? id=$RH_ID" ) }
+: >"$RZ/calls"; out=$(rzc)
+eq "rh_clone (zfs + lvm disks): ok, next free ID" "rc=0 id=9999" "$(tail -n 1 <<<"$out")"
+eq "rh_clone: zfs clone of the snapshot, with the subvol's refquota" "ZFS clone -o refquota=53687091200 zfs1/subvols/subvol-102-disk-0@patchpilot-1 zfs1/subvols/subvol-9999-disk-0" "$(grep 'ZFS clone' "$RZ/calls")"
+eq "rh_clone: thin snapshot for the LVM disk" "LVCREATE -s -kn -n vm-9999-disk-1 pve/snap_vm-102-disk-1_patchpilot-1" "$(grep LVCREATE "$RZ/calls")"
+eq "rh_clone: clone config points at the clones" "rootfs: zfs1:subvol-9999-disk-0,size=50G|mp0: local-lvm:vm-9999-disk-1,mp=/x,size=4G" "$(grep -E '^(rootfs|mp0):' "$RZ/lxc/9999.conf" | paste -sd'|')"
+: >"$RZ/calls"; rm -f "$RZ/lxc/9999.conf"; out=$(LV_FAIL=1 rzc)
+eq "rh_clone: second disk fails -> rc 1, the zfs clone destroyed, no config" "rc=1|ZFS destroy zfs1/subvols/subvol-9999-disk-0|no" \
+   "$(tail -n 1 <<<"$out" | cut -d' ' -f1)|$(grep 'ZFS destroy' "$RZ/calls")|$([ -e "$RZ/lxc/9999.conf" ] && echo yes || echo no)"
+: >"$RZ/calls"; out=$(ZFS_QUOTA=0 rzc)
+eq "rh_clone: no refquota (0 = none) -> plain clone" "ZFS clone zfs1/subvols/subvol-102-disk-0@patchpilot-1 zfs1/subvols/subvol-9999-disk-0" "$(grep 'ZFS clone' "$RZ/calls")"
+rm -rf "$RZ"
+eq "rh_supported: zfs + lvm-thin guest, apt -> yes; apk -> no; dir storage -> no" "0 1 1" \
+   "$(rh_supported 102 apt-get; echo -n "$? "; rh_supported 102 apk; echo -n "$? "; (guest_storages() { echo local; }; rh_supported 102 apt-get; echo $?))"
+
+echo "== vzdump fallback to Proxmox Backup Server"
+vf() { ( log() { :; }; g_cfg() { printf 'rootfs: local-lvm:vm-102-disk-0,size=8G\n'; }; vzdump_list() { echo "$VZDUMP_STORAGE:backup/x"; }
+         vzdump() { echo "VZDUMP $*" >"$PP_STATE_DIR/vz"; }; snap=""; VZDUMP_STORAGE=$1; vzdump_fallback 102; cat "$PP_STATE_DIR/vz"; echo "snap=$snap" ) }
+eq "vzdump to a dir storage: zstd" "1" "$(vf local | grep -c -- '--compress zstd')"
+eq "vzdump to PBS: no --compress (PBS compresses itself); backup recorded" "0|snap=pbs1:backup/x" "$(o=$(vf pbs1); echo "$(grep -c -- '--compress' <<<"$o")|$(tail -n 1 <<<"$o")")"
 eq "notes block: rehearsal-failed" "**pve-patchpilot** 🧪 held: the update failed its rehearsal (this guest was not changed) · w" "$(notes_block 'ct=1 name=x status=rehearsal-failed reason="r"' w '' | sed -n 2p)"
 
 echo "== review fixes (2)"
