@@ -1,7 +1,7 @@
 #!/bin/bash
 # get.sh -- download a tagged pve-patchpilot release, verify its checksum, and install it.
 #
-#   curl -fsSLO https://github.com/<owner>/pve-patchpilot/releases/download/v0.1.0/get.sh
+#   curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.1.0/get.sh
 #   less get.sh                                   # read it first: it runs as root
 #   bash get.sh 0.1.0 [--sha256 <hash from the release notes>] [-- <install.sh options, e.g. --enable>]
 #
@@ -16,7 +16,7 @@
 set -euo pipefail
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-PP_REPO=${PP_REPO:-<owner>/pve-patchpilot}       # set when the project is published
+PP_REPO=${PP_REPO:-zenonymous/pve-patchpilot}   # forks: set PP_REPO=owner/name or use --base-url
 VERSION="" PIN="" BASE="" KEEP="" INSTALL_ARGS=()
 die() { echo "get.sh: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
