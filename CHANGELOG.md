@@ -10,6 +10,8 @@ unit tests (`make test`), release tests (`make release-test`) and end-to-end tes
 - Storage: a space guard for every storage type, not only LVM-thin and ZFS (`STORAGE_MAX_PCT`/`STORAGE_WARN_PCT` on
   `pvesm status` usage: directory/qcow2, NFS, CIFS, Ceph, ...); rehearsals also on ZFS (`zfs clone` of the snapshot);
   the vzdump fallback to a Proxmox Backup Server storage skips `--compress`; `doctor` checks `VZDUMP_STORAGE` exists.
+- Guests it can't update are said so instead of counted as up to date: no apt, dnf/yum or apk -> `os=` on the result
+  line, a notice and a `doctor` error (apps and health checks still run); Windows VMs are skipped with a notice.
 - Snapshot, update (apt, dnf/yum, apk; security-only mode), apps (Docker Compose, version pins with policy/cooldown/
   release-note scan, community helper scripts on a commit cooldown, Pi-hole), health check, automatic rollback.
 - Zero-config health check (fingerprint): ports, services, containers and web answers that worked before must work after.
