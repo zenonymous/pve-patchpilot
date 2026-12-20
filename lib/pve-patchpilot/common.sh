@@ -104,7 +104,7 @@ RESTORE_DRILL_MAX_GB=50     # ...for backups up to this size
 IP_WATCH=1                  # nightly run: notice when a running guest's address changed (DHCP after a reboot breaks links)
 REHEARSE=0                  # 1 (best per guest): rehearse each update on an offline thin clone first (LXC on LVM-thin, apt/dnf)
 KERNEL_TRIAL=1              # after `pve-patchpilot host --setup-kernel-trial`: a new kernel is booted once (UEFI BootNext, or systemd-boot one-shot)
-                            # and only becomes GRUB's default if the check after boot passes
+                            # and only becomes the default (GRUB, or the proxmox-boot-tool pin) if the check after boot passes
 PROTECTED_HOST_PKGS="proxmox-ve pve-manager qemu-server pve-container pve-cluster pve-qemu-kvm"
 
 # conf_load PROFILE FILE -> sets the settings in FILE. Config files are parsed (ppconf.py: strict KEY=value / KEY=(...),

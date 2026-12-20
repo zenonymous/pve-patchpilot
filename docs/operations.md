@@ -27,7 +27,7 @@ pve-patchpilot quarantine                      # package versions held back on a
 pve-patchpilot quarantine release libfoo       # let the next run install it again
 pve-patchpilot host --check-root-snapshot      # can the host's / be snapshotted here? (takes + drops one, no reboot)
 pve-patchpilot host --release-hold             # host updates paused after a rollback: allow them again
-pve-patchpilot host --setup-kernel-trial       # UEFI: new kernels get a one-time trial boot first (undo: --remove-kernel-trial)
+pve-patchpilot host --setup-kernel-trial       # UEFI (GRUB or proxmox-boot-tool/systemd-boot): new kernels get a one-time trial boot first (undo: --remove-kernel-trial)
 pve-patchpilot doctor                          # check the whole setup, with fixes (exit 0 ok / 1 warnings / 2 problems)
 systemctl list-timers 'pve-patchpilot*'
 ```

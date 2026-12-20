@@ -1,8 +1,8 @@
 #!/bin/bash
 # pve-patchpilot host -- full-upgrade the PVE host, reboot only for a new kernel, detect (never perform) major upgrades.
-# With the root filesystem on LVM and free space in its volume group, / is snapshotted before the upgrade; if the
-# check after the reboot fails, the snapshot is merged back (the host returns to its pre-update state) and host
-# updates are put on hold until you release them.
+# With the root filesystem on LVM (free space in its volume group) or on ZFS (UEFI + systemd-boot via proxmox-boot-tool),
+# / is snapshotted before the upgrade; if the check after the reboot fails, the host is rolled back to it (LVM: merge;
+# ZFS: rolled back by the initramfs during a one-shot boot) and host updates are put on hold until you release them.
 #
 #   pve-patchpilot host [--dry-run] [--allow-cluster]   weekly run (refuses on a cluster node unless allowed)
 #   pve-patchpilot host --post-boot                     verification after a pve-patchpilot reboot (postboot.service)
@@ -12,7 +12,8 @@
 #   pve-patchpilot host --check-root-snapshot           take a root snapshot and drop it again (no reboot): can it work here?
 #   pve-patchpilot host --setup-kernel-trial [--yes]    one-time boot setup so new kernels are tried once first (UEFI):
 #                       GRUB_DEFAULT=saved + panic=30 (/etc/default/grub.d/pve-patchpilot.cfg), \EFI\pp-trial\ on the
-#                       EFI partition, one UEFI boot entry outside the boot order. --remove-kernel-trial undoes it all.
+#                       EFI partition, one UEFI boot entry outside the boot order. With proxmox-boot-tool + systemd-boot:
+#                       panic=30 in /etc/kernel/cmdline only (trials use the one-shot entry). --remove-kernel-trial undoes it all.
 #   pve-patchpilot host --test-kernel-trial [--yes]     unattended test (4 boots): one-time boot of another installed
 #                       kernel, back to the default, then a trial kernel that panics -> automatic fallback
 #   pve-patchpilot host --test-root-snapshot good|fail|all [--yes]

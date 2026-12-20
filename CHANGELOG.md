@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**Host on ZFS root**
+- Root snapshot + automatic rollback on ZFS-root hosts (`rpool/ROOT/pve-1`, UEFI + systemd-boot via
+  `proxmox-boot-tool`): the root dataset only is snapshotted (`@pve-patchpilot-pre-update`; guest disks in `rpool/data`
+  and `rpool/var-lib-vz` never are). A failed check after the reboot boots the pre-update kernel once, from the snapshot,
+  with `rollback=on`: zfs-initramfs rolls the root back before mounting it; the EFI partitions are re-synced afterwards.
+  One-shot by systemd-boot itself (`LoaderEntryOneShot`), so a failing rollback boot can't loop.
+- Kernel trial on `proxmox-boot-tool` hosts: `--setup-kernel-trial` no longer refuses there. The new kernel boots once via
+  systemd-boot's one-shot entry while a pin keeps the previous one as the default until the check passes.
+- Fixed: on GRUB hosts the kernel trial set up by `--setup-kernel-trial` was never armed (its state file was misread).
+- Verified on a nested PVE 9.3.1 ZFS-root host (systemd-boot 257, 2026-12-20): `--test-root-snapshot all`,
+  `--test-kernel-trial`, a real upgrade with a new kernel, and a real upgrade rolled back after a failed check.
+
 ## 0.1.0 (unreleased)
 
 First public cut of what ran privately as `autoupdate` since 2026-11-28. Developed and tested on a Proxmox VE 9 host:
