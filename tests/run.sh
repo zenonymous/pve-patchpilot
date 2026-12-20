@@ -1121,6 +1121,10 @@ eq "LVM root: the LVM path runs, not the ZFS one" "LOG no host root snapshot: on
 eq "no LVM, no ZFS: refused" "LOG no host root snapshot: / is not on a linear LVM volume or a ZFS dataset|rc=1" "$( (STUB_FINDMNT='/dev/sda2 ext4'; export STUB_FINDMNT; log() { echo "LOG $*"; }; host_snap_create; echo "rc=$?") | paste -sd'|')"
 
 echo "== kernel trial state"
+eval "$(grep -E '^(SDB_GUID=|sdb_oneshot_get\(\))' "$LIB/host.sh")"
+SDB_VARS=$(mktemp -d); printf '\x07\x00\x00\x00' >"$SDB_VARS/LoaderEntryOneShot-$SDB_GUID"; printf 'proxmox-7.0.14-30-pve.conf' | sed 's/./&\x00/g' >>"$SDB_VARS/LoaderEntryOneShot-$SDB_GUID"
+eq "systemd-boot one-shot variable: attributes + UTF-16 id" "proxmox-7.0.14-30-pve.conf" "$(sdb_oneshot_get)"
+rm -f "$SDB_VARS/LoaderEntryOneShot-$SDB_GUID"; eq "systemd-boot one-shot variable: none" "" "$(sdb_oneshot_get)"; rm -rf "$SDB_VARS"
 KT_STATE=$(mktemp); eval "$(sed -n '/^kv() {/,/^}/p' "$LIB/host.sh")"; eval "$(grep -E '^kt_(get|bootnum)\(\)' "$LIB/host.sh")"
 kv "$KT_STATE" "BOOTNUM=0003"
 eq "kt_bootnum reads what kv writes (BOOTNUM='0003')" "0003" "$(kt_bootnum)"

@@ -102,12 +102,13 @@ esp_each() {
 # systemd-boot one-shot entry (EFI variable LoaderEntryOneShot): the boot loader boots it once and deletes the variable
 # itself before starting it. Unlike `proxmox-boot-tool kernel pin --next-boot` (loader.conf default, cleared by a service
 # once the system is up), a kernel that never reaches user space can't make it stick.
-sdb_oneshot_get() { [ -r "$SDB_VARS/LoaderEntryOneShot-$SDB_GUID" ] && tail -c +5 "$SDB_VARS/LoaderEntryOneShot-$SDB_GUID" | tr -d '\0'; }
-sdb_oneshot_set() { # ENTRY-ID (file name in loader/entries) -> rc 0 if the variable now names it
-    bootctl set-oneshot "$1" >/dev/null 2>&1 || { log "WARN: bootctl set-oneshot $1 failed"; return 1; }
-    [ "$(sdb_oneshot_get)" = "$1" ] || { log "WARN: one-shot boot entry not set (reads '$(sdb_oneshot_get)')"; return 1; }
+# (efivarfs files can't seek: read them through cat; 4 bytes of attributes, then the UTF-16 entry id)
+sdb_oneshot_get() { [ -r "$SDB_VARS/LoaderEntryOneShot-$SDB_GUID" ] && cat "$SDB_VARS/LoaderEntryOneShot-$SDB_GUID" 2>/dev/null | tail -c +5 | tr -d '\0'; }
+sdb_oneshot_set() { # ENTRY-ID (file name in loader/entries) -> rc 0 if the variable now names it; on failure it is cleared
+    bootctl set-oneshot "$1" >/dev/null 2>&1 || { log "WARN: bootctl set-oneshot $1 failed"; sdb_oneshot_clear; return 1; }
+    [ "$(sdb_oneshot_get)" = "$1" ] || { log "WARN: one-shot boot entry not set (reads '$(sdb_oneshot_get)')"; sdb_oneshot_clear; return 1; }
 }
-sdb_oneshot_clear() { [ -n "$(sdb_oneshot_get)" ] && bootctl set-oneshot "" >/dev/null 2>&1; return 0; }
+sdb_oneshot_clear() { [ -e "$SDB_VARS/LoaderEntryOneShot-$SDB_GUID" ] && bootctl set-oneshot "" >/dev/null 2>&1; return 0; }
 esp_avail_kb() { df -Pk "$ESP" 2>/dev/null | awk 'NR == 2 { print $4 }'; }
 snap_kind() { if [ -n "$(root_lv)" ]; then echo lvm; elif [ -n "$(root_zfs)" ]; then echo zfs; fi; }
 snap_label() { case $(snap_kind) in lvm) echo "$(snap_vg)/$HOST_SNAP_NAME" ;; zfs) echo "$(root_zfs)@$HOST_ZFS_SNAP" ;; esac; }
@@ -199,8 +200,8 @@ esp_evidence() {
 # esp_evidence_take -> REASON (and KERNEL_BEFORE, REBOOT_AT) from the note, the failed boot's log moved to $EVD_DIR; both
 # removed from the EFI partition. Called through esp_each: the first ESP with a note wins, the others are cleaned.
 esp_evidence_take() {
-    if [ -r "$ESP/$ESP_NOTE" ]; then [ -n "$NOTE_SEEN" ] || conf_load marker "$ESP/$ESP_NOTE" || true; NOTE_SEEN=1; rm -f "$ESP/$ESP_NOTE"; fi
-    if [ -s "$ESP/$ESP_LOG" ] && [ -z "$EVD" ]; then
+    if [ -r "$ESP/$ESP_NOTE" ]; then [ -n "${NOTE_SEEN:-}" ] || conf_load marker "$ESP/$ESP_NOTE" || true; NOTE_SEEN=1; rm -f "$ESP/$ESP_NOTE"; fi
+    if [ -s "$ESP/$ESP_LOG" ] && [ -z "${EVD:-}" ]; then
         EVD="$PP_STATE_DIR/evidence/host-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$EVD" && mv "$ESP/$ESP_LOG" "$EVD/failed-boot.log" || EVD=""
     fi
     rm -f "$ESP/$ESP_LOG"; return 0
@@ -272,8 +273,8 @@ zfs_snap_rollback() { # REASON -> arm the one-shot rollback boot and reboot. Doe
     # did not happen (the one-shot entry is used up either way: it never loops)
     kv "$ZFS_RB_ARMED" "REASON=$reason" "REBOOT_AT=$(date -Is)"; sync
     esp_each esp_evidence "$reason" || log "WARN: could not write the rollback log to the EFI partition"
-    if ! sdb_oneshot_set "$ZFS_RB_ENTRY"; then
-        esp_each zfs_rb_remove; esp_each esp_evidence_take; rm -f "$ZFS_RB_ARMED"
+    if ! sdb_oneshot_set "$ZFS_RB_ENTRY"; then   # (cleared again by sdb_oneshot_set)
+        NOTE_SEEN="" EVD=""; esp_each zfs_rb_remove; esp_each esp_evidence_take; rm -f "$ZFS_RB_ARMED"
         log "ERROR: could not arm the one-shot rollback boot; nothing changed"; return 1
     fi
     log "ROLLBACK host root: the next boot (only) rolls $ds back to @$HOST_ZFS_SNAP, kernel $KERNEL_BEFORE ($reason)"
