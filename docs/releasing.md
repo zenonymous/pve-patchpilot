@@ -1,6 +1,8 @@
 # Releasing
 
-1. `make check` passes; for changes to update/snapshot/rollback paths also `make e2e` on a PVE node.
+1. `make check` passes, and the `nested` workflow (real-host tests, below) is green on the commit to release; run it
+   by hand (Actions → nested → Run workflow) if the weekly run is older than the last change to update, snapshot,
+   rollback or boot code.
 2. Move the `## X.Y.Z (unreleased)` heading in CHANGELOG.md to `## X.Y.Z (YYYY-MM-DD)`, commit.
 3. Tag: `git tag -a vX.Y.Z -m vX.Y.Z` (signed: `-s`), push the tag (`git push origin vX.Y.Z`).
 4. The `release` workflow (`.github/workflows/release.yml`) builds it with `tools/release.sh X.Y.Z` →
@@ -25,3 +27,26 @@ Without the workflow (forks, offline): run `tools/release.sh X.Y.Z` (and `tools/
 
 Not yet: signed release files (minisign/Sigstore). Until then the checksum pinned from the release notes is what ties a
 download to the release.
+
+## Real-host tests: `tools/nested-test.sh`
+
+`tools/nested-test.sh` installs Proxmox VE into a throwaway VM on a PVE host (`build zfs` or `build ext4`, from the
+official ISO with an answer file), copies the checkout in (`prepare`), and runs `unit`, `host` (the host self-tests:
+`--check-root-snapshot`, `--test-root-snapshot all`, `--test-kernel-trial`, with real reboots) and `e2e:SCENARIOS`
+(`tests/e2e.sh` inside the VM). Before each reboot test it snapshots the VM and rolls it back if it doesn't come back.
+It runs as root on the PVE host, or anywhere with an API token. It only ever touches one VM: its VMID range, its pool,
+its tag, and it refuses to start when the storage is short of space. Addresses and the token live in
+`/etc/pp-nested-test.conf`, never in the repo. See the header of the script for every setting.
+
+The `nested` workflow runs it weekly (Sundays) and by hand on a self-hosted runner labelled `pve-nested`. It never
+runs on pull requests. The runner lives in a container on a PVE host with an API token that only has rights on:
+
+| Path | Role | Privileges |
+|---|---|---|
+| `/pool/pp-ci` | PPCIVM | VM.Allocate, VM.Audit, VM.Config.{CDROM,CPU,Disk,HWType,Memory,Network,Options}, VM.PowerMgmt, VM.Snapshot, VM.Snapshot.Rollback, Pool.Audit |
+| `/storage/<guest storage>` | PPCIDisk | Datastore.AllocateSpace, Datastore.Audit |
+| `/storage/pp-ci-iso` (a dir storage for ISOs only) | PPCIIso | Datastore.Allocate, Datastore.AllocateSpace, Datastore.AllocateTemplate, Datastore.Audit |
+| `/sdn/zones/localnetwork/<bridge>` | PVESDNUser | SDN.Use |
+
+With `--privsep 1` the token's rights are the intersection of its own ACLs and its user's, so both get these.
+Set the repo's fork pull request approval to "all external contributors" as well.

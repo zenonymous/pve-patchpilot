@@ -648,9 +648,17 @@ collect_evidence() {
                      echo; systemctl status --no-pager -n 30 "$u" 2>&1; done
                  echo; echo "--- journal (warnings and worse, this boot, last 300 lines)"
                  journalctl -b -p warning --no-pager 2>/dev/null | tail -n 300
-                 [ -n "$1" ] && { echo; echo "--- journal since the update began (all messages, last 200 lines)"
-                     journalctl --since "@$1" --no-pager 2>/dev/null | tail -n 200; }
-               else rc-status -a 2>/dev/null; echo; tail -n 300 /var/log/messages 2>/dev/null; fi' "${UPD_T0:-}" >"$d/guest.txt" 2>&1
+                 if [ -n "$1" ] && [ -n "$2" ]; then   # rebooted for the update: its shutdown would fill the last lines
+                     echo; echo "--- journal since the reboot for the update (all messages, last 100 lines)"
+                     journalctl -b 0 --since "@$2" --no-pager 2>/dev/null | tail -n 100
+                     echo; echo "--- journal from the update until that reboot (all messages, last 200 lines)"
+                     j=$(journalctl --since "@$1" --until "@$2" --no-pager 2>/dev/null | tail -n 200)
+                     [ -n "$j" ] && printf "%s\n" "$j" || echo "(nothing: the journal is not kept across reboots here; mkdir /var/log/journal keeps it)"
+                 elif [ -n "$1" ]; then
+                     echo; echo "--- journal since the update began (all messages, last 200 lines)"
+                     journalctl --since "@$1" --no-pager 2>/dev/null | tail -n 200
+                 fi
+               else rc-status -a 2>/dev/null; echo; tail -n 300 /var/log/messages 2>/dev/null; fi' "${UPD_T0:-}" "${UPD_RB_T:-}" >"$d/guest.txt" 2>&1
     gsh "$id" 'command -v docker >/dev/null 2>&1 || exit 0
                docker ps -a --format "{{.Names}}\t{{.Image}}\t{{.Status}}"
                for c in $(docker ps -a --format "{{.Names}} {{.Status}}" | awk "!/Up/ || /unhealthy/ {print \$1}" | head -n 5); do
@@ -1844,7 +1852,7 @@ process_guest() { # id
         esac
     fi
 
-    pkg_list "$id" "$pm" >"$RUN_DIR/pkgs.$id"; UPD_T0=$(date +%s)
+    pkg_list "$id" "$pm" >"$RUN_DIR/pkgs.$id"; UPD_T0=$(date +%s); UPD_RB_T=""
     if [ "$OS_UPDATE" != 0 ] && [ "$pending" -gt 0 ]; then
         out=$(os_update "$id" "$pm" "$OS_UPDATE" "$HELD_NAMES" 2>&1); a=$?
         printf '%s\n' "$out" >"$RUN_DIR/osupdate.$id"
@@ -1859,7 +1867,7 @@ process_guest() { # id
     [ $rc -eq 0 ] && g_reset_stale "$id"
     # VMs are rebooted even when they were stopped, so a new kernel is health-checked before we stop them again
     if [ $rc -eq 0 ] && { [ "$was_running" = 1 ] || [ "$GL" = VM ]; } && g_reboot_needed "$id"; then
-        log "  reboot required; rebooting $GL$id"; g_reboot "$id"; wait_booted "$id" || log "  boot did not settle within ${BOOT_TIMEOUT}s"
+        log "  reboot required; rebooting $GL$id"; UPD_RB_T=$(date +%s); g_reboot "$id"; wait_booted "$id" || log "  boot did not settle within ${BOOT_TIMEOUT}s"
     elif [ $rc -eq 0 ] && [ "$was_running" = 1 ]; then
         restart_outdated "$id"   # services still running replaced code (outdated.sh); a guest started for its update is stopped anyway
     fi

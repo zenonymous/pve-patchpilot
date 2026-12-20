@@ -1,0 +1,354 @@
+#!/bin/bash
+# tools/nested-test.sh -- real-host tests in a throwaway nested Proxmox VE VM.
+#
+#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | ext4) into a new test VM from an auto-install ISO,
+#                                    switch it to the no-subscription repo, upgrade, snapshot `clean-install`
+#   nested-test.sh prepare           copy THIS checkout into it, install, add test guests, snapshot `prepared`
+#   nested-test.sh run SUITE...      unit | host | e2e:SCENARIOS (e.g. e2e:debian,rehearse); reports in NT_OUT
+#   nested-test.sh ssh [CMD]         a shell (or CMD) in the test VM
+#   nested-test.sh status | destroy
+#
+# Where it runs: on the PVE host as root (pvesh/qm), or anywhere with an API token (NT_API + NT_TOKEN), e.g. a CI
+# runner in a container. It only ever touches ONE VM: NT_VMID, inside NT_VMID_MIN..NT_VMID_MAX, in pool NT_POOL,
+# carrying the tag pp-nested-test; anything else with that ID is refused. It refuses to build when NT_STORAGE has
+# less than NT_MIN_FREE_GB free. Before every reboot test it snapshots the VM; a VM that does not answer within
+# 10 minutes is stopped and rolled back to that snapshot (the serial console is logged when running on the host).
+#
+# Settings: NT_CONF (default /etc/pp-nested-test.conf, KEY=value lines), environment overrides. Addresses and
+# credentials live there, never in the repo:
+#   NT_IP (CIDR) NT_GW NT_DNS             the test VM's static address (required)
+#   NT_VMID (9001) NT_VMID_MIN (9000) NT_VMID_MAX (9099) NT_POOL (pp-ci) NT_NODE (this host's name)
+#   NT_STORAGE (local-lvm) NT_ISO_STORAGE (local) NT_BRIDGE (vmbr0) NT_TAGS (more tags, e.g. one that keeps
+#   an updater away) NT_CORES (4) NT_MEM (8192) NT_DISK_GB (64) NT_MIN_FREE_GB (150)
+#   NT_ISO_URL NT_ISO_SHA256              the PVE installer ISO; without a checksum it is checked against the
+#                                         SHA256SUMS next to it on the download server
+#   NT_SSH_KEY (~/.ssh/id_ed25519)        private key; its .pub goes into the VM
+#   NT_CACHE (/var/cache/pp-nested-test) NT_OUT (./nested-out)
+#   NT_API (https://host:8006) NT_TOKEN ('user@realm!id=secret') NT_CA (CA file for the API's certificate)
+# Needs: proxmox-auto-install-assistant, ssh, rsync, curl, python3.
+set -euo pipefail
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+CONF=${NT_CONF:-/etc/pp-nested-test.conf}
+if [ -r "$CONF" ]; then
+    while IFS='=' read -r k v; do
+        [[ $k =~ ^NT_[A-Z0-9_]+$ ]] || continue
+        v=${v%\"}; v=${v#\"}; v=${v%\'}; v=${v#\'}
+        [ -n "${!k+x}" ] || export "$k=$v"          # the environment wins over the file
+    done <"$CONF"
+fi
+NT_VMID=${NT_VMID:-9001} NT_VMID_MIN=${NT_VMID_MIN:-9000} NT_VMID_MAX=${NT_VMID_MAX:-9099} NT_POOL=${NT_POOL:-pp-ci}
+NT_STORAGE=${NT_STORAGE:-local-lvm} NT_ISO_STORAGE=${NT_ISO_STORAGE:-local} NT_BRIDGE=${NT_BRIDGE:-vmbr0}
+NT_CORES=${NT_CORES:-4} NT_MEM=${NT_MEM:-8192} NT_DISK_GB=${NT_DISK_GB:-64} NT_MIN_FREE_GB=${NT_MIN_FREE_GB:-150}
+NT_ISO_URL=${NT_ISO_URL:-https://enterprise.proxmox.com/iso/proxmox-ve_9.3-1.iso}
+NT_ISO_SHA256=${NT_ISO_SHA256:-}
+NT_SSH_KEY=${NT_SSH_KEY:-$HOME/.ssh/id_ed25519} NT_CACHE=${NT_CACHE:-/var/cache/pp-nested-test} NT_OUT=${NT_OUT:-$PWD/nested-out}
+NT_TAGS=${NT_TAGS:-} NT_API=${NT_API:-} NT_TOKEN=${NT_TOKEN:-} NT_CA=${NT_CA:-}
+TAG=pp-nested-test
+VMID=$NT_VMID
+
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
+need() { for c in "$@"; do command -v "$c" >/dev/null || die "$c is required"; done; }
+mkdir -p "$NT_CACHE" "$NT_OUT"; chmod 700 "$NT_CACHE"
+
+# ---------- the PVE API: pvesh on the host, or curl with a token ----------
+api() { # METHOD PATH [key=value ...] -> the response's data as JSON
+    local m=$1 p=$2; shift 2
+    if [ -n "$NT_TOKEN" ]; then
+        local a=() kv; for kv in "$@"; do a+=(--data-urlencode "$kv"); done
+        local c=(curl -fsS --max-time 600 -H "Authorization: PVEAPIToken=$NT_TOKEN"); [ -n "$NT_CA" ] && c+=(--cacert "$NT_CA")
+        case $m in
+            get) "${c[@]}" -G "$NT_API/api2/json$p" "${a[@]}" ;;
+            create) "${c[@]}" -X POST "$NT_API/api2/json$p" "${a[@]}" ;;
+            set) "${c[@]}" -X PUT "$NT_API/api2/json$p" "${a[@]}" ;;
+            delete) "${c[@]}" -X DELETE -G "$NT_API/api2/json$p" "${a[@]}" ;;
+        esac | python3 -I -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("data")))'
+    else
+        local a=() kv; for kv in "$@"; do a+=("--${kv%%=*}" "${kv#*=}"); done
+        # pvesh runs the call in-process: storage tools (LVM) may print to stdout before the JSON line
+        pvesh "$m" "$p" "${a[@]}" --output-format json | python3 -I -c 'import json,sys
+out = "null"
+for line in sys.stdin:
+    try: json.loads(line); out = line.strip()
+    except ValueError: print(line.rstrip(), file=sys.stderr)
+print(out)'
+    fi
+}
+jget() { python3 -I -c 'import json,sys
+d = json.load(sys.stdin)
+for k in sys.argv[1:]: d = d.get(k) if isinstance(d, dict) else None
+print("" if d is None else d)' "$@"; }
+task() { # METHOD PATH [k=v...]: run an API call that starts a task; wait for it; rc 1 unless it ended OK
+    local upid st; upid=$(api "$@" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d if isinstance(d,str) else "")')
+    [[ $upid == UPID:* ]] || return 0                 # synchronous call
+    local u=$upid   # pvesh takes the task ID as it is; in a URL it must be encoded
+    [ -n "$NT_TOKEN" ] && u=$(python3 -I -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$upid")
+    for _ in $(seq 1 1800); do
+        st=$(api get "/nodes/$NODE/tasks/$u/status")
+        [ "$(jget status <<<"$st")" = stopped ] && { [ "$(jget exitstatus <<<"$st")" = OK ] && return 0; log "task failed: $(jget exitstatus <<<"$st")"; return 1; }
+        sleep 2
+    done; log "task timed out: $upid"; return 1
+}
+NODE=${NT_NODE:-}
+if [ -z "$NODE" ]; then
+    if [ -n "$NT_TOKEN" ]; then NODE=$(api get /nodes | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[0]["node"])')
+    else NODE=$(hostname); fi
+fi
+Q=/nodes/$NODE/qemu/$VMID
+
+# ---------- the one VM this script may touch ----------
+[[ $VMID =~ ^[0-9]+$ ]] && [ "$VMID" -ge "$NT_VMID_MIN" ] && [ "$VMID" -le "$NT_VMID_MAX" ] \
+    || die "NT_VMID $VMID is outside NT_VMID_MIN..NT_VMID_MAX ($NT_VMID_MIN..$NT_VMID_MAX)"
+vm_exists() { api get "$Q/status/current" >/dev/null 2>&1; }
+vm_ours() { # rc 0: exists, carries our tag, and sits in our pool
+    local cfg; cfg=$(api get "$Q/config" 2>/dev/null) || return 1
+    tr ';,' '\n\n' <<<"$(jget tags <<<"$cfg")" | grep -qx "$TAG" || return 1
+    api get /pools poolid="$NT_POOL" 2>/dev/null | python3 -I -c 'import json,sys
+d = json.load(sys.stdin) or []
+d = d if isinstance(d, list) else [d]
+sys.exit(0 if any(str(m.get("vmid")) == sys.argv[1] for p in d for m in p.get("members", [])) else 1)' "$VMID"
+}
+guard() { vm_exists || die "VM $VMID does not exist (build first)"; vm_ours || die "VM $VMID is not a test VM (tag $TAG, pool $NT_POOL): refusing"; }
+vm_state() { api get "$Q/status/current" | jget status; }
+vm_stop() { [ "$(vm_state)" = stopped ] || task create "$Q/status/stop"; }
+vm_start() { [ "$(vm_state)" = running ] || task create "$Q/status/start"; }
+snap() { # NAME DESCRIPTION: (re)take a VM snapshot, VM shut down cleanly first
+    api get "$Q/snapshot/$1/config" >/dev/null 2>&1 && task delete "$Q/snapshot/$1"
+    [ "$(vm_state)" = running ] && task create "$Q/status/shutdown" timeout=180 forceStop=1
+    task create "$Q/snapshot" snapname="$1" description="$2"; vm_start; wait_ssh 900 >/dev/null
+}
+rollback() { log "rolling VM $VMID back to $1"; vm_stop || true; task create "$Q/snapshot/$1/rollback"; vm_start; wait_ssh 900 >/dev/null; }
+
+# ---------- ssh into the test VM ----------
+IP=${NT_IP%/*}
+KH=$NT_CACHE/known_hosts-$VMID
+SSH=(ssh -i "$NT_SSH_KEY" -o BatchMode=yes -o ConnectTimeout=5 -o UserKnownHostsFile="$KH" -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR)
+on() { "${SSH[@]}" "root@$IP" "$@"; }
+wait_ssh() { # SECONDS -> rc 0 once ssh answers
+    local end=$(( $(date +%s) + $1 ))
+    while [ "$(date +%s)" -lt "$end" ]; do timeout 10 "${SSH[@]}" "root@$IP" true </dev/null 2>/dev/null && return 0; sleep 5; done; return 1
+}
+SERIAL_PID=""
+serial_start() { # on the host only: log the VM's serial console
+    [ -z "$NT_TOKEN" ] && command -v socat >/dev/null && [ -S "/var/run/qemu-server/$VMID.serial0" ] || return 0
+    socat -u "UNIX-CONNECT:/var/run/qemu-server/$VMID.serial0" "OPEN:$NT_OUT/serial-$1.log,creat,append" </dev/null >/dev/null 2>&1 &
+    SERIAL_PID=$!
+}
+serial_stop() { [ -n "$SERIAL_PID" ] && kill "$SERIAL_PID" 2>/dev/null; SERIAL_PID=""; }
+trap serial_stop EXIT
+
+# ---------- build ----------
+answer() { # LAYOUT PASSWORD PUBKEY -> answer.toml for the automated installer
+    local fs=$1
+    cat <<EOF
+[global]
+keyboard = "en-us"
+country = "us"
+fqdn = "pp-nested-$1.invalid"
+mailto = "root@pp-nested-$1.invalid"
+timezone = "UTC"
+root-password = "$2"
+root-ssh-keys = ["$3"]
+reboot-on-error = false
+
+[network]
+source = "from-answer"
+cidr = "$NT_IP"
+dns = "$NT_DNS"
+gateway = "$NT_GW"
+filter.ID_NET_NAME = "en*"
+
+[disk-setup]
+filesystem = "$fs"
+disk-list = ["sda"]
+EOF
+    [ "$fs" = zfs ] && echo 'zfs.raid = "raid0"'
+    [ "$fs" = ext4 ] && echo 'lvm.minfree = 16'      # free space in the VG: the host root snapshot needs it
+    return 0
+}
+iso_upload() { # LOCAL-FILE NAME
+    if [ -z "$NT_TOKEN" ]; then cp "$1" "$(pvesm path "$NT_ISO_STORAGE:iso/$2")"
+    else
+        local c=(curl -fsS --max-time 3600 -H "Authorization: PVEAPIToken=$NT_TOKEN"); [ -n "$NT_CA" ] && c+=(--cacert "$NT_CA")
+        "${c[@]}" -X POST "$NT_API/api2/json/nodes/$NODE/storage/$NT_ISO_STORAGE/upload" \
+            -F content=iso -F "filename=@$1;filename=$2" >/dev/null
+        sleep 5
+    fi
+}
+iso_present() { api get "/nodes/$NODE/storage/$NT_ISO_STORAGE/content" content=iso | grep -q "\"$NT_ISO_STORAGE:iso/$1\""; }
+
+build() {
+    local layout=$1; [[ $layout =~ ^(zfs|ext4)$ ]] || die "LAYOUT is zfs or ext4"
+    need proxmox-auto-install-assistant curl ssh python3
+    [ -n "${NT_IP:-}" ] && [ -n "${NT_GW:-}" ] && [ -n "${NT_DNS:-}" ] || die "NT_IP, NT_GW and NT_DNS must be set (see $CONF)"
+    [ -r "$NT_SSH_KEY.pub" ] || die "no public key $NT_SSH_KEY.pub"
+    if vm_exists; then vm_ours || die "VM $VMID exists and is not a test VM: refusing"; destroy; fi
+    ping -c 2 -W 1 "$IP" >/dev/null 2>&1 && die "$IP already answers: pick a free address for NT_IP"
+    local free; free=$(api get "/nodes/$NODE/storage/$NT_STORAGE/status" | jget avail)
+    [ -n "$free" ] && [ $(( free / 1073741824 )) -ge "$NT_MIN_FREE_GB" ] \
+        || die "$NT_STORAGE has $(( ${free:-0} / 1073741824 )) GB free, less than NT_MIN_FREE_GB ($NT_MIN_FREE_GB): refusing to build"
+
+    local base=$NT_CACHE/${NT_ISO_URL##*/}
+    if [ ! -s "$base" ]; then
+        log "downloading ${NT_ISO_URL##*/}"; curl -fL --retry 3 -o "$base.part" "$NT_ISO_URL"; mv "$base.part" "$base"; fi
+    local sum=$NT_ISO_SHA256
+    [ -n "$sum" ] || sum=$(curl -fsS "${NT_ISO_URL%/*}/SHA256SUMS" | awk -v f="${NT_ISO_URL##*/}" '$2 == f || $2 == "*" f {print $1}')
+    [ -n "$sum" ] || die "no checksum for ${NT_ISO_URL##*/} (set NT_ISO_SHA256)"
+    echo "$sum  $base" | sha256sum -c --quiet || { rm -f "$base"; die "ISO checksum mismatch"; }
+    local pass; pass=$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9'); printf '%s\n' "$pass" >"$NT_CACHE/root-password-$VMID"
+    answer "$layout" "$pass" "$(cat "$NT_SSH_KEY.pub")" >"$NT_CACHE/answer-$VMID.toml"
+    local name="pp-nested-$VMID-auto.iso" w; w=$(mktemp -d "$NT_CACHE/iso.XXXXXX")
+    proxmox-auto-install-assistant prepare-iso "$base" --fetch-from iso --answer-file "$NT_CACHE/answer-$VMID.toml" \
+        --output "$w/$name" >/dev/null
+    log "uploading the auto-install ISO"; iso_upload "$w/$name" "$name"; rm -rf "$w"
+
+    log "creating VM $VMID ($layout)"
+    task create "/nodes/$NODE/qemu" vmid="$VMID" name="pp-nested-$layout" pool="$NT_POOL" \
+        tags="$(printf '%s' "$TAG;$NT_TAGS" | sed 's/;$//')" ostype=l26 machine=q35 bios=ovmf \
+        efidisk0="$NT_STORAGE:1,efitype=4m,pre-enrolled-keys=0" cpu=host cores="$NT_CORES" memory="$NT_MEM" \
+        scsihw=virtio-scsi-single scsi0="$NT_STORAGE:$NT_DISK_GB,discard=on" net0="virtio,bridge=$NT_BRIDGE" \
+        serial0=socket ide2="$NT_ISO_STORAGE:iso/$name,media=cdrom" boot="order=scsi0;ide2" onboot=0 \
+        description="Throwaway nested PVE for pve-patchpilot tests (tools/nested-test.sh). Safe to destroy."
+    rm -f "$KH"; vm_start; serial_start install
+    log "installing (up to 30 min)"; wait_ssh 1800 || die "the installer did not finish within 30 minutes"
+    serial_stop
+    api set "$Q/config" delete=ide2 boot=order=scsi0 >/dev/null
+    api delete "/nodes/$NODE/storage/$NT_ISO_STORAGE/content/$NT_ISO_STORAGE:iso/$name" >/dev/null 2>&1 || true
+
+    log "no-subscription repo, upgrade, tools"
+    on "LAYOUT=$layout bash -s" <<'EOS'
+set -e
+export DEBIAN_FRONTEND=noninteractive
+cd /etc/apt/sources.list.d
+for f in pve-enterprise.sources ceph.sources; do [ -e $f ] && ! grep -q '^Enabled: false' $f && echo 'Enabled: false' >>$f; done
+. /etc/os-release
+printf 'Types: deb\nURIs: http://download.proxmox.com/debian/pve\nSuites: %s\nComponents: pve-no-subscription\nSigned-By: /usr/share/keyrings/proxmox-archive-keyring.gpg\n' "$VERSION_CODENAME" >proxmox.sources
+apt-get -q update >/dev/null
+apt-get -q -y -o Dpkg::Options::=--force-confold full-upgrade >/dev/null
+apt-get -q -y install git make shellcheck python3 bc curl efibootmgr jq rsync socat >/dev/null
+if [ "$LAYOUT" = zfs ]; then
+    grep -q console=ttyS0 /etc/kernel/cmdline || sed -i 's/$/ console=ttyS0,115200 console=tty0/' /etc/kernel/cmdline
+    proxmox-boot-tool refresh >/dev/null 2>&1
+else
+    sed -i 's/^GRUB_CMDLINE_LINUX="\(.*\)"/GRUB_CMDLINE_LINUX="\1 console=ttyS0,115200 console=tty0"/' /etc/default/grub
+    update-grub >/dev/null 2>&1
+fi
+echo "kernels: $(ls /boot/vmlinuz-* | sed 's|/boot/vmlinuz-||' | paste -sd' ')"
+EOS
+    on systemctl reboot || true; sleep 20; wait_ssh 600 || die "no ssh after the first reboot"
+    snap clean-install "PVE $layout, upgraded, tools installed"
+    log "built: VM $VMID, $(on 'pveversion; uname -r' | paste -sd' ')"
+}
+
+# ---------- prepare: this checkout + test guests ----------
+prepare() {
+    guard; need rsync
+    local gst; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
+    [ -n "$gst" ] || die "no guest storage in the test VM"
+    rsync -a --delete -e "${SSH[*]}" "$REPO/" "root@$IP:/root/pve-patchpilot/"
+    on "GST=$gst bash -s" <<'EOS'
+set -e
+git config --global --add safe.directory /root/pve-patchpilot
+cd /root/pve-patchpilot && ./install.sh >/dev/null
+cat >/usr/local/sbin/pp-webhook-catcher <<"PY"
+#!/usr/bin/python3 -I
+# test-only: logs every POST body (pve-patchpilot WEBHOOK_URL) to /var/lib/vz/pp-notify.log (not part of a rollback)
+import http.server, datetime
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        b = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("utf-8", "replace")
+        with open("/var/lib/vz/pp-notify.log", "a") as f: f.write(datetime.datetime.now().isoformat(timespec="seconds") + " " + b + "\n")
+        self.send_response(200); self.end_headers()
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", 8099), H).serve_forever()
+PY
+chmod 755 /usr/local/sbin/pp-webhook-catcher
+printf '[Unit]\nDescription=test-only webhook catcher\nBefore=pve-patchpilot-postboot.service\n[Service]\nExecStart=/usr/local/sbin/pp-webhook-catcher\n[Install]\nWantedBy=multi-user.target\n' \
+    >/etc/systemd/system/pp-webhook-catcher.service
+systemctl daemon-reload; systemctl enable --now pp-webhook-catcher.service >/dev/null 2>&1
+sed -i 's|^WEBHOOK_URL=.*|WEBHOOK_URL="http://127.0.0.1:8099/"|; s|^NOTIFY_BACKENDS=.*|NOTIFY_BACKENDS=webhook|' /etc/pve-patchpilot/pve-patchpilot.conf
+pveam update >/dev/null
+T=$(pveam available --section system | awk '/debian-13-standard.*amd64/ {print $2}' | sort -V | tail -n 1)
+pveam list local | grep -q "$T" || pveam download local "$T" >/dev/null
+for id in 100 101; do pct status $id >/dev/null 2>&1 && pct destroy $id --purge --force >/dev/null; done
+pct create 100 "local:vztmpl/$T" --hostname ct-onboot --rootfs "$GST:2" --memory 256 --net0 name=eth0,bridge=vmbr0,ip=dhcp --onboot 1 --unprivileged 1 --features nesting=1 >/dev/null
+pct create 101 "local:vztmpl/$T" --hostname ct-noboot --rootfs "$GST:2" --memory 256 --net0 name=eth0,bridge=vmbr0,ip=dhcp --onboot 0 --unprivileged 1 --features nesting=1 >/dev/null
+pct start 100; pct start 101
+EOS
+    snap prepared "checkout $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?') installed, CT100 + CT101"
+    log "prepared: $(on 'cd /root/pve-patchpilot && git log --oneline -1')"
+}
+
+# ---------- run ----------
+RESULTS=()
+result() { RESULTS+=("$1 $2"); log "$1: $2"; }
+host_test() { # NAME COMMAND REPORT-FILE: a self-test that reboots the VM; snapshot first, rollback if it never comes back
+    local name=$1 cmd=$2 rep=$3 end r=""
+    snap "pre-$name" "before $name"
+    on "rm -f $rep; nohup $cmd --yes </dev/null >/var/lib/vz/$name.log 2>&1 &"
+    serial_start "$name"; end=$(( $(date +%s) + 2400 ))
+    local down_since=""
+    while [ "$(date +%s)" -lt "$end" ]; do
+        sleep 15
+        if r=$(timeout 15 "${SSH[@]}" "root@$IP" "cat $rep 2>/dev/null" </dev/null 2>/dev/null); then
+            down_since=""; grep -qE 'ALL PASSED|FAILED' <<<"$r" && break
+        else
+            down_since=${down_since:-$(date +%s)}
+            if [ $(( $(date +%s) - down_since )) -gt 600 ]; then
+                serial_stop; result "$name" "FAILED: no ssh for 10 minutes (serial: $NT_OUT/serial-$name.log)"; rollback "pre-$name"; return 1
+            fi
+        fi
+    done
+    serial_stop; printf '%s\n' "$r" >"$NT_OUT/$name-report.txt"
+    grep -q 'ALL PASSED' <<<"$r" && { result "$name" "ALL PASSED"; return 0; }
+    result "$name" "FAILED (report: $NT_OUT/$name-report.txt)"; return 1
+}
+run() {
+    guard; local s rc=0
+    on 'cd /root/pve-patchpilot && git log --oneline -1' >"$NT_OUT/commit.txt" || true
+    for s in "$@"; do
+        case $s in
+            unit)
+                if on 'cd /root/pve-patchpilot && make check' >"$NT_OUT/unit.log" 2>&1; then result unit "passed ($(grep -E 'passed=' "$NT_OUT/unit.log" | paste -sd' '))"
+                else result unit "FAILED (log: $NT_OUT/unit.log)"; rc=1; fi ;;
+            host)
+                on 'pve-patchpilot host --check-root-snapshot' >"$NT_OUT/check-root-snapshot.log" 2>&1 \
+                    && result check-root-snapshot "ok" || { result check-root-snapshot "FAILED (log: $NT_OUT/check-root-snapshot.log)"; rc=1; }
+                host_test root-snapshot "pve-patchpilot host --test-root-snapshot all" /var/lib/pve-patchpilot/host-test-report.txt || rc=1
+                if [ "$(on 'ls /boot/vmlinuz-* | wc -l')" -ge 2 ]; then
+                    on 'pve-patchpilot host --setup-kernel-trial --yes' >"$NT_OUT/setup-kernel-trial.log" 2>&1 \
+                        || { result kernel-trial "FAILED: setup (log: $NT_OUT/setup-kernel-trial.log)"; rc=1; continue; }
+                    host_test kernel-trial "pve-patchpilot host --test-kernel-trial" /var/lib/pve-patchpilot/kernel-test-report.txt || rc=1
+                else result kernel-trial "skipped: only one kernel installed"; fi ;;
+            e2e:*)
+                local sc=${s#e2e:} gst lg; lg=$NT_OUT/e2e-${sc//,/-}.log; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
+                if on "cd /root/pve-patchpilot && E2E_STORAGE=$gst tests/e2e.sh --only $sc" >"$lg" 2>&1; then
+                    result "e2e $sc" "passed ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1))"
+                else result "e2e $sc" "FAILED ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1); log: $lg)"; rc=1; fi ;;
+            *) die "unknown suite: $s" ;;
+        esac
+    done
+    { echo "pve-patchpilot nested test, $(date -Is)"; echo "commit: $(cat "$NT_OUT/commit.txt")"
+      echo "host: $(on 'pveversion; uname -r; proxmox-boot-tool status 2>/dev/null | grep -iE "configured with|uefi|legacy" | head -n 2' | paste -sd' ')"
+      printf '%s\n' "${RESULTS[@]}"; } | tee "$NT_OUT/summary.txt"
+    return $rc
+}
+
+destroy() {
+    vm_exists || { log "VM $VMID does not exist"; return 0; }
+    vm_ours || die "VM $VMID is not a test VM: refusing to destroy it"
+    vm_stop || true; task delete "$Q" purge=1 destroy-unreferenced-disks=1; rm -f "$KH"; log "VM $VMID destroyed"
+}
+
+case ${1:-} in
+    build) build "${2:-}" ;;
+    prepare) prepare ;;
+    run) shift; [ $# -gt 0 ] || die "run what? unit | host | e2e:SCENARIOS"; run "$@" ;;
+    ssh) shift; guard; on "$@" ;;
+    status) if vm_exists; then echo "VM $VMID: $(vm_state); test VM: $(vm_ours && echo yes || echo NO)"; api get "$Q/snapshot" | python3 -I -c 'import json,sys; print("snapshots:", " ".join(s["name"] for s in json.load(sys.stdin)))'
+            else echo "VM $VMID: none"; fi ;;
+    destroy) destroy ;;
+    *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
