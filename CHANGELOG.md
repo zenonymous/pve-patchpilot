@@ -7,6 +7,9 @@ unit tests (`make test`), release tests (`make release-test`) and end-to-end tes
 (`tests/e2e.sh`: Debian, AlmaLinux, Alpine, a VM, a non-snapshot storage, bisect, rehearsals, release upgrades).
 
 **Updating guests**
+- Podman: compose apps in guests with Podman (docker-compose as its compose provider, `podman.socket` on) are updated
+  like Docker ones, through a `docker` shim in the guest's `/run`; with podman-compose or no socket, a notice says what
+  to install and those apps are skipped. `discover` and `doctor` show it.
 - Snapshot, update (apt, dnf/yum, apk; security-only mode), apps (Docker Compose, version pins with policy/cooldown/
   release-note scan, community helper scripts on a commit cooldown, Pi-hole), health check, automatic rollback.
 - Zero-config health check (fingerprint): ports, services, containers and web answers that worked before must work after.

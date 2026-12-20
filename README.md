@@ -37,6 +37,8 @@ new major version, edit your `docker-compose.yml`, or delete snapshots and backu
 - Proxmox VE 9 (8.x will likely work but is untested), single node (cluster nodes are refused unless you opt in), run as root on the host.
 - Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken and rollback is manual.
 - VMs only with the QEMU guest agent enabled and running.
+- Compose apps: Docker with the compose plugin, or Podman with docker-compose as its compose provider and `podman.socket`
+  enabled ([docs/operations.md](docs/operations.md#podman-instead-of-docker)).
 - `python3`, `curl`, `bash` (all present on PVE).
 
 ## Install

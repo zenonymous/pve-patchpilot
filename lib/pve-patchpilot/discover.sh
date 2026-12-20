@@ -91,8 +91,11 @@ discover_guest() { # id -> draft on stdout
     local L; L=$(g_label "$id")
     say "$L$id $name: inspecting ($os, ${ip:-no IPv4})"
 
-    # --- docker compose projects
+    # --- docker compose projects (Docker, or Podman through gsh's shim)
     if gsh "$id" 'command -v docker >/dev/null 2>&1'; then
+        COMPOSE_ENGINE_ID=""
+        if compose_check "$id"; then [[ $COMPOSE_ENGINE == podman* ]] && notes+=("containers: Podman (compose provider docker-compose via podman.socket)")
+        else notes+=("compose apps can't be updated here: $COMPOSE_WHY"); fi
         while IFS=$'\t' read -r pname pfile pstatus; do
             [ -z "$pname" ] && continue
             dir=${pfile%/*}
