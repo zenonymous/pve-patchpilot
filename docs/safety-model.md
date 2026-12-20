@@ -8,7 +8,9 @@ A guest is **skipped** (nothing changes) when:
 - it is a VM without a responding QEMU guest agent;
 - a storage pool behind any of its disks is over the limit: LVM-thin data ≥ `THIN_MAX_DATA_PCT` (90) or metadata ≥
   `THIN_MAX_META_PCT` (80), zpool capacity ≥ `ZFS_MAX_CAP_PCT` (85). A snapshot on a full thin pool can take every guest on it down;
-- the node is part of a cluster (unless `ALLOW_CLUSTER=1`).
+- the node is part of a cluster (unless `ALLOW_CLUSTER=1`: per-node mode, [cluster.md](cluster.md)). In that mode HA-managed
+  guests are skipped, and a host reboot needs quorum without this node, no HA resource running here (or
+  `shutdown_policy=migrate`) and the cluster-wide reboot lock.
 
 `MODE=notify` / `patchpilot-notify` guests are only checked and reported, never changed.
 

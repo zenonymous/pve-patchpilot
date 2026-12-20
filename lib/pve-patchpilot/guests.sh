@@ -1668,6 +1668,10 @@ process_guest() { # id
     if [ "$GL" = VM ] && g_cfg "$id" | is_windows; then
         notice "os-windows:$id" "VM$id $name: a Windows VM; pve-patchpilot doesn't update Windows (that's Windows Update's job), so it is skipped. Tag it $TAG_PREFIX-exclude to silence this"
         result "$RK=$id name=$name status=skipped reason=windows"; return; fi
+    if is_cluster_node && is_ha_guest "$id"; then   # the HA stack would fight stop/snapshot/rollback
+        notice "ha-guest:$id" "$GL$id $name is HA-managed: not updated by pve-patchpilot (update it by hand, or take it out of HA)"
+        result "$RK=$id name=$name status=skipped reason=ha"; return
+    fi
     if lock=$(g_cfg "$id" | awk '/^lock:/{print $2}') && [ -n "$lock" ]; then
         result "$RK=$id name=$name status=failed reason=locked($lock)"; return; fi
     if ! g_agent_enabled "$id"; then

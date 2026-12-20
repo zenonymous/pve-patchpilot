@@ -72,7 +72,9 @@ LOCK_WAIT_GUESTS=3600
 LOCK_WAIT_HOST=14400
 HOST_REBOOT=1
 NEXT_DEBIAN_CODENAME=""     # "" = derived from the host's codename (next_debian_codename); set to override
-ALLOW_CLUSTER=0             # 1 (or --allow-cluster): also run on a node that is part of a PVE cluster
+ALLOW_CLUSTER=0             # 1 (or --allow-cluster): run on a cluster node, per node (see docs/cluster.md)
+CLUSTER_LOCK_WAIT_MIN=90    # cluster: how long a node that needs a reboot waits while another node holds the reboot lock
+CLUSTER_LOCK_MAX_H=6        # cluster: a reboot lock older than this is taken over (its node never came back to free it)
 FINGERPRINT=1               # zero-config health: ports/services/containers/web that worked before must work after
 FINGERPRINT_IGNORE=""       # e.g. "port:8080 svc:foo* ctr:bar" (kind:name patterns)
 KEEP_FAILED_STATE=1         # on a failed update, snapshot the broken state before rolling back (LVM-thin only)
@@ -585,19 +587,86 @@ next_debian_codename() {
     esac
 }
 
-# ---- cluster guard ----
-# Not designed for clusters: HA may fight pct/qm start/stop/rollback, guests can migrate mid-run, and an unattended
-# host reboot affects quorum. A node is clustered when the cluster fs has corosync.conf.
+# ---- cluster: per-node mode ----
+# A node is clustered when the cluster fs has corosync.conf. Refused unless ALLOW_CLUSTER=1; then each node is
+# installed and runs on its own, with these rules (docs/cluster.md):
+#  - guests: only this node's (pct/qm list are local); HA-managed guests are skipped (the HA stack would restart,
+#    migrate or recover them while pve-patchpilot stops, snapshots or rolls them back)
+#  - host reboot only if the cluster stays quorate without this node, no HA resource is running here (unless
+#    datacenter.cfg has ha: shutdown_policy=migrate), and this node holds the cluster-wide reboot lock: one node
+#    reboots at a time. The lock is a directory in /etc/pve: mkdir there is atomic cluster-wide (PVE's own cfs locks
+#    work the same way) and fails without quorum. Released by the post-boot check, taken over after CLUSTER_LOCK_MAX_H.
 is_cluster_node() { [ -e "$PP_PVE_DIR/corosync.conf" ]; }
 cluster_guard() { # -> rc 0 = may run; rc 1 = refuse (logged, and notified at most every NOTIFY_REPEAT_DAYS)
     is_cluster_node || return 0
-    if [ "$ALLOW_CLUSTER" = 1 ]; then log "cluster node: running anyway (ALLOW_CLUSTER=1 / --allow-cluster)"; return 0; fi
+    if [ "$ALLOW_CLUSTER" = 1 ]; then log "cluster node: per-node mode (only this node's guests; HA guests skipped; reboots need quorum and the cluster reboot lock)"; return 0; fi
     log "ERROR: this node is part of a Proxmox VE cluster; refusing to run (set ALLOW_CLUSTER=1 or pass --allow-cluster)"
     if [ "$DRY_RUN" != 1 ] && notify_due "cluster-refused:${PP_TAG:-pve-patchpilot}"; then
         notify "$NODE: ${PP_TAG:-pve-patchpilot} refused (cluster node)" high warning \
-            "This node is part of a Proxmox VE cluster. pve-patchpilot is built for single nodes (HA, migration and quorum are not handled) and did nothing. To run it anyway: ALLOW_CLUSTER=1 in $PP_CONF_DIR/pve-patchpilot.conf, or --allow-cluster."
+            "This node is part of a Proxmox VE cluster and pve-patchpilot did nothing. Per-node mode (only this node's guests, HA guests skipped, a host reboot only with quorum to spare and one node at a time): ALLOW_CLUSTER=1 in $PP_CONF_DIR/pve-patchpilot.conf, or --allow-cluster. See docs/cluster.md."
     fi
     return 1
+}
+# quorum_spare < `pvecm status` -> "ok|no TOTAL QUORUM LOCAL": does the cluster keep quorum while this node
+# (LOCAL votes) is down? rc 1 + "no" also when not quorate now or unparsable.   (pure, unit-tested)
+quorum_spare() {
+    awk '/^Total votes:/{t=$3} /^Quorum:/{q=$2} /^Quorate:/{qa=$2} /^Flags:/{if($0~/Quorate/) qa="Yes"}
+         /\(local\)/{for(i=1;i<NF;i++) if($i ~ /^0x/) l=$(i+1)}
+         END{ if(t==""||q==""||l=="") {print "no ? ? ?"; exit 1}
+              ok=(qa=="Yes" && t-l>=q); printf "%s %s %s %s\n", ok?"ok":"no", t, q, l; exit !ok }'
+}
+# ha_guest_ids < /etc/pve/ha/resources.cfg -> VMIDs of HA-managed guests, one per line   (pure, unit-tested)
+ha_guest_ids() { awk -F'[: \t]+' '/^(vm|ct):/{print $2}'; }
+# ha_started_on NODE < `ha-manager status` -> HA resources started on NODE ("vm:100 ct:101")   (pure, unit-tested)
+ha_started_on() { awk -v n="$1" '$1=="service" && $3=="("n"," && $4 ~ /^started\)/{printf "%s%s", s, $2; s=" "} END{print ""}'; }
+# ha_migrates_on_shutdown < datacenter.cfg -> rc 0 if HA moves services away when a node shuts down   (pure)
+ha_migrates_on_shutdown() { grep -qE '^ha:.*shutdown_policy=migrate'; }
+is_ha_guest() { [ -r "$PP_PVE_DIR/ha/resources.cfg" ] && ha_guest_ids <"$PP_PVE_DIR/ha/resources.cfg" | grep -qx "$1"; }
+CLUSTER_LOCK_DIR() { echo "$PP_PVE_DIR/pve-patchpilot/reboot-lock"; }
+# cluster_lock_take -> rc 0 with this node holding the reboot lock; rc 1 + CLUSTER_WHY otherwise
+cluster_lock_take() {
+    local d owner at age; d=$(CLUSTER_LOCK_DIR); mkdir -p "${d%/*}" 2>/dev/null
+    if ! mkdir "$d" 2>/dev/null; then
+        IFS=' ' read -r owner at <"$d/owner" 2>/dev/null || true
+        [ "$owner" = "$NODE" ] && return 0
+        age=$(( ($(date +%s) - ${at:-0}) / 3600 ))
+        if [ -n "$at" ] && [ "$age" -lt "$CLUSTER_LOCK_MAX_H" ]; then
+            CLUSTER_WHY="node ${owner:-?} holds the cluster reboot lock (since $(date -d "@$at" '+%F %R' 2>/dev/null)); one node reboots at a time"
+            CLUSTER_LOCK_HELD=1; return 1
+        fi
+        [ -e "$d" ] || { CLUSTER_WHY="cannot create $d (cluster fs read-only: no quorum?)"; return 1; }
+        log "WARN: taking over the cluster reboot lock from ${owner:-?} (${age}h old, CLUSTER_LOCK_MAX_H=$CLUSTER_LOCK_MAX_H)"
+    fi
+    printf '%s %s\n' "$NODE" "$(date +%s)" >"$d/owner" 2>/dev/null || { CLUSTER_WHY="cannot write $d/owner"; return 1; }
+}
+cluster_lock_release() { # only our own lock
+    local d owner _; d=$(CLUSTER_LOCK_DIR); [ -d "$d" ] || return 0
+    IFS=' ' read -r owner _ <"$d/owner" 2>/dev/null || true
+    [ "${owner:-}" = "$NODE" ] || [ -z "${owner:-}" ] || return 0
+    rm -f "$d/owner"; rmdir "$d" 2>/dev/null && log "cluster reboot lock released"
+}
+# cluster_reboot_check -> rc 0 if this cluster node may reboot now (taking the lock unless DRY_RUN); rc 1 + CLUSTER_WHY.
+# While another node holds the lock (it is rebooting), waits up to CLUSTER_LOCK_WAIT_MIN and checks everything again.
+cluster_reboot_check() {
+    local end=$(( $(date +%s) + ${CLUSTER_LOCK_WAIT_MIN:-90} * 60 ))
+    while :; do
+        cluster_reboot_check_once && return 0
+        [ "$CLUSTER_LOCK_HELD" = 1 ] && [ "$(date +%s)" -lt "$end" ] || return 1
+        log "waiting for the cluster reboot lock: $CLUSTER_WHY"; sleep "${CLUSTER_LOCK_POLL:-60}"
+    done
+}
+cluster_reboot_check_once() {
+    local q ha; CLUSTER_WHY="" CLUSTER_LOCK_HELD=0
+    if ! q=$(pvecm status 2>/dev/null | quorum_spare); then
+        read -r _ t qn l <<<"$q"
+        CLUSTER_WHY="the cluster would lose quorum while this node reboots ($t votes now, $qn needed, this node has $l), or is not quorate"; return 1
+    fi
+    ha=$(ha-manager status 2>/dev/null | ha_started_on "$NODE")
+    if [ -n "$ha" ] && ! ha_migrates_on_shutdown <"$PP_PVE_DIR/datacenter.cfg" 2>/dev/null; then
+        CLUSTER_WHY="HA resources run on this node ($ha) and datacenter.cfg has no ha: shutdown_policy=migrate; migrate them or set that policy"; return 1
+    fi
+    [ "$DRY_RUN" = 1 ] && return 0
+    cluster_lock_take
 }
 
 # ---- guest kind: LXC container or QEMU VM (VMIDs are unique across both) ----
