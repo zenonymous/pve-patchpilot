@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+**Evidence**
+- When an update needs a guest reboot, the evidence keeps the journal from the update up to that reboot as its own
+  section (and the notification shows its end), instead of a tail that was all shutdown messages. A guest without a
+  persistent journal gets a hint that `mkdir /var/log/journal` keeps it.
+
+**Testing**
+- `tools/nested-test.sh`: real-host tests in a throwaway nested PVE VM (ZFS or ext4 install): unit tests, the host
+  reboot self-tests and `tests/e2e.sh`, with a snapshot before every reboot. A weekly `nested` workflow runs it on a
+  self-hosted runner with an API token limited to its own pool. e2e scenarios no longer depend on whether the
+  template's updates need a reboot, and expect no kept failed state on storage other than LVM-thin.
+
 **Proxmox VE 9 only**
 - PVE 8 is not supported: `doctor` warns on a PVE 8 host, the `.deb` depends on `pve-manager (>= 9)`, and CI no longer
   runs on Debian bookworm.

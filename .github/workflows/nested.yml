@@ -1,0 +1,50 @@
+# Real-host tests in a throwaway nested Proxmox VE VM (tools/nested-test.sh), on the project's self-hosted runner
+# (label pve-nested). Never on pull requests: the runner sits next to a real PVE host, so only reviewed code on main
+# (schedule) or a maintainer (workflow_dispatch) starts it. The runner's API token can only touch its own pool.
+# Only the summary is printed here (job logs are public); the full logs stay on the runner in ~/nested-out/.
+name: nested
+on:
+  schedule:
+    - cron: "0 10 * * 0"          # Sundays 10:00 UTC
+  workflow_dispatch:
+    inputs:
+      layouts:
+        description: "host layouts to test (JSON list: zfs, ext4)"
+        default: '["zfs", "ext4"]'
+      suites:
+        description: "suites (unit host e2e:SCENARIOS)"
+        default: "unit host e2e:debian,bisect,rehearse,alpine,vm"
+permissions:
+  contents: read
+concurrency:
+  group: nested
+  cancel-in-progress: false
+jobs:
+  nested:
+    if: github.repository == 'zenonymous/pve-patchpilot'
+    name: nested PVE (${{ matrix.layout }})
+    runs-on: [pve-nested]
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 1             # one test VM at a time
+      matrix:
+        layout: ${{ fromJSON(github.event.inputs.layouts || '["zfs", "ext4"]') }}
+    env:
+      NT_OUT: ${{ github.workspace }}/../../nested-out/${{ github.run_id }}-${{ matrix.layout }}
+      SUITES: ${{ github.event.inputs.suites || 'unit host e2e:debian,bisect,rehearse,alpine,vm' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the test VM (${{ matrix.layout }})
+        run: tools/nested-test.sh build ${{ matrix.layout }} 2>&1 | grep -E '^[0-9-]+ [0-9:]+ ' || exit "${PIPESTATUS[0]}"
+      - name: Install this commit + test guests
+        run: tools/nested-test.sh prepare 2>&1 | grep -E '^[0-9-]+ [0-9:]+ ' || exit "${PIPESTATUS[0]}"
+      - name: Run ${{ env.SUITES }}
+        run: |
+          # shellcheck disable=SC2086
+          tools/nested-test.sh run $SUITES 2>/dev/null; rc=$?
+          echo "full logs on the runner: nested-out/${{ github.run_id }}-${{ matrix.layout }}"
+          exit $rc
+      - name: Destroy the test VM
+        if: always()
+        run: tools/nested-test.sh destroy 2>&1 | grep -E '^[0-9-]+ [0-9:]+ ' || true
