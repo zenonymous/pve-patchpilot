@@ -1,0 +1,11 @@
+[Unit]
+Description=pve-patchpilot: snapshot + update + health-check running LXC guests
+After=network-online.target pve-guests.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pve-patchpilot guests
+SyslogIdentifier=pve-patchpilot-guests
+TimeoutStartSec=6h
+Nice=5

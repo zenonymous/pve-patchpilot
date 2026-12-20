@@ -1,0 +1,2 @@
+/var/lib/lxc/100/rootfs/: 5.6 GiB (6017056768 bytes) trimmed
+/var/lib/lxc/100/rootfs/mnt/disk1: 7.8 GiB (8350269440 bytes) trimmed

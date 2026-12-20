@@ -1,0 +1,3 @@
+#!/bin/bash
+# test stub: zpool list -Hp -o capacity <pool>
+echo "${STUB_ZPOOL_CAP:-40}"

@@ -1,0 +1,3 @@
+#!/bin/bash
+# test stub: lxc-info -n <id> -iH  (DHCP guests)
+case $2 in 105) printf '172.17.0.1\n192.168.10.167\n' ;; esac

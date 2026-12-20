@@ -1,0 +1,10 @@
+@@installed
+docker-ce 3:28.5.2-1.el10
+containerd.io 0:1.7.28-1.el10
+kernel 0:6.12.0-55.el10
+@@available
+docker-ce 3:29.1.0-1.el10 docker-ce-stable
+docker-ce 3:28.5.3-1.el10 docker-ce-stable
+docker-ce 3:28.5.2-1.el10 docker-ce-stable
+containerd.io 2.1.0-1.el10 docker-ce-stable
+kernel 6.12.0-60.el10 baseos

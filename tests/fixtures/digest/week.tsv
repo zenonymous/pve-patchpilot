@@ -1,0 +1,7 @@
+1795894000	result	-	ct=100 name=alpha status=updated pkgs=1 sec=0 apps="helper: 2.15.0 current; " snap=x
+1795894000	result	-	ct=102 name=beta status=updated pkgs=7 sec=7 apps="compose /opt/app: 1 container(s) on new image; " snap=x fixes="9 CVE(s) (2 high)" restarted="rebooted: dbus.service still ran old code" eol="PostgreSQL 14.19 (container immich_postgres): end of life since 2026-11-12"
+1795980400	result	-	ct=105 name=delta status=updated pkgs=0 sec=0 apps="helper: 2.5.12 -> 2.5.13; " snap=x
+1795980400	result	-	ct=103 name=dns status=rolled-back reason="health: dns check failed" snap=x
+1796066800	result	-	ct=107 name=zeta status=updated pkgs=3 majors="jellyfin, jellyfin-server, jellyfin-web 10.11.6 -> 12.4" advisories="jellyfin-server 10.11.11: 1 critical, 1 high"
+1795894000	notice	key1	CT100 alpha: Redis 8.0.2 is end of life since 2026-12-01
+1796153200	host	-	pve host: 4 package(s) upgraded

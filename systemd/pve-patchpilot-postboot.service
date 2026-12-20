@@ -1,0 +1,15 @@
+[Unit]
+Description=pve-patchpilot: verify host after a pve-patchpilot reboot
+After=network-online.target pve-guests.service
+Wants=network-online.target
+ConditionPathExists=|/var/lib/pve-patchpilot/host-reboot.pending
+ConditionPathExists=|/var/lib/pve-patchpilot/host-snapshot.info
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sleep 60
+ExecStart=/usr/local/sbin/pve-patchpilot host --post-boot
+SyslogIdentifier=pve-patchpilot-host
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=pve-patchpilot: monthly update of stopped guests (first Saturday)
+
+[Timer]
+OnCalendar=Sat *-*-01..07 02:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

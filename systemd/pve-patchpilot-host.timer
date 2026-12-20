@@ -1,0 +1,10 @@
+[Unit]
+Description=pve-patchpilot: weekly host update (after the Sunday guest run; shares its lock)
+
+[Timer]
+OnCalendar=Sun 05:00
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

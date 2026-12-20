@@ -1,0 +1,11 @@
+services:
+  server:
+    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-release}
+  ml:
+    image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:-release}
+  web:
+    image: "ghcr.io/acme/widget-server:${WIDGET_TAG}"
+  cache:
+    image: docker.io/valkey/valkey:8-bookworm@sha256:42cb
+  side:
+    image: registry.local:5000/team/side:${SIDE_TAG-latest}

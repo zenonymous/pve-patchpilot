@@ -1,0 +1,90 @@
+Package files:
+ 100 /var/lib/dpkg/status
+     release a=now
+ 500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+     release o=Jellyfin,a=noble,n=noble,l=Jellyfin,c=main,b=amd64
+     origin repo.jellyfin.org
+ 500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble-security,n=noble,l=Ubuntu,c=main,b=amd64
+     origin security.ubuntu.com
+ 500 https://download.docker.com/linux/ubuntu noble/stable amd64 Packages
+     release o=Docker,a=noble,n=noble,l=Docker CE,c=stable,b=amd64
+     origin download.docker.com
+Pinned packages:
+@@pkgs
+jellyfin:
+  Installed: 10.11.6+ubu2404
+  Candidate: 12.4+ubu2404
+  Version table:
+     12.4+ubu2404 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+     12.2+ubu2404 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+     10.11.11+ubu2404 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+     10.11.10+ubu2404 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+ *** 10.11.6+ubu2404 100
+        100 /var/lib/dpkg/status
+jellyfin-server:
+  Installed: 10.11.6+ubu2404
+  Candidate: 12.4+ubu2404
+  Version table:
+     12.4+ubu2404 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+     12.2+ubu2404 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+     10.11.11+ubu2404 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+     10.11.10+ubu2404 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+ *** 10.11.6+ubu2404 100
+        100 /var/lib/dpkg/status
+jellyfin-web:
+  Installed: 10.11.6+ubu2404
+  Candidate: 12.4+ubu2404
+  Version table:
+     12.4+ubu2404 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+     12.2+ubu2404 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+     10.11.11+ubu2404 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+     10.11.10+ubu2404 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+ *** 10.11.6+ubu2404 100
+        100 /var/lib/dpkg/status
+jellyfin-ffmpeg7:
+  Installed: 7.1.3-1-noble
+  Candidate: 7.1.4-1-noble
+  Version table:
+     7.1.4-1-noble 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+ *** 7.1.3-1-noble 100
+        100 /var/lib/dpkg/status
+libfakessl:
+  Installed: 3.0.13-0ubuntu3.5
+  Candidate: 4.0.1-0ubuntu1
+  Version table:
+     4.0.1-0ubuntu1 500
+        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+ *** 3.0.13-0ubuntu3.5 100
+        100 /var/lib/dpkg/status
+docker-ce:
+  Installed: 5:28.5.2-1~ubuntu.24.04~noble
+  Candidate: 5:29.1.0-1~ubuntu.24.04~noble
+  Version table:
+     5:29.1.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable amd64 Packages
+     5:28.5.3-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable amd64 Packages
+ *** 5:28.5.2-1~ubuntu.24.04~noble 100
+        100 /var/lib/dpkg/status
+gitlike:
+  Installed: git20260101-1
+  Candidate: git20261101-1
+  Version table:
+     git20261101-1 500
+        500 https://repo.jellyfin.org/ubuntu noble/main amd64 Packages
+ *** git20260101-1 100
+        100 /var/lib/dpkg/status

@@ -1,0 +1,923 @@
+#!/bin/bash
+# tests/e2e.sh -- end-to-end tests on a real Proxmox VE host, using throwaway containers only.
+#
+#   tests/e2e.sh [--keep] [--only debian,alma,alpine,vzdump] [--keep-templates]
+#
+# Creates containers (tagged patchpilot-e2e) from stock templates, runs the real pipeline from THIS checkout (not an
+# installed copy) with a scratch config, state dir and lock, and notifications off, checks the results, then destroys
+# everything it created: containers, their backups, the temporary dir storage, templates it downloaded (also on failure
+# or Ctrl-C). Never touches an existing guest: it refuses to start if one of its IDs is taken.
+#
+#   debian : forced rollback (package set identical), evidence + kept failed state + Notes/tag status, an update that
+#            silently stops a service and a port (caught only by the zero-config fingerprint), `inspect`, real update,
+#            `rollback` command, retention, `status`
+#   bisect : a local package whose new version quietly stops a service, among ~96 real Debian updates: the search
+#            must find exactly it, hold it, apply all the others, quarantine it, and hold it on the next run too
+#   rehearse: REHEARSE=1: an update whose package hook quietly stops a service must fail on the offline clone and
+#            leave the real guest untouched; without the hook the rehearsal passes and the real guest is updated
+#   release: Debian 12 -> 13 via `release-upgrade`: a rehearsal that breaks a service leaves the guest on 12; a
+#            passing --rehearse-only changes nothing; the real upgrade ends on 13 with the service running
+#   alma   : stopped-guest flow (start, update, stop), dnf forced rollback
+#   alpine : apk + OpenRC: forced rollback, real update
+#   vm     : QEMU VM (Debian cloud image, guest agent via cloud-init): forced rollback, real update, `rollback`,
+#            stopped-VM flow, agent down -> skipped
+#   vzdump : guest on a storage without snapshots: vzdump fallback, no auto-rollback (restore command reported),
+#            `rollback` restores the backup
+#   drill  : restore drills from a vzdump backup: PASS (copy removed), --keep (offline + inert), a service only the
+#            live guest has -> PARTIAL, a damaged backup -> FAIL; `backups` lists it
+#   docker : Docker image preflight with a private registry in the guest: a new image without the program its
+#            healthcheck runs is held (the other service is updated); accepted -> unhealthy -> rolled back; fixed -> updated
+#   vendor : vendor repo packages stay on their major (newest same-major version installed, the major held with a notice,
+#            pin gone afterwards, PKG_ALLOW_MAJOR lets it through, stopped-guest flow); a service whose binary the update
+#            replaced is restarted (RESTART_OUTDATED)
+#
+# The VM scenario downloads the Debian 13 genericcloud image (~400 MB, SHA512-checked against cloud.debian.org) to
+# E2E_IMAGE_DIR (/var/lib/vz/pp-e2e-img) and removes it afterwards unless --keep-templates.
+# Needs root on a single PVE node, a snapshot-capable storage (E2E_STORAGE), outbound internet for the guests' package
+# mirrors, ~6 GB free. Takes ~15-20 minutes. Environment: E2E_STORAGE (local-lvm), E2E_TMPL_STORAGE (local),
+# E2E_BACKUP_STORAGE (local), E2E_BRIDGE (vmbr0), E2E_BASE_ID (9901), E2E_EXTRA_TAGS (more PVE tags for the containers,
+# e.g. to keep another updater away from them).
+set -uo pipefail
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+STORAGE=${E2E_STORAGE:-local-lvm}
+TSTORE=${E2E_TMPL_STORAGE:-local}
+BSTORE=${E2E_BACKUP_STORAGE:-local}
+BRIDGE=${E2E_BRIDGE:-vmbr0}
+BASE=${E2E_BASE_ID:-9901}
+EXTRA_TAGS=${E2E_EXTRA_TAGS:-}
+DIRSTORE=pp-e2e-dir
+DIRPATH=/var/lib/vz/pp-e2e
+IMGDIR=${E2E_IMAGE_DIR:-/var/lib/vz/pp-e2e-img}
+IMGURL=${E2E_VM_IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/latest}
+IMGNAME=debian-13-genericcloud-amd64.qcow2
+NOTES="pve-patchpilot "
+KEEP=0 KEEP_TMPL=0 ONLY="debian,bisect,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor"
+while [ $# -gt 0 ]; do
+    case $1 in
+        --keep) KEEP=1 ;;
+        --keep-templates) KEEP_TMPL=1 ;;
+        --only) ONLY=${2:?--only needs a list}; shift ;;
+        -h|--help) sed -n '2,/^[^#]/{/^#/p}' "$0"; exit 0 ;;
+        *) echo "unknown argument: $1" >&2; exit 64 ;;
+    esac
+    shift
+done
+
+pass=0; fail=0; CREATED=(); STORE_ADDED=0 IMG_DOWNLOADED=0
+say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+info() { printf '   %s\n' "$*"; }
+ok()   { if [ "$2" = "$3" ]; then pass=$((pass + 1)); printf '   ok   %s\n' "$1"
+         else fail=$((fail + 1)); printf '   FAIL %s\n        expected: %s\n        actual:   %s\n' "$1" "$2" "$3"; fi; }
+okm()  { if [[ $3 =~ $2 ]]; then pass=$((pass + 1)); printf '   ok   %s\n' "$1"
+         else fail=$((fail + 1)); printf '   FAIL %s\n        expected to match: %s\n        actual: %s\n' "$1" "$2" "$3"; fi; }
+want() { [[ ",$ONLY," == *",$1,"* ]]; }
+
+[ "$(id -u)" = 0 ] || { echo "run as root on a PVE node" >&2; exit 1; }
+# one run at a time: two runs would share guest IDs, storage and templates and break each other
+exec 8>/run/pve-patchpilot-e2e.lock
+flock -n 8 || { echo "another tests/e2e.sh run is active (lock /run/pve-patchpilot-e2e.lock); refusing" >&2; exit 1; }
+W=$(mktemp -d /tmp/pp-e2e.XXXXXX)   # only after the lock: a refused run leaves nothing behind
+command -v pct >/dev/null && command -v pveam >/dev/null || { echo "pct/pveam not found: not a PVE node" >&2; exit 1; }
+
+cleanup() {
+    local id v
+    say "cleanup"
+    [ -n "${GHPID:-}" ] && kill "$GHPID" 2>/dev/null
+    [ -n "${NTFYPID:-}" ] && kill "$NTFYPID" 2>/dev/null
+    if [ "$KEEP" = 1 ]; then info "--keep: leaving guests ${CREATED[*]:-none}, storage $DIRSTORE, $W"; return; fi
+    for id in "${CREATED[@]}"; do
+        if pct config "$id" 2>/dev/null | grep -qE '^tags:.*patchpilot-(e2e|inspect)'; then
+            pct unlock "$id" 2>/dev/null; pct stop "$id" >/dev/null 2>&1; pct destroy "$id" --purge >/dev/null 2>&1 &&
+                info "destroyed CT $id"
+        elif qm config "$id" 2>/dev/null | grep -qE '^tags:.*patchpilot-(e2e|rehearsal)'; then
+            qm unlock "$id" 2>/dev/null; qm stop "$id" >/dev/null 2>&1
+            qm destroy "$id" --purge --destroy-unreferenced-disks 1 >/dev/null 2>&1 && info "destroyed VM $id"
+        fi
+        for v in $(pvesh get "/nodes/$(hostname)/storage/$BSTORE/content" --content backup --vmid "$id" --output-format json 2>/dev/null |
+                   python3 -I -c 'import json,sys
+for x in json.load(sys.stdin):
+    if str(x.get("notes","")).startswith(sys.argv[1]): print(x["volid"])' "$NOTES"); do
+            pvesm free "$v" >/dev/null && info "deleted backup $v"
+        done
+    done
+    if [ "$STORE_ADDED" = 1 ]; then pvesm remove "$DIRSTORE" && rm -rf "$DIRPATH" && info "removed storage $DIRSTORE"; fi
+    if [ "$IMG_DOWNLOADED" = 1 ] && [ "$KEEP_TMPL" = 0 ]; then rm -rf "$IMGDIR" && info "removed image dir $IMGDIR"; fi
+    if [ "$KEEP_TMPL" = 0 ] && [ -s "$W/downloaded" ]; then
+        while read -r v; do pveam remove "$v" >/dev/null && info "removed template $v"; done <"$W/downloaded"
+    fi
+    rm -rf "$W"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# ---- the code under test, isolated from any installed copy ----
+mkdir -p "$W/conf/guests.d" "$W/state" "$W/ntfy"
+# notifications go to a stand-in ntfy on 127.0.0.1 (never a real server): it keeps each message and attachment in
+# $W/ntfy, and the debian scenario checks what a failed update sends
+cat >"$W/ntfymock.py" <<'PY'
+import http.server, json, os, sys, urllib.parse
+D, n = sys.argv[1], [0]
+class H(http.server.BaseHTTPRequestHandler):
+    def save(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        u = urllib.parse.urlsplit(self.path); q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        n[0] += 1; base = os.path.join(D, "%04d" % n[0])
+        meta = {"title": q.get("title") or self.headers.get("Title", ""), "priority": q.get("priority") or self.headers.get("Priority", ""),
+                "filename": q.get("filename", ""), "message": q["message"] if "filename" in q else body.decode("utf-8", "replace")}
+        if "filename" in q: open(base + ".att", "wb").write(body)
+        json.dump(meta, open(base + ".json", "w"))
+        self.send_response(200); self.end_headers(); self.wfile.write(b'{"id":"e2e"}')
+    do_POST = do_PUT = save
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(os.path.join(D, "port"), "w").write(str(s.server_address[1]))
+s.serve_forever()
+PY
+python3 -I "$W/ntfymock.py" "$W/ntfy" >/dev/null 2>&1 & NTFYPID=$!
+for _ in $(seq 1 40); do [ -s "$W/ntfy/port" ] && break; sleep 0.25; done
+NTFYPORT=$(cat "$W/ntfy/port" 2>/dev/null)
+ntfy_att() { find "$W/ntfy" -name '*.att' | sort | tail -n 1; }   # the newest attachment the stand-in got
+ntfy_meta() { python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print("|".join([m["priority"], m["title"], m["filename"]]))' "${1%.att}.json"; }
+cat >"$W/conf/pve-patchpilot.conf" <<EOF
+NOTIFY_BACKENDS=$([ -n "$NTFYPORT" ] && echo ntfy || echo none)
+NTFY_URL=http://127.0.0.1:${NTFYPORT:-9}/pp-e2e
+KEEP_SNAPSHOTS=2
+VZDUMP_STORAGE=$BSTORE
+HEALTH_TIMEOUT=60
+RETRY_WAIT=10
+# the older scenarios use local test repos whose versions jump majors, and they check what a health check sees right
+# after an update: the vendor scenario turns these two on for its own guest
+VENDOR_MAJOR_GUARD=0
+RESTART_OUTDATED=off
+# the radar asks api.osv.dev, GitHub and endoflife.date: off here (reproducible, offline-safe); the vendor scenario
+# checks its in-guest parts directly
+SECURITY_RADAR=0
+EOL_RADAR=0
+CVE_LOOKUP=off
+EOF
+pp() { PP_CONF_DIR=$W/conf PP_STATE_DIR=$W/state PP_LOCK=$W/lock "$REPO/bin/pve-patchpilot" "$@"; }
+N=0
+run() { # ID ARGS... -> runs `pp guests --guest ID ARGS`, sets RES (the RESULT line) and LOGF
+    N=$((N + 1)); LOGF=$W/run$N.log
+    pp guests --guest "$@" >"$LOGF" 2>&1
+    RES=$(grep -o 'RESULT .*' "$LOGF" | tail -n 1)
+    info "${RES:-no RESULT line (see $LOGF)}"
+}
+field() { grep -oE "(^| )$2=(\"[^\"]*\"|[^ ]*)" <<<"$1" | head -n 1 | sed -E "s/^ ?$2=//; s/^\"//; s/\"\$//"; }
+status_of() { pct status "$1" 2>/dev/null | awk '{print $2}'; }
+pkgsum() { pct exec "$1" -- sh -c 'if command -v dpkg-query >/dev/null; then dpkg-query -W -f "\${Package} \${Version}\n"
+    elif command -v rpm >/dev/null; then rpm -qa; else apk info -v 2>/dev/null; fi | sort | md5sum' | cut -c1-12; }
+snaps() { pct listsnapshot "$1" 2>/dev/null | grep -oE 'patchpilot-[0-9]{8}-[0-9]{4}(-[0-9]+)?' | sort -u | wc -l; }
+
+template() { # PATTERN -> volid of a local template matching PATTERN (oldest = most pending updates), downloading the newest
+    local v name
+    v=$(pveam list "$TSTORE" 2>/dev/null | awk 'NR>1{print $1}' | grep -E "/$1" | sort | head -n 1)
+    if [ -z "$v" ]; then
+        name=$(pveam available --section system | awk '{print $2}' | grep -E "^$1" | grep amd64 | sort -V | tail -n 1)
+        [ -n "$name" ] || { echo "no template matching $1" >&2; return 1; }
+        info "downloading $name" >&2                # stdout is the return value
+        pveam download "$TSTORE" "$name" >/dev/null || return 1
+        v="$TSTORE:vztmpl/$name"; echo "$v" >>"$W/downloaded"   # runs in $(...): an array would not survive
+    fi
+    echo "$v"
+}
+mkct() { # ID TEMPLATE-PATTERN HOSTNAME [STORAGE] [SIZE-GB] -> created + started, network up
+    local id=$1 tmpl st=${4:-$STORAGE} size=${5:-4}
+    pct config "$id" >/dev/null 2>&1 && { echo "CT $id already exists; refusing (E2E_BASE_ID)" >&2; exit 1; }
+    tmpl=$(template "$2") || exit 1
+    info "CT $id: $tmpl on $st"
+    pct create "$id" "$tmpl" --hostname "$3" --rootfs "$st:$size" --memory 1024 --cores 2 --unprivileged 1 \
+        --features nesting=1 --net0 "name=eth0,bridge=$BRIDGE,ip=dhcp" --tags "patchpilot-e2e${EXTRA_TAGS:+;$EXTRA_TAGS}" >/dev/null 2>&1 ||
+        { echo "pct create $id failed" >&2; exit 1; }
+    CREATED+=("$id")
+    pct start "$id" || exit 1
+    for _ in $(seq 1 30); do
+        pct exec "$id" -- sh -c 'ip -4 route | grep -q default' 2>/dev/null && break; sleep 2
+    done
+    sleep 3
+}
+
+ensure_dirstore() { # temporary dir storage: no snapshots (vzdump scenario) + snippets (VM cloud-init)
+    [ "$STORE_ADDED" = 1 ] && return 0
+    if pvesm status --storage "$DIRSTORE" >/dev/null 2>&1; then echo "storage $DIRSTORE already exists; refusing" >&2; exit 1; fi
+    mkdir -p "$DIRPATH" && pvesm add dir "$DIRSTORE" --path "$DIRPATH" --content rootdir,images,snippets >/dev/null &&
+        STORE_ADDED=1 || { echo "could not add storage $DIRSTORE" >&2; exit 1; }
+}
+vmx() { # ID SCRIPT -> stdout of `sh -c SCRIPT` in the VM via the guest agent
+    qm guest exec "$1" --timeout 120 -- sh -c "$2" 2>/dev/null |
+        python3 -I -c 'import json,sys
+try: print(json.load(sys.stdin).get("out-data",""), end="")
+except Exception: pass'
+}
+vm_pkgsum() { vmx "$1" 'dpkg-query -W -f "\${Package} \${Version}\n" | sort | md5sum' | cut -c1-12; }
+agent_up() { qm agent "$1" ping >/dev/null 2>&1; }
+wait_agent() { local _; for _ in $(seq 1 ${2:-90}); do agent_up "$1" && return 0; sleep 5; done; return 1; }
+vm_image() { # -> path of a verified Debian cloud image (downloaded if needed)
+    local sums
+    mkdir -p "$IMGDIR"
+    sums=$(curl -fsSL "$IMGURL/SHA512SUMS") || { echo "cannot fetch $IMGURL/SHA512SUMS" >&2; return 1; }
+    if ! (cd "$IMGDIR" && grep " $IMGNAME\$" <<<"$sums" | sha512sum -c --quiet >/dev/null 2>&1); then
+        info "downloading $IMGNAME" >&2
+        curl -fsSL -o "$IMGDIR/$IMGNAME" "$IMGURL/$IMGNAME" || return 1
+        (cd "$IMGDIR" && grep " $IMGNAME\$" <<<"$sums" | sha512sum -c --quiet) || { echo "SHA512 mismatch for $IMGNAME" >&2; return 1; }
+    fi
+    echo "$IMGDIR/$IMGNAME"
+}
+
+# ==================================================================================================================
+if want debian; then
+    D=$BASE
+    say "debian: CT $D"
+    mkct "$D" 'debian-13-standard' pp-e2e-debian
+    echo 'BISECT=0   # this scenario tests the health check; the bisect scenario tests the search' >"$W/conf/guests.d/$D.conf"
+    echo 'GUEST_DISK_WARN_PCT=1   # every filesystem counts as full: the disk notice must appear' >>"$W/conf/guests.d/$D.conf"
+    pct set "$D" --description "my own notes about this guest"
+    # a unit that had failed before the update: not the update's fault (no rollback), but it gets a notice
+    pct exec "$D" -- sh -c 'printf "[Service]\nExecStart=/bin/false\n" >/etc/systemd/system/pp-e2e-broken.service
+        systemctl daemon-reload; systemctl start pp-e2e-broken.service >/dev/null 2>&1; true'
+    pre=$(pkgsum "$D")
+    run "$D" --simulate-health-failure
+    ok  "notice: unit failed before the update"   "1" "$(grep -c "NOTICE CT$D pp-e2e-debian: pp-e2e-broken.service has failed" "$LOGF")"
+    okm "notice: disk / over GUEST_DISK_WARN_PCT"  "NOTICE CT$D pp-e2e-debian: disk / is [0-9]+% full" "$(grep 'disk / is' "$LOGF")"
+    ok  "disk state for doctor"                   "/" "$(cut -f1 "$W/state/disk-CT$D.tsv" 2>/dev/null | head -n 1)"
+    ok  "forced failure -> rolled-back"           "rolled-back" "$(field "$RES" status)"
+    ok  "package set identical after rollback"    "$pre" "$(pkgsum "$D")"
+    ok  "still running after rollback"            "running" "$(status_of "$D")"
+    ev=$(field "$RES" evidence)
+    ok  "evidence bundle written"                 "yes" "$([ -s "$ev/summary.txt" ] && [ -s "$ev/guest.txt" ] && echo yes)"
+    okm "failed state kept as a snapshot"         "^patchpilot-failed-" "$(field "$RES" failstate)"
+    ok  "failed-state snapshot exists"            "1" "$(pct listsnapshot "$D" | grep -c "$(field "$RES" failstate)")"
+    ok  "tag patchpilot-failed set"               "1" "$(pct config "$D" | grep -c '^tags:.*patchpilot-failed')"
+    notes() { pvesh get "/nodes/$(hostname)/lxc/$1/config" --output-format json | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("description",""))'; }
+    okm "Notes: own text kept, status block added" "^my own notes about this guest.*pve-patchpilot.*rolled back" "$(notes "$D" | tr '\n' ' ')"
+    att=$(ntfy_att)
+    okm "notification: high, ROLLED BACK, details.txt attached" '^high\|.*1 ROLLED BACK.*\|details\.txt$' "$([ -n "$att" ] && ntfy_meta "$att")"
+    ok  "details: the reason, the journal, what the update changed" "yes" "$(head -n 1 "$att" 2>/dev/null | grep -q "^==== CT$D pp-e2e-debian -- update failed" &&
+        grep -q '^reason: health: simulated failure' "$att" && grep -q '^--- journal' "$att" && grep -q '^--- packages the update changed' "$att" && echo yes)"
+
+    say "debian: an update that quietly stops a service and a port (no failed unit)"
+    pct exec "$D" -- sh -c 'cat >/etc/systemd/system/pp-e2e-sleep.service <<U
+[Unit]
+Description=pp e2e long-running service
+[Service]
+ExecStart=/bin/sleep infinity
+[Install]
+WantedBy=multi-user.target
+U
+cat >/etc/systemd/system/pp-e2e.socket <<U
+[Socket]
+ListenStream=127.0.0.1:8088
+[Install]
+WantedBy=sockets.target
+U
+printf "[Service]\nExecStart=/bin/true\n" >/etc/systemd/system/pp-e2e.service
+printf "[Socket]\nListenStream=127.0.0.1:8089\n" >/etc/systemd/system/pp-e2e-moved.socket
+printf "[Service]\nExecStart=/bin/true\n" >/etc/systemd/system/pp-e2e-moved.service
+systemctl daemon-reload && systemctl enable --now pp-e2e-sleep.service pp-e2e.socket >/dev/null 2>&1
+echo "DPkg::Post-Invoke {\"systemctl stop pp-e2e-sleep.service pp-e2e.socket || true; systemctl start pp-e2e-moved.socket || true\";};" >/etc/apt/apt.conf.d/99pp-e2e'
+    ok  "test service + socket active"            "active active" "$(pct exec "$D" -- systemctl is-active pp-e2e-sleep.service pp-e2e.socket | paste -sd' ')"
+    # an app that logs a secret while the update runs: the attached details must not carry it
+    pct exec "$D" -- sh -c 'echo "DPkg::Post-Invoke {\"logger -p user.warning pp-e2e connect password=e2e-hunter2-secret || true\";};" >/etc/apt/apt.conf.d/98pp-e2e-log'
+    run "$D"
+    ok  "fingerprint caught it -> rolled-back"    "rolled-back" "$(field "$RES" status)"
+    okm "reason names the lost port"              "port 8088 \([^)]*\) no longer listening" "$(field "$RES" reason)"
+    okm "reason names the stopped service"        "service pp-e2e-sleep.service no longer running" "$(field "$RES" reason)"
+    ok  "service back after rollback"             "active" "$(pct exec "$D" -- systemctl is-active pp-e2e-sleep.service)"
+    ok  "only KEEP_FAILED=1 failed-state snapshot" "1" "$(pct listsnapshot "$D" | grep -c 'patchpilot-failed-')"
+    ev=$(field "$RES" evidence)
+    ok  "evidence: summary lists what was lost"   "yes" "$(grep -q 'port 8088' "$ev/summary.txt" && echo yes)"
+    okm "reason names what is new (moved port)"   "new: port 8089" "$(field "$RES" reason)"
+    ok  "evidence: summary lists what is new"     "yes" "$(grep -A3 '^new since the update' "$ev/summary.txt" | grep -q 'port 8089' && echo yes)"
+    ok  "evidence: guest journal since the update" "yes" "$(grep -A200 '^--- journal since the update began' "$ev/guest.txt" | grep -q 'pp-e2e-sleep' && echo yes)"
+    okm "evidence: package diff recorded"         '^[-+]' "$(head -n 1 "$ev/packages.diff" 2>/dev/null)"
+    att=$(ntfy_att)
+    ok  "details: what was lost; the logged secret masked" "yes|0" "$(grep -q 'port 8088' "$att" && grep -q 'password=<masked:' "$att" && echo yes)|$(grep -c 'e2e-hunter2-secret' "$att")"
+    pct exec "$D" -- rm -f /etc/apt/apt.conf.d/98pp-e2e-log
+    out=$(pp inspect "$D" --yes 2>&1); rc=$?
+    ok  "inspect rc 0"                            "0" "$rc"
+    newid=$(sed -nE 's/^Done\. CT([0-9]+) .*/\1/p' <<<"$out"); [ -n "$newid" ] && CREATED+=("$newid")
+    okm "inspect created a copy"                  '^[0-9]+$' "$newid"
+    if [ -n "$newid" ]; then
+        ok  "copy has no network"                 "0" "$(pct config "$newid" | grep -c '^net[0-9]')"
+        okm "copy tagged inspect + exclude"       "patchpilot-exclude;patchpilot-inspect" "$(pct config "$newid" | grep '^tags:')"   # PVE sorts tags
+        pct start "$newid" >/dev/null 2>&1; sleep 3
+        ok  "copy holds the broken state (hook present)" "yes" "$(pct exec "$newid" -- sh -c 'test -e /etc/apt/apt.conf.d/99pp-e2e && echo yes')"
+        okm "copy holds the updated packages"     '^.' "$( [ "$(pkgsum "$newid")" != "$pre" ] && echo yes)"
+        pct stop "$newid" >/dev/null 2>&1
+    fi
+    pct exec "$D" -- rm -f /etc/apt/apt.conf.d/99pp-e2e
+    run "$D"
+    okm "real update -> updated|ok"               '^(updated|ok)$' "$(field "$RES" status)"
+    [ "$(field "$RES" status)" = updated ] && okm "packages changed" '^.' "$( [ "$(pkgsum "$D")" != "$pre" ] && echo yes)"
+    ok  "running after update"                    "running" "$(status_of "$D")"
+    ok  "tag patchpilot-failed cleared"           "0" "$(pct config "$D" | grep -c '^tags:.*patchpilot-failed')"
+    okm "Notes: updated, own text still first"    "^my own notes about this guest.*pve-patchpilot.* updated" "$(notes "$D" | tr '\n' ' ')"
+    ok  "Notes: exactly one status block"         "1" "$(notes "$D" | grep -c 'pve-patchpilot:begin')"
+    pct exec "$D" -- sh -c 'echo after-update > /root/e2e-marker'
+    pp rollback "$D" --yes >"$W/rollback.log" 2>&1; rc=$?
+    ok  "rollback command rc 0"                    "0" "$rc"
+    ok  "rollback restored the pre-update packages" "$pre" "$(pkgsum "$D")"
+    ok  "marker written after the snapshot is gone" "" "$(pct exec "$D" -- cat /root/e2e-marker 2>/dev/null)"
+    ok  "running after rollback"                   "running" "$(status_of "$D")"
+    run "$D"; run "$D"
+    ok  "retention: at most KEEP_SNAPSHOTS=2"      "2" "$(snaps "$D")"
+    okm "status lists the guest"                   "CT$D +pp-e2e-debian +running" "$(pp status | grep "CT$D")"
+fi
+
+if want bisect; then
+    B=$((BASE + 5))
+    say "bisect: CT $B (find the one bad update among ~98)"
+    mkct "$B" 'debian-13-standard' pp-e2e-bisect
+    pct exec "$B" -- bash -c '
+set -e
+cat >/etc/systemd/system/pp-e2e-sleep.service <<U
+[Unit]
+Description=pp e2e long-running service
+[Service]
+ExecStart=/bin/sleep infinity
+[Install]
+WantedBy=multi-user.target
+U
+systemctl daemon-reload; systemctl enable --now pp-e2e-sleep.service >/dev/null 2>&1
+mk() { # name version [postinst]
+    d=$(mktemp -d); mkdir -p "$d/DEBIAN"
+    printf "Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: e2e <e2e@localhost>\nDescription: pve-patchpilot e2e test package\n" "$1" "$2" >"$d/DEBIAN/control"
+    if [ -n "${3:-}" ]; then printf "#!/bin/sh\n%s\n" "$3" >"$d/DEBIAN/postinst"; chmod 755 "$d/DEBIAN/postinst"; fi
+    dpkg-deb --build --root-owner-group "$d" "/root/$1_$2.deb" >/dev/null; rm -rf "$d"
+}
+mk pp-e2e-good 1.0; mk pp-e2e-bad 1.0
+mk pp-e2e-good 2.0; mk pp-e2e-bad 2.0 "systemctl stop pp-e2e-sleep.service || true"
+dpkg -i /root/pp-e2e-good_1.0.deb /root/pp-e2e-bad_1.0.deb >/dev/null
+mkdir -p /opt/pp-repo; mv /root/pp-e2e-good_2.0.deb /root/pp-e2e-bad_2.0.deb /opt/pp-repo/
+cd /opt/pp-repo
+for f in *.deb; do dpkg-deb -f "$f"; echo "Filename: ./$f"; echo "Size: $(stat -c %s "$f")"; echo "SHA256: $(sha256sum "$f" | cut -d" " -f1)"; echo; done >Packages
+echo "deb [trusted=yes] file:/opt/pp-repo ./" >/etc/apt/sources.list.d/pp-e2e.list'
+    ok  "test service active"                      "active" "$(pct exec "$B" -- systemctl is-active pp-e2e-sleep.service)"
+    run "$B"
+    ok  "bisect: guest updated, not rolled back"   "updated" "$(field "$RES" status)"
+    ok  "bisect: held exactly the bad package"     "pp-e2e-bad=2.0" "$(field "$RES" held)"
+    okm "bisect: detail says what it found"        "bisect found pp-e2e-bad=2.0 in [0-9]+ rounds" "$(field "$RES" detail)"
+    ok  "bad package stays on 1.0"                 "1.0" "$(pct exec "$B" -- dpkg-query -W -f '${Version}' pp-e2e-bad)"
+    ok  "good package went to 2.0"                 "2.0" "$(pct exec "$B" -- dpkg-query -W -f '${Version}' pp-e2e-good)"
+    ok  "everything else applied (only the bad one pending)" "pp-e2e-bad" "$(pct exec "$B" -- sh -c 'apt-get -s full-upgrade 2>/dev/null | awk "/^Inst /{print \$2}"' | paste -sd' ')"
+    ok  "no hold left behind in apt"               "" "$(pct exec "$B" -- apt-mark showhold)"
+    ok  "service still running"                    "active" "$(pct exec "$B" -- systemctl is-active pp-e2e-sleep.service)"
+    ok  "no failed tag (the guest is fine)"        "0" "$(pct config "$B" | grep -c '^tags:.*patchpilot-failed')"
+    okm "quarantine lists it"                      "pp-e2e-bad +2.0 +apt" "$(pp quarantine)"
+    info "$(grep -E 'bisect' "$LOGF" | sed 's/^ *//' | tail -n 12 | sed 's/^/  | /' | paste -sd'\n')"
+    run "$B"
+    ok  "next run: held by quarantine, no bisect"  "ok|pp-e2e-bad=2.0|0" "$(field "$RES" status)|$(field "$RES" held)|$(grep -c 'bisect: ' "$LOGF")"
+    ok  "next run: bad package still 1.0"          "1.0" "$(pct exec "$B" -- dpkg-query -W -f '${Version}' pp-e2e-bad)"
+    pp quarantine release pp-e2e-bad >/dev/null
+    ok  "quarantine release"                       "1" "$(pp quarantine | grep -c 'nothing quarantined')"
+fi
+
+if want rehearse; then
+    R=$((BASE + 6))
+    say "rehearse: CT $R (offline clone first)"
+    mkct "$R" 'debian-13-standard' pp-e2e-rehearse
+    echo 'REHEARSE=1' >"$W/conf/guests.d/$R.conf"
+    pct exec "$R" -- sh -c 'cat >/etc/systemd/system/pp-e2e-sleep.service <<U
+[Unit]
+Description=pp e2e long-running service
+[Service]
+ExecStart=/bin/sleep infinity
+[Install]
+WantedBy=multi-user.target
+U
+systemctl daemon-reload; systemctl enable --now pp-e2e-sleep.service >/dev/null 2>&1
+echo "DPkg::Post-Invoke {\"systemctl stop pp-e2e-sleep.service || true\";};" >/etc/apt/apt.conf.d/99pp-e2e'
+    pre=$(pkgsum "$R")
+    run "$R"
+    ok  "rehearsal caught it: real guest held"      "rehearsal-failed" "$(field "$RES" status)"
+    okm "reason names the stopped service"          "service pp-e2e-sleep.service no longer running" "$(field "$RES" reason)"
+    ok  "real guest untouched: same packages"       "$pre" "$(pkgsum "$R")"
+    ok  "real guest: service still running"         "active" "$(pct exec "$R" -- systemctl is-active pp-e2e-sleep.service)"
+    ok  "rehearsal clone removed"                   "0" "$(grep -l 'patchpilot-rehearsal' /etc/pve/lxc/*.conf 2>/dev/null | wc -l)"
+    okm "log shows the offline clone"               "offline thin clone of patchpilot-" "$(cat "$LOGF")"
+    ok  "evidence from the clone"                   "yes" "$( [ -s "$(field "$RES" evidence)/summary.txt" ] && echo yes)"
+    pct exec "$R" -- rm -f /etc/apt/apt.conf.d/99pp-e2e
+    run "$R"
+    ok  "without the bad hook: rehearsal passes, real update" "updated" "$(field "$RES" status)"
+    okm "log: rehearsal passed"                     "rehearsal passed" "$(cat "$LOGF")"
+    okm "real guest packages changed"               '^.' "$( [ "$(pkgsum "$R")" != "$pre" ] && echo yes)"
+    ok  "service running after the real update"     "active" "$(pct exec "$R" -- systemctl is-active pp-e2e-sleep.service)"
+    ok  "no rehearsal clone left"                   "0" "$(grep -l 'patchpilot-rehearsal' /etc/pve/lxc/*.conf 2>/dev/null | wc -l)"
+fi
+
+if want release; then
+    U=$((BASE + 7))
+    say "release: CT $U (Debian 12 -> 13, rehearsed first)"
+    mkct "$U" 'debian-12-standard' pp-e2e-release "" 8
+    codename() { pct exec "$1" -- sh -c '. /etc/os-release; echo "$VERSION_CODENAME"'; }
+    presnaps() { pct listsnapshot "$1" | grep -c 'pre-trixie'; }
+    pct exec "$U" -- sh -c 'cat >/etc/systemd/system/pp-e2e-sleep.service <<V
+[Unit]
+Description=pp e2e long-running service
+[Service]
+ExecStart=/bin/sleep infinity
+[Install]
+WantedBy=multi-user.target
+V
+cat >/etc/systemd/system/pp-e2e.socket <<V
+[Socket]
+ListenStream=127.0.0.1:8088
+[Install]
+WantedBy=sockets.target
+V
+printf "[Service]\nExecStart=/bin/true\n" >/etc/systemd/system/pp-e2e.service
+systemctl daemon-reload; systemctl enable --now pp-e2e-sleep.service pp-e2e.socket >/dev/null 2>&1
+echo "DPkg::Post-Invoke {\"systemctl disable --now pp-e2e.socket || true\";};" >/etc/apt/apt.conf.d/99pp-e2e'
+    ok  "starts on bookworm"                       "bookworm" "$(codename "$U")"
+    out=$(pp release-upgrade "$U" --yes 2>&1); rc=$?
+    ok  "broken rehearsal: refused (rc 1)"         "1" "$rc"
+    okm "says the rehearsal failed"                "rehearsal FAILED" "$out"
+    okm "names the lost port"                      "port 8088" "$out$(cat "$W"/state/evidence/release-*/summary.txt 2>/dev/null)"
+    ok  "guest still on bookworm"                  "bookworm" "$(codename "$U")"
+    ok  "snapshot removed again"                   "0" "$(presnaps "$U")"
+    ok  "service still running"                    "active" "$(pct exec "$U" -- systemctl is-active pp-e2e-sleep.service)"
+    ok  "no rehearsal clone left"                  "0" "$(grep -l 'patchpilot-rehearsal' /etc/pve/lxc/*.conf 2>/dev/null | wc -l)"
+    pct exec "$U" -- rm -f /etc/apt/apt.conf.d/99pp-e2e
+    ok  "socket still enabled (the guest was never changed)" "enabled" "$(pct exec "$U" -- systemctl is-enabled pp-e2e.socket)"
+    out=$(pp release-upgrade "$U" --rehearse-only --yes 2>&1); rc=$?
+    ok  "--rehearse-only passes (rc 0)"            "0" "$rc"
+    okm "says the rehearsal passed"                "rehearsal PASSED" "$out"
+    ok  "--rehearse-only: still bookworm"          "bookworm" "$(codename "$U")"
+    ok  "--rehearse-only: no snapshot left"        "0" "$(presnaps "$U")"
+    info "$(grep -o 'rehearsal PASSED.*' <<<"$out")"
+    out=$(pp release-upgrade "$U" --yes 2>&1); rc=$?
+    ok  "real upgrade rc 0"                        "0" "$rc"
+    ok  "now on trixie"                            "trixie" "$(codename "$U")"
+    ok  "running"                                  "running" "$(status_of "$U")"
+    ok  "service still running after the upgrade"  "active" "$(pct exec "$U" -- systemctl is-active pp-e2e-sleep.service)"
+    ok  "port 8088 still listening after the upgrade" "1" "$(pct exec "$U" -- sh -c 'ss -Htln | grep -c 127.0.0.1:8088')"
+    ok  "pre-trixie snapshot kept"                 "1" "$(presnaps "$U")"
+    ok  "sources now point to trixie"              "0" "$(pct exec "$U" -- sh -c 'cat /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null | grep -c bookworm')"
+    info "$(tail -n 1 <<<"$out")"
+fi
+
+if want alma; then
+    A=$((BASE + 1))
+    say "alma (dnf, stopped-guest flow): CT $A"
+    mkct "$A" 'almalinux-10-default' pp-e2e-alma
+    pre=$(pkgsum "$A")
+    run "$A" --simulate-health-failure
+    ok  "dnf forced failure -> rolled-back"       "rolled-back" "$(field "$RES" status)"
+    ok  "rpm set identical after rollback"        "$pre" "$(pkgsum "$A")"
+    pct shutdown "$A" --timeout 60 >/dev/null 2>&1 || pct stop "$A"
+    run "$A"
+    okm "stopped guest: updated|ok"               '^(updated|ok)$' "$(field "$RES" status)"
+    ok  "stopped again afterwards"                "stopped" "$(status_of "$A")"
+    okm "snapshot recorded"                       '^patchpilot-' "$(field "$RES" snap)"
+    pct start "$A"; sleep 5
+    [ "$(field "$RES" status)" = updated ] && okm "packages changed while stopped" '^.' "$( [ "$(pkgsum "$A")" != "$pre" ] && echo yes)"
+fi
+
+if want alpine; then
+    L=$((BASE + 2))
+    say "alpine (apk, OpenRC): CT $L"
+    mkct "$L" 'alpine-3\.[0-9]+-default' pp-e2e-alpine
+    pre=$(pkgsum "$L")
+    run "$L" --simulate-health-failure
+    ok  "apk forced failure -> rolled-back"       "rolled-back" "$(field "$RES" status)"
+    ok  "apk set identical after rollback"        "$pre" "$(pkgsum "$L")"
+    run "$L"
+    okm "apk real update -> updated|ok"           '^(updated|ok)$' "$(field "$RES" status)"
+    ok  "running after update"                    "running" "$(status_of "$L")"
+fi
+
+if want vm; then
+    M=$((BASE + 4))
+    say "vm (QEMU + guest agent, Debian cloud image): VM $M"
+    qm config "$M" >/dev/null 2>&1 || pct config "$M" >/dev/null 2>&1 && { echo "guest $M already exists; refusing" >&2; exit 1; }
+    ensure_dirstore
+    mkdir -p "$DIRPATH/snippets"
+    printf '%s\n' '#cloud-config' 'package_update: true' 'packages: [qemu-guest-agent]' \
+        'runcmd: [[systemctl, enable, --now, qemu-guest-agent]]' >"$DIRPATH/snippets/pp-e2e-ci.yaml"
+    [ -e "$IMGDIR" ] || IMG_DOWNLOADED=1     # only remove the image dir afterwards if this run created it
+    img=$(vm_image) || exit 1
+    info "VM $M: $img on $STORAGE"
+    qm create "$M" --name pp-e2e-vm --memory 2048 --cores 2 --ostype l26 --scsihw virtio-scsi-single \
+        --scsi0 "$STORAGE:0,import-from=$img" --ide2 "$STORAGE:cloudinit" --boot order=scsi0 \
+        --serial0 socket --vga serial0 --agent enabled=1 --net0 "virtio,bridge=$BRIDGE" --ipconfig0 ip=dhcp \
+        --cicustom "user=$DIRSTORE:snippets/pp-e2e-ci.yaml" --tags "patchpilot-e2e${EXTRA_TAGS:+;$EXTRA_TAGS}" >/dev/null 2>&1 ||
+        { echo "qm create $M failed" >&2; exit 1; }
+    CREATED+=("$M")
+    qm disk resize "$M" scsi0 8G >/dev/null 2>&1
+    qm start "$M" || exit 1
+    info "waiting for cloud-init to install the guest agent (up to 7.5 min)"
+    wait_agent "$M" 90 || { echo "guest agent never came up in VM $M" >&2; exit 1; }
+    for _ in $(seq 1 30); do [ "$(vmx "$M" 'cloud-init status 2>/dev/null | grep -c done')" = 1 ] && break; sleep 5; done
+    pre=$(vm_pkgsum "$M")
+    okm "package list readable through the agent"  '^[0-9a-f]{12}$' "$pre"
+    run "$M" --simulate-health-failure
+    ok  "VM forced failure -> rolled-back"          "rolled-back" "$(field "$RES" status)"
+    wait_agent "$M" 24
+    ok  "VM package set identical after rollback"   "$pre" "$(vm_pkgsum "$M")"
+    ok  "VM running after rollback"                 "running" "$(qm status "$M" | awk '{print $2}')"
+    run "$M"
+    okm "VM real update -> updated|ok"              '^(updated|ok)$' "$(field "$RES" status)"
+    okm "VM result uses vm=<id>"                    "^RESULT vm=$M " "$RES"
+    vmx "$M" 'echo after-update > /root/e2e-marker; sync' >/dev/null
+    ok  "marker written"                            "after-update" "$(vmx "$M" 'cat /root/e2e-marker')"
+    pp rollback "$M" --yes >"$W/rollback-vm.log" 2>&1; rc=$?
+    ok  "VM rollback command rc 0"                  "0" "$rc"
+    wait_agent "$M" 24
+    ok  "VM marker gone after rollback"             "" "$(vmx "$M" 'cat /root/e2e-marker 2>/dev/null')"
+    ok  "VM running after rollback"                 "running" "$(qm status "$M" | awk '{print $2}')"
+    say "vm: rehearsal on an offline VM clone (REHEARSE=1)"
+    vmx "$M" 'set -e; mk() { d=$(mktemp -d); mkdir -p "$d/DEBIAN"
+        printf "Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: e2e <e2e@localhost>\nDescription: e2e\n" "$1" "$2" >"$d/DEBIAN/control"
+        dpkg-deb --build --root-owner-group "$d" "/root/$1_$2.deb" >/dev/null; rm -rf "$d"; }
+      mk pp-e2e-good 1.0; mk pp-e2e-good 2.0; dpkg -i /root/pp-e2e-good_1.0.deb >/dev/null
+      mkdir -p /opt/pp-repo; mv /root/pp-e2e-good_2.0.deb /opt/pp-repo/; cd /opt/pp-repo
+      for f in *.deb; do dpkg-deb -f "$f"; echo "Filename: ./$f"; echo "Size: $(stat -c %s "$f")"; echo "SHA256: $(sha256sum "$f" | cut -d" " -f1)"; echo; done >Packages
+      echo "deb [trusted=yes] file:/opt/pp-repo ./" >/etc/apt/sources.list.d/pp-e2e.list
+      printf "[Socket]\nListenStream=127.0.0.1:8088\n[Install]\nWantedBy=sockets.target\n" >/etc/systemd/system/pp-e2e.socket
+      printf "[Service]\nExecStart=/bin/true\n" >/etc/systemd/system/pp-e2e.service
+      systemctl daemon-reload; systemctl enable --now pp-e2e.socket >/dev/null 2>&1
+      echo "DPkg::Post-Invoke {\"systemctl disable --now pp-e2e.socket || true\";};" >/etc/apt/apt.conf.d/99pp-e2e; echo ready' >/dev/null
+    ok  "VM test socket listening"                   "1" "$(vmx "$M" 'ss -Htln | grep -c 127.0.0.1:8088')"
+    echo 'REHEARSE=1' >"$W/conf/guests.d/$M.conf"
+    run "$M"
+    ok  "VM rehearsal caught it: real VM held"       "rehearsal-failed" "$(field "$RES" status)"
+    okm "VM reason names the lost port"              "port 8088" "$(field "$RES" reason)"
+    ok  "real VM untouched: package still 1.0"       "1.0" "$(vmx "$M" "dpkg-query -W -f '\${Version}' pp-e2e-good")"
+    ok  "real VM: socket still enabled"              "enabled" "$(vmx "$M" 'systemctl is-enabled pp-e2e.socket' | tr -d '\n')"
+    ok  "no VM rehearsal clone left"                 "0" "$(grep -l 'patchpilot-rehearsal' /etc/pve/qemu-server/*.conf 2>/dev/null | wc -l)"
+    vmx "$M" 'rm -f /etc/apt/apt.conf.d/99pp-e2e' >/dev/null
+    run "$M"
+    ok  "without the hook: VM rehearsal passes, real update" "updated" "$(field "$RES" status)"
+    okm "log: VM rehearsal passed"                   "rehearsal passed" "$(cat "$LOGF")"
+    ok  "real VM package now 2.0"                    "2.0" "$(vmx "$M" "dpkg-query -W -f '\${Version}' pp-e2e-good")"
+    rm -f "$W/conf/guests.d/$M.conf"
+    qm shutdown "$M" --timeout 120 >/dev/null 2>&1 || qm stop "$M" >/dev/null
+    run "$M"
+    okm "stopped VM: updated|ok"                    '^(updated|ok)$' "$(field "$RES" status)"
+    ok  "VM stopped again afterwards"               "stopped" "$(qm status "$M" | awk '{print $2}')"
+    qm start "$M" >/dev/null; wait_agent "$M" 24
+    vmx "$M" 'systemctl stop qemu-guest-agent' >/dev/null; sleep 3
+    run "$M"
+    ok  "agent down -> skipped"                     "skipped" "$(field "$RES" status)"
+    ok  "skip reason"                               "agent-not-responding" "$(field "$RES" reason)"
+fi
+
+if want vzdump; then
+    V=$((BASE + 3))
+    say "vzdump fallback (storage without snapshots): CT $V"
+    ensure_dirstore
+    mkct "$V" 'debian-13-standard' pp-e2e-vzdump "$DIRSTORE"
+    pre=$(pkgsum "$V")
+    run "$V" --simulate-health-failure
+    ok  "no snapshot possible -> failed, not rolled back" "failed" "$(field "$RES" status)"
+    okm "backup recorded"                          ":backup/" "$(field "$RES" snap)"
+    ok  "no failed-state snapshot on a dir storage" "" "$(field "$RES" failstate)"
+    okm "restore command reported"                 'auto-rollback off; to restore: pct stop [0-9]+; pct restore [0-9]+ [^ ]+ --force --storage pp-e2e-dir' "$(field "$RES" detail)"
+    pp rollback "$V" --yes >"$W/rollback-vz.log" 2>&1; rc=$?
+    ok  "rollback restores the backup (rc 0)"      "0" "$rc"
+    ok  "package set back to before the update"    "$pre" "$(pkgsum "$V")"
+    ok  "running after restore"                    "running" "$(status_of "$V")"
+fi
+
+if want docker; then
+    K=$((BASE + 8))
+    say "docker image preflight: CT $K"
+    mkct "$K" 'debian-13-standard' pp-e2e-docker "$STORAGE" 8
+    pct exec "$K" -- sh -c 'DEBIAN_FRONTEND=noninteractive apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq install -y docker.io docker-compose >/dev/null 2>&1' ||
+        info "docker install failed"
+    # a private registry inside the guest, two images: app (healthcheck runs curl) and side
+    pct exec "$K" -- bash -c '
+        set -e; docker run -d --restart=always -p 127.0.0.1:5000:5000 --name reg registry:2 >/dev/null
+        mkdir -p /srv/b1 /srv/b2 /srv/b3 /srv/s1 /srv/s2 /srv/app
+        printf "FROM alpine:3.20\nRUN apk add --no-cache curl busybox-extras && mkdir /www && echo ok >/www/health\nLABEL v=1\nCMD [\"busybox-extras\",\"httpd\",\"-f\",\"-p\",\"3000\",\"-h\",\"/www\"]\n" >/srv/b1/Dockerfile
+        # v2: busybox only (shell, wget, httpd) -- no curl, like an image that went minimal
+        printf "FROM busybox:1.36\nRUN mkdir /www && echo ok >/www/health\nLABEL v=2\nCMD [\"httpd\",\"-f\",\"-p\",\"3000\",\"-h\",\"/www\"]\n" >/srv/b2/Dockerfile
+        printf "FROM alpine:3.20\nRUN apk add --no-cache curl busybox-extras && mkdir /www && echo ok >/www/health\nLABEL v=3\nCMD [\"busybox-extras\",\"httpd\",\"-f\",\"-p\",\"3000\",\"-h\",\"/www\"]\n" >/srv/b3/Dockerfile
+        mkdir -p /srv/b4 /srv/s3
+        printf "FROM alpine:3.20\nRUN apk add --no-cache curl busybox-extras && mkdir /www && echo ok >/www/health\nLABEL v=4\nCMD [\"sh\",\"-c\",\"rm -f /data/f1*; exec busybox-extras httpd -f -p 3000 -h /www\"]\n" >/srv/b4/Dockerfile
+        printf "FROM busybox:1.36\nLABEL v=3\nCMD [\"sleep\",\"infinity\"]\n" >/srv/s3/Dockerfile
+        printf "FROM busybox:1.36\nLABEL v=1\nCMD [\"sleep\",\"infinity\"]\n" >/srv/s1/Dockerfile
+        printf "FROM busybox:1.36\nLABEL v=2\nCMD [\"sleep\",\"infinity\"]\n" >/srv/s2/Dockerfile
+        for v in 1 2 3 4; do docker build -q -t localhost:5000/ppapp:v$v /srv/b$v >/dev/null; done
+        for v in 1 2 3; do docker build -q -t localhost:5000/ppside:v$v /srv/s$v >/dev/null; done
+        pub() { docker tag localhost:5000/$1:$2 localhost:5000/$1:latest && docker push -q localhost:5000/$1:latest >/dev/null; }
+        pub ppapp v1; pub ppside v1
+        printf "services:\n  app:\n    image: localhost:5000/ppapp:latest\n    restart: unless-stopped\n    ports: [\"3000:3000\"]\n    healthcheck:\n      test: [\"CMD\", \"curl\", \"-f\", \"http://localhost:3000/health\"]\n      interval: 5s\n      timeout: 3s\n      retries: 3\n  side:\n    image: localhost:5000/ppside:latest\n    restart: unless-stopped\n" >/srv/app/compose.yaml
+        cd /srv/app && docker compose up -d 2>&1 | tail -n 5' || info "docker setup failed"
+    sleep 15
+    dimg() { pct exec "$K" -- docker inspect -f '{{index .Config.Labels "v"}}' "$(pct exec "$K" -- sh -c "cd /srv/app && docker compose ps -q $1")" 2>/dev/null; }
+    dhealth() { pct exec "$K" -- sh -c "cd /srv/app && docker inspect -f '{{.State.Health.Status}}' \$(docker compose ps -q app)" 2>/dev/null; }
+    ok  "setup: app v1 healthy, side v1" "1 healthy 1" "$(dimg app) $(dhealth) $(dimg side)"
+    printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\n' >"$W/conf/guests.d/$K.conf"
+    pct exec "$K" -- sh -c 'pub() { docker tag localhost:5000/$1:$2 localhost:5000/$1:latest && docker push -q localhost:5000/$1:latest >/dev/null; }; pub ppapp v2; pub ppside v2'
+    run "$K"
+    ok  "new app image without curl -> guest still updated (side)" "updated" "$(field "$RES" status)"
+    okm "result says app was kept on its current image" 'kept on current image: app' "$(field "$RES" apps)"
+    ok  "app still on v1 and healthy, side moved to v2" "1 healthy 2" "$(dimg app) $(dhealth) $(dimg side)"
+    okm "preflight logged why"                     'preflight: HOLD app: its healthcheck runs curl, which the new image no longer has' "$(cat "$LOGF")"
+    tok=$(grep -oE 'COMPOSE_PREFLIGHT_ACK="app@[0-9a-f]{12}"' "$LOGF" | head -n 1)
+    okm "notice tells how to accept it"            '^COMPOSE_PREFLIGHT_ACK="app@[0-9a-f]{12}"$' "$tok"
+    run "$K"
+    ok  "next run: still held, nothing else to do" "1 ok" "$(dimg app) $(field "$RES" status)"
+    # accepting the new image: the update goes ahead, the container turns unhealthy, the health check rolls it back
+    printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\n%s\n' "$tok" >"$W/conf/guests.d/$K.conf"
+    run "$K"
+    ok  "accepted -> updated, unhealthy -> rolled back" "rolled-back" "$(field "$RES" status)"
+    ok  "after rollback: app v1 healthy again"     "1 healthy" "$(dimg app) $(dhealth)"
+    # a fixed image (curl back) goes through
+    printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\n' >"$W/conf/guests.d/$K.conf"
+    pct exec "$K" -- sh -c 'docker tag localhost:5000/ppapp:v3 localhost:5000/ppapp:latest && docker push -q localhost:5000/ppapp:latest >/dev/null'
+    run "$K"
+    ok  "fixed image -> updated"                   "updated" "$(field "$RES" status)"
+    ok  "app on v3 and healthy"                    "3 healthy" "$(sleep 10; dimg app) $(dhealth)"
+    okm "no hold this time"                        '^[^k]*$' "$(field "$RES" apps | grep -o 'kept on current image' || echo none)"
+
+    say "data checks (CANARIES): CT $K"
+    # the app gets a data folder with 50 files; image v4 deletes 11 of them when it starts (22% > 5% allowed)
+    pct exec "$K" -- sh -c 'mkdir -p /srv/appdata && for i in $(seq 1 50); do echo x >/srv/appdata/f$i; done
+        cd /srv/app &&
+        awk "{print} /image: localhost:5000\/ppapp:latest/{print \"    volumes: [\\\"/srv/appdata:/data\\\"]\"}" compose.yaml >c.new && mv c.new compose.yaml &&
+        docker compose up -d >/dev/null 2>&1'
+    sleep 10
+    ok  "setup: 50 files, app v3 healthy with the data folder" "50 3 healthy" "$(pct exec "$K" -- sh -c 'ls /srv/appdata | wc -l') $(dimg app) $(dhealth)"
+    printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\nCANARIES=("data|files:/srv/appdata")\n' >"$W/conf/guests.d/$K.conf"
+    pct exec "$K" -- sh -c 'docker tag localhost:5000/ppapp:v4 localhost:5000/ppapp:latest && docker push -q localhost:5000/ppapp:latest >/dev/null'
+    run "$K"
+    ok  "image that deletes data -> rolled back"   "rolled-back" "$(field "$RES" status)"
+    okm "reason names the data check"              'data check data dropped 50 -> 39' "$(field "$RES" reason)"
+    ok  "after rollback: 50 files, app v3 healthy" "50 3 healthy" "$(sleep 10; pct exec "$K" -- sh -c 'ls /srv/appdata | wc -l') $(dimg app) $(dhealth)"
+    okm "data checks logged before the update"     'data checks: data=50' "$(cat "$LOGF")"
+
+    say "away mode: CT $K"
+    printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\n' >"$W/conf/guests.d/$K.conf"
+    pct exec "$K" -- sh -c 'docker tag localhost:5000/ppapp:v3 localhost:5000/ppapp:latest && docker push -q localhost:5000/ppapp:latest >/dev/null
+        docker tag localhost:5000/ppside:v3 localhost:5000/ppside:latest && docker push -q localhost:5000/ppside:latest >/dev/null'
+    pp away until "$(date -d '+3 days' +%F)" >/dev/null
+    ok  "away status: on"                          "away mode: ON until $(date -d '+3 days' +%F) (since $(date +%F))" "$(pp away status | head -n 1)"
+    run "$K"
+    okm "away: app update waits"                   'away: app updates wait: compose /srv/app: would pull\+up' "$(cat "$LOGF")"
+    ok  "away: side still on v2"                   "2" "$(dimg side)"
+    # a security update that stops an app container: away mode defers app updates, but still checks the apps
+    pct exec "$K" -- bash -c '
+        set -e; mk() { d=$(mktemp -d); mkdir -p $d/DEBIAN
+            printf "Package: pp-e2e-sec\nVersion: $1\nArchitecture: all\nMaintainer: e2e <e2e@localhost>\nDescription: e2e\n" >$d/DEBIAN/control
+            [ -n "$2" ] && { printf "#!/bin/sh\n%s\n" "$2" >$d/DEBIAN/postinst; chmod 755 $d/DEBIAN/postinst; }
+            dpkg-deb --build --root-owner-group $d /root/pp-e2e-sec_$1.deb >/dev/null; rm -rf $d; }
+        mk 1.0 ""; dpkg -i /root/pp-e2e-sec_1.0.deb >/dev/null
+        mk 2.0 "docker stop \$(docker ps -q --filter label=com.docker.compose.service=side) >/dev/null 2>&1 || true"
+        mkdir -p /opt/pp-sec; mv /root/pp-e2e-sec_2.0.deb /opt/pp-sec/; cd /opt/pp-sec
+        for f in *.deb; do dpkg-deb -f "$f"; echo "Filename: ./$f"; echo "Size: $(stat -c %s "$f")"; echo "SHA256: $(sha256sum "$f" | cut -d" " -f1)"; echo; done >Packages
+        printf "Origin: pp-e2e\nLabel: pp-e2e-security\nSuite: pp-security\nCodename: pp-security\n" >Release
+        echo "deb [trusted=yes] file:/opt/pp-sec ./" >/etc/apt/sources.list.d/pp-sec.list' || info "security repo setup failed"
+    sed -i '/^FINGERPRINT=/d' "$W/conf/pve-patchpilot.conf"; echo FINGERPRINT=0 >>"$W/conf/pve-patchpilot.conf"   # only the app check may catch it
+    printf 'OS_UPDATE=1\nAPPS=("compose:/srv/app")\nBISECT=0\n' >"$W/conf/guests.d/$K.conf"
+    run "$K"
+    ok  "away: security update stops an app container -> rolled back" "rolled-back" "$(field "$RES" status)"
+    okm "away: the app check caught it"            'compose /srv/app: [a-z-]*side[a-z0-9-]*=exited' "$(field "$RES" reason)"
+    ok  "away: the test package came in as a security update" "+pp-e2e-sec 2.0" "$(grep '^+pp-e2e-sec' "$(field "$RES" evidence)/packages.diff")"
+    ok  "away: after rollback side runs on v2, pp-e2e-sec 1.0" "running 2 1.0" \
+        "$(sleep 10; pct exec "$K" -- sh -c 'cd /srv/app && docker inspect -f {{.State.Status}} $(docker compose ps -q side)') $(dimg side) $(pct exec "$K" -- dpkg-query -W -f '${Version}' pp-e2e-sec)"
+    pct exec "$K" -- sh -c 'rm -f /etc/apt/sources.list.d/pp-sec.list; rm -rf /opt/pp-sec; apt-get -qq update >/dev/null 2>&1'
+    sed -i '/^FINGERPRINT=/d' "$W/conf/pve-patchpilot.conf"
+    printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\n' >"$W/conf/guests.d/$K.conf"
+    okm "away off: the digest lists what waits"    'CT9909 pp-e2e-docker: compose /srv/app: new images \(if any\) are pulled when you are back' "$(pp away off)"
+    run "$K"
+    ok  "back: the waiting update goes through"    "3" "$(dimg side)"
+
+    say "pinned stack + preflight hold: CT $K"
+    # GitHub releases from a local stand-in: pp/e2e has 1.0.0 and 1.1.0
+    mkdir -p "$W/gh/repos/pp/e2e"
+    printf '[{"tag_name":"1.1.0","published_at":"2026-01-02T00:00:00Z","body":"fixes"},{"tag_name":"1.0.0","published_at":"2026-01-01T00:00:00Z","body":""}]\n' >"$W/gh/repos/pp/e2e/releases"
+    GHPORT=$((20000 + RANDOM % 20000))
+    python3 -m http.server --bind 127.0.0.1 --directory "$W/gh" "$GHPORT" >/dev/null 2>&1 & GHPID=$!
+    export PP_GITHUB_API=http://127.0.0.1:$GHPORT
+    # 1.1.0 = app without curl (its healthcheck needs curl: preflight holds it) + a new side
+    pct exec "$K" -- bash -c '
+        set -e; t() { docker build -q -t localhost:5000/$1:$3 /srv/$2 >/dev/null && docker push -q localhost:5000/$1:$3 >/dev/null; }
+        t ppapp b1 1.0.0; t ppapp b2 1.1.0; t ppside s1 1.0.0; t ppside s2 1.1.0
+        mkdir -p /srv/pin; cd /srv/pin; echo APP_VERSION=1.0.0 >.env
+        printf "services:\n  app:\n    image: localhost:5000/ppapp:\${APP_VERSION}\n    restart: unless-stopped\n    ports: [\"3001:3000\"]\n    healthcheck:\n      test: [\"CMD\", \"curl\", \"-f\", \"http://localhost:3000/health\"]\n      interval: 5s\n      timeout: 3s\n      retries: 3\n  side:\n    image: localhost:5000/ppside:\${APP_VERSION}\n    restart: unless-stopped\n" >compose.yaml
+        docker compose up -d 2>&1 | tail -n 3' || info "pinned stack setup failed"
+    sleep 15
+    pimg() { pct exec "$K" -- docker inspect -f '{{index .Config.Labels "v"}}' "$(pct exec "$K" -- sh -c "cd /srv/pin && docker compose ps -q $1")" 2>/dev/null; }
+    penv() { pct exec "$K" -- sed -n 's/^APP_VERSION=//p' /srv/pin/.env; }
+    ok  "setup: pinned stack 1.0.0, app v1, side v1" "1.0.0 1 1" "$(penv) $(pimg app) $(pimg side)"
+    printf 'OS_UPDATE=0\nAPPS=("pin:/srv/pin:APP_VERSION:pp/e2e:minor")\nBISECT=0\nPIN_MIN_AGE_DAYS=0\n' >"$W/conf/guests.d/$K.conf"
+    run "$K"
+    okm "pinned: one service held -> the whole stack stays" 'APP_VERSION stays 1.0.0 \(0 container\(s\) on new image, preflight held: app\)' "$(field "$RES" apps)"
+    ok  "pinned: .env, app and side all still on 1.0.0" "1.0.0 1 1" "$(penv) $(pimg app) $(pimg side)"
+    ok  "pinned: nothing changed -> ok"            "ok" "$(field "$RES" status)"
+    # a fixed 1.1.0 (curl back): the whole stack moves together
+    pct exec "$K" -- sh -c 'docker build -q -t localhost:5000/ppapp:1.1.0 /srv/b3 >/dev/null && docker push -q localhost:5000/ppapp:1.1.0 >/dev/null'
+    run "$K"
+    ok  "pinned, fixed release: .env 1.1.0, app v3, side v2" "1.1.0 3 2" "$(sleep 10; penv) $(pimg app) $(pimg side)"
+    kill "$GHPID" 2>/dev/null; unset PP_GITHUB_API; GHPID=""
+
+    say "old images (COMPOSE_REMOVE_OLD_IMAGES): CT $K"
+    # each version is pushed under the registry's other name (127.0.0.1:5000) and removed locally, so the guest only
+    # gets it by pulling localhost:5000/...: the update's own pull moves the tag, as with a real :latest
+    pct exec "$K" -- bash -c 'cat >/usr/local/bin/ppgc-push <<"EOS"
+#!/bin/sh
+set -e; d=$(mktemp -d)
+printf "FROM busybox:1.36\nLABEL gc=%s\nCMD [\"sleep\",\"infinity\"]\n" "$2" >"$d/Dockerfile"
+docker build -q -t "127.0.0.1:5000/$1:latest" "$d" >/dev/null; docker push -q "127.0.0.1:5000/$1:latest" >/dev/null
+docker rmi "127.0.0.1:5000/$1:latest" >/dev/null; rm -rf "$d"
+EOS
+        chmod +x /usr/local/bin/ppgc-push; set -e; mkdir -p /srv/gc
+        printf "services:\n  gc:\n    image: localhost:5000/ppgc:latest\n    restart: unless-stopped\n" >/srv/gc/compose.yaml
+        /usr/local/bin/ppgc-push ppgc 0; docker pull -q localhost:5000/ppgc:latest >/dev/null    # gc 0: an older pull, untagged once 1 comes
+        /usr/local/bin/ppgc-push ppgc 1; docker pull -q localhost:5000/ppgc:latest >/dev/null
+        cd /srv/gc && docker compose up -d >/dev/null 2>&1
+        /usr/local/bin/ppgc-push ppother o0; docker pull -q localhost:5000/ppother:latest >/dev/null   # another project: o0 untagged
+        /usr/local/bin/ppgc-push ppother o1; docker pull -q localhost:5000/ppother:latest >/dev/null
+        /usr/local/bin/ppgc-push ppgc 2' || info "old-images setup failed"
+    gcimg() { pct exec "$K" -- sh -c 'docker images -q --no-trunc --filter label=gc | sort -u | xargs -r docker image inspect -f "{{index .Config.Labels \"gc\"}}"' | sort | paste -sd' '; }
+    gcrun() { pct exec "$K" -- sh -c 'cd /srv/gc && docker compose ps -q gc | xargs -r docker inspect -f "{{.Image}}" | xargs -r docker image inspect -f "{{index .Config.Labels \"gc\"}}"'; }
+    ok  "setup: gc runs 1, 0 left untagged, other project has o0 untagged + o1; 2 only in the registry" "1|0 1 o0 o1" "$(gcrun)|$(gcimg)"
+    printf 'OS_UPDATE=0\nAPPS=("compose:/srv/gc")\nBISECT=0\nCOMPOSE_REMOVE_OLD_IMAGES=1\n' >"$W/conf/guests.d/$K.conf"
+    run "$K"
+    okm "=1: the pull moved the tag; replaced (1) and older pull (0) removed" 'compose /srv/gc: 1 container\(s\) on new image, 2 old image\(s\) removed' "$(field "$RES" apps)"
+    ok  "=1: gc on 2; the other project's untagged o0 still there (no blanket prune)" "2|2 o0 o1" "$(gcrun)|$(gcimg)"
+    printf 'OS_UPDATE=0\nAPPS=("compose:/srv/gc")\nBISECT=0\nCOMPOSE_REMOVE_OLD_IMAGES=0\n' >"$W/conf/guests.d/$K.conf"
+    pct exec "$K" -- /usr/local/bin/ppgc-push ppgc 3; run "$K"
+    ok  "=0: gc on 3, the image it replaced (2) stays" "3|2 3 o0 o1" "$(gcrun)|$(gcimg)"
+    okm "=0: nothing removed this time" '^compose /srv/gc: 1 container\(s\) on new image; $' "$(field "$RES" apps)"
+    pct exec "$K" -- /usr/local/bin/ppgc-push ppgc 4; run "$K"
+    ok  "=0, next update: one generation kept (3), the older one (2) removed" "4|3 4 o0 o1" "$(gcrun)|$(gcimg)"
+fi
+
+if want vendor; then
+    D=$((BASE + 10))
+    say "vendor packages + restarts after updates: CT $D"
+    mkct "$D" 'debian-13-standard' pp-e2e-vendor
+    # bring the template up to date and reboot, so the only pending updates are the test packages below
+    pct exec "$D" -- sh -c 'DEBIAN_FRONTEND=noninteractive apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq -y full-upgrade >/dev/null 2>&1' ||
+        info "template upgrade failed"
+    pct reboot "$D" >/dev/null 2>&1; sleep 5
+    for _ in $(seq 1 30); do pct exec "$D" -- sh -c 'ip -4 route | grep -q default' 2>/dev/null && break; sleep 2; done
+    pct exec "$D" -- bash -c '
+set -e
+mk() { # name version [repo-dir]  (ppd ships a copy of sleep as its binary)
+    d=$(mktemp -d); mkdir -p "$d/DEBIAN"
+    printf "Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: e2e <e2e@localhost>\nDescription: pve-patchpilot e2e\n" "$1" "$2" >"$d/DEBIAN/control"
+    if [ "$1" = ppd ]; then mkdir -p "$d/usr/lib/pp-e2e"; cp /bin/sleep "$d/usr/lib/pp-e2e/ppd"; fi
+    dpkg-deb --build --root-owner-group "$d" "${3:-/root}/$1_$2.deb" >/dev/null; rm -rf "$d"
+}
+idx() { cd "$1"; for f in *.deb; do dpkg-deb -f "$f"; echo "Filename: ./$f"; echo "Size: $(stat -c %s "$f")"; echo "SHA256: $(sha256sum "$f" | cut -d" " -f1)"; echo; done >Packages
+        printf "Origin: %s\nLabel: %s\nSuite: %s\nCodename: %s\n" "$2" "$2" "$3" "$3" >Release; }
+mkdir -p /opt/pp-vendor /opt/pp-distro
+for p in ppvend-server ppvend-web; do mk $p 1.0; mk $p 1.1 /opt/pp-vendor; mk $p 2.0 /opt/pp-vendor; done
+mk ppsolo 3.0; mk ppsolo 4.0 /opt/pp-vendor; mk ppd 1.0; mk ppd 1.1 /opt/pp-vendor
+mk ppdistro 1.0; mk ppdistro 2.0 /opt/pp-distro
+dpkg -i /root/ppvend-server_1.0.deb /root/ppvend-web_1.0.deb /root/ppsolo_3.0.deb /root/ppd_1.0.deb /root/ppdistro_1.0.deb >/dev/null
+idx /opt/pp-vendor PPVendor stable; idx /opt/pp-distro Debian pp-distro
+echo "deb [trusted=yes] file:/opt/pp-vendor ./" >/etc/apt/sources.list.d/pp-vendor.list
+echo "deb [trusted=yes] file:/opt/pp-distro ./" >/etc/apt/sources.list.d/pp-distro.list
+printf "[Service]\nExecStart=/usr/lib/pp-e2e/ppd infinity\n[Install]\nWantedBy=multi-user.target\n" >/etc/systemd/system/pp-e2e-ppd.service
+systemctl daemon-reload; systemctl enable --now pp-e2e-ppd.service >/dev/null 2>&1' || info "vendor setup failed"
+    vver() { pct exec "$D" -- sh -c 'for p in ppvend-server ppvend-web ppsolo ppd ppdistro; do printf "%s " "$(dpkg-query -W -f "\${Version}" $p 2>/dev/null)"; done' | sed 's/ $//'; }
+    pinfile() { pct exec "$D" -- sh -c 'ls /etc/apt/preferences.d/ 2>/dev/null | grep -c pve-patchpilot-majors' 2>/dev/null; }
+    ppdpid() { pct exec "$D" -- systemctl show -p MainPID --value pp-e2e-ppd.service; }
+    ok  "setup: versions 1.0 1.0 3.0 1.0 1.0, service active" "1.0 1.0 3.0 1.0 1.0 active" "$(vver) $(pct exec "$D" -- systemctl is-active pp-e2e-ppd.service)"
+    # radar, in-guest parts on real apt output: source packages + versions of the pending updates, OS/runtimes for EOL
+    pct exec "$D" -- sh -c 'apt-get -qq update >/dev/null 2>&1'
+    RPK=$(PP_STATE_DIR=$W/state PP_CONF_DIR=$W/conf bash -c '. "$1/lib/pve-patchpilot/guests.sh"; gsh "$2" "$RADAR_PKGS_APT_SH"' _ "$REPO" "$D" 2>/dev/null)
+    ok  "radar: pending source packages with installed + candidate versions" \
+        "ppd 1.0 1.1|ppdistro 1.0 2.0|ppsolo 3.0 4.0|ppvend-server 1.0 2.0|ppvend-web 1.0 2.0" "$(grep -v '^@@os' <<<"$RPK" | sort | paste -sd'|')"
+    okm "radar: OS line for the OSV ecosystem"     '^@@os debian 13 13 \(trixie\)' "$(grep '^@@os' <<<"$RPK")"
+    REL=$(PP_STATE_DIR=$W/state PP_CONF_DIR=$W/conf bash -c '. "$1/lib/pve-patchpilot/guests.sh"; gsh "$2" "$RADAR_EOL_SH"' _ "$REPO" "$D" 2>/dev/null)
+    okm "radar: end-of-life scan finds the OS release" $'^debian\t13\tDebian 13' "$REL"
+    printf 'OS_UPDATE=1\nBISECT=0\nVENDOR_MAJOR_GUARD=1\nRESTART_OUTDATED=auto\n' >"$W/conf/guests.d/$D.conf"
+    run "$D" --dry-run
+    okm "dry run: the vendor major is held"        'vendor major held: ppvend-server ppvend-web 1.0 -> 2.0 \(from PPVendor\); installing 1.1 instead' "$(cat "$LOGF")"
+    ok  "dry run: no same-major target: just held" "vendor major held: ppsolo 3.0 -> 4.0 (from PPVendor)" "$(grep -o 'vendor major held: ppsolo.*' "$LOGF")"
+    ok  "dry run: no pin written, nothing installed" "0|1.0 1.0 3.0 1.0 1.0" "$(pinfile)|$(vver)"
+    pid0=$(ppdpid)
+    run "$D"
+    ok  "run: updated"                             "updated" "$(field "$RES" status)"
+    ok  "run: same-major 1.1 installed, major held, distro package not held" "1.1 1.1 3.0 1.1 2.0" "$(vver)"
+    m=$(field "$RES" majors)
+    ok  "result names both waiting majors"         "yes yes" "$([[ $m == *"ppvend-server, ppvend-web 1.0 -> 2.0"* ]] && echo yes) $([[ $m == *"ppsolo 3.0 -> 4.0"* ]] && echo yes)"
+    okm "notice says how to allow it"              'PKG_ALLOW_MAJOR=\("ppvend\*=2"\) in guests.d/'"$D"'.conf' "$(cat "$LOGF")"
+    ok  "pin removed again after the run"          "0" "$(pinfile)"
+    okm "the service on the replaced binary was restarted" 'pp-e2e-ppd.service' "$(field "$RES" restarted)"
+    ok  "service active, new process, no replaced binary mapped" "active|new|0" \
+        "$(pct exec "$D" -- systemctl is-active pp-e2e-ppd.service)|$([ "$(ppdpid)" != "$pid0" ] && echo new || echo same)|$(pct exec "$D" -- sh -c "grep -c '(deleted)' /proc/\$(systemctl show -p MainPID --value pp-e2e-ppd.service)/maps")"
+    # the pre-update snapshot is a restore point: the run's temporary pin must not be in it
+    pp rollback "$D" --yes >"$W/rollback-vendor.log" 2>&1
+    ok  "rollback: back on 1.0, and the restore point has no pin" "1.0 1.0 3.0 1.0 1.0|0" "$(sleep 5; vver)|$(pinfile)"
+    # notify-only: never changed, so no pin; its count leaves the held major (ppsolo, no same-major target) out
+    printf 'MODE=notify\nOS_UPDATE=1\nVENDOR_MAJOR_GUARD=1\n' >"$W/conf/guests.d/$D.conf"
+    run "$D"
+    ok  "notify-only: 4 pending (ppsolo's major held), nothing installed, no pin" "notify-only 4|1.0 1.0 3.0 1.0 1.0|0" \
+        "$(field "$RES" status) $(field "$RES" pkgs)|$(vver)|$(pinfile)"
+    okm "notify-only: no pin written into the guest" '^$' "$(grep 'major-version pin' "$LOGF")"
+    printf 'OS_UPDATE=1\nBISECT=0\nVENDOR_MAJOR_GUARD=1\nRESTART_OUTDATED=auto\n' >"$W/conf/guests.d/$D.conf"
+    run "$D"
+    ok  "updated again after the rollback"         "updated|1.1 1.1 3.0 1.1 2.0" "$(field "$RES" status)|$(vver)"
+    printf 'OS_UPDATE=1\nBISECT=0\nVENDOR_MAJOR_GUARD=1\nRESTART_OUTDATED=auto\nPKG_ALLOW_MAJOR=("ppvend*=2")\n' >"$W/conf/guests.d/$D.conf"
+    run "$D"
+    ok  "PKG_ALLOW_MAJOR=ppvend*=2: 2.0 installed, ppsolo still held" "2.0 2.0 3.0" "$(vver | cut -d' ' -f1-3)"
+    ok  "result: only ppsolo waits"                "ppsolo 3.0 -> 4.0" "$(field "$RES" majors)"
+    okm "log says the major was allowed"           'vendor package ppvend-server: 1.1 -> 2.0 is a new major, allowed' "$(cat "$LOGF")"
+    # stopped guest: the pin must be gone before it is stopped again
+    pct shutdown "$D" --timeout 60 >/dev/null 2>&1 || pct stop "$D" >/dev/null 2>&1
+    run "$D"
+    okm "stopped run: ok/updated, ppsolo held"     '^(ok|updated)$' "$(field "$RES" status)"
+    ok  "stopped run: guest stopped again"         "stopped" "$(status_of "$D")"
+    pct mount "$D" >/dev/null 2>&1; r=/var/lib/lxc/$D/rootfs
+    pf=$(find "$r/etc/apt/preferences.d/" -maxdepth 1 -name '*pve-patchpilot-majors*' 2>/dev/null | grep -c .); sv=$(awk '/^Package: ppsolo$/{p=1} p && /^Version:/{print $2; exit}' "$r/var/lib/dpkg/status")
+    pct unmount "$D" >/dev/null 2>&1
+    ok  "stopped run: pin removed before the stop, ppsolo held" "0|3.0" "$pf|$sv"
+    pct start "$D" >/dev/null 2>&1; sleep 5
+    # what waits for you: ppsolo's major; `pve-patchpilot approve` counts like PKG_ALLOW_MAJOR
+    hid=$(pp held | awk '/ppsolo 3.0 -> 4.0/ {print $1; exit}')
+    okm "held: the waiting major, with an ID"      '^[0-9a-f]{6}$' "$hid"
+    okm "approve: recorded"                        "^approved: CT$D pp-e2e-vendor: ppsolo 3.0 -> 4.0 " "$(pp approve "$hid" 2>&1 | head -n 1)"
+    run "$D"
+    ok  "approved: ppsolo 4.0 installed, nothing waits any more" "4.0||0" "$(vver | cut -d' ' -f3)|$(field "$RES" majors)|$(pp held | grep -c "CT$D ")"
+    # VENDOR_MAJOR_GUARD=0: the next major (5.0) goes through without anything. The vendor repo publishes 5.0 the way
+    # a real one does: new index *and* new Release (apt keeps its cached index while the Release file is unchanged)
+    pct exec "$D" -- bash -c 'set -e; d=$(mktemp -d); mkdir -p "$d/DEBIAN"
+        printf "Package: ppsolo\nVersion: 5.0\nArchitecture: all\nMaintainer: e2e <e2e@localhost>\nDescription: pve-patchpilot e2e\n" >"$d/DEBIAN/control"
+        dpkg-deb --build --root-owner-group "$d" /opt/pp-vendor/ppsolo_5.0.deb >/dev/null; rm -rf "$d"; cd /opt/pp-vendor
+        for f in *.deb; do dpkg-deb -f "$f"; echo "Filename: ./$f"; echo "Size: $(stat -c %s "$f")"; echo "SHA256: $(sha256sum "$f" | cut -d" " -f1)"; echo; done >Packages
+        printf "Origin: PPVendor\nLabel: PPVendor\nSuite: stable\nCodename: stable\nDate: %s\nSHA256:\n %s %s Packages\n" \
+            "$(LC_ALL=C date -Ru)" "$(sha256sum <Packages | cut -d" " -f1)" "$(stat -c %s Packages)" >Release' ||
+        info "ppsolo 5.0 setup failed"
+    ok  "setup: the vendor repo now offers ppsolo 5.0" "5.0" \
+        "$(pct exec "$D" -- sh -c 'apt-get -qq update >/dev/null 2>&1; apt-cache policy ppsolo' | awk '/Candidate:/ {print $2}')"
+    # the pin can't be written (a directory in its place): no update without it, running or stopped
+    printf 'OS_UPDATE=1\nBISECT=0\nVENDOR_MAJOR_GUARD=1\n' >"$W/conf/guests.d/$D.conf"
+    pct exec "$D" -- mkdir /etc/apt/preferences.d/pve-patchpilot-majors.pref
+    run "$D"
+    ok  "pin not writable (running): failed, not updated, ppsolo still 4.0" "failed|could not write the major-version pin; not updated|4.0" \
+        "$(field "$RES" status)|$(field "$RES" reason)|$(vver | cut -d' ' -f3)"
+    pct shutdown "$D" --timeout 60 >/dev/null 2>&1 || pct stop "$D" >/dev/null 2>&1
+    run "$D"
+    ok  "pin not writable (stopped): failed, stopped again" "failed|could not write the major-version pin; not updated|stopped" \
+        "$(field "$RES" status)|$(field "$RES" reason)|$(status_of "$D")"
+    pct start "$D" >/dev/null 2>&1; sleep 5
+    ok  "pin not writable (stopped): ppsolo still 4.0" "4.0" "$(vver | cut -d' ' -f3)"
+    pct exec "$D" -- rmdir /etc/apt/preferences.d/pve-patchpilot-majors.pref
+    printf 'OS_UPDATE=1\nBISECT=0\nVENDOR_MAJOR_GUARD=0\n' >"$W/conf/guests.d/$D.conf"
+    run "$D"
+    ok  "VENDOR_MAJOR_GUARD=0: the next major goes through" "5.0" "$(vver | cut -d' ' -f3)"
+fi
+
+if want drill; then
+    R=$((BASE + 9))
+    say "restore drill: CT $R"
+    mkct "$R" 'debian-13-standard' pp-e2e-drill
+    vzdump "$R" --storage "$BSTORE" --mode snapshot --compress zstd --notes-template "${NOTES}e2e drill" >"$W/vzdump-drill.log" 2>&1 ||
+        info "vzdump failed (see $W/vzdump-drill.log)"
+    bk=$(pvesh get "/nodes/$(hostname)/storage/$BSTORE/content" --content backup --vmid "$R" --output-format json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[0]["volid"])')
+    okm "backups: the guest and its backup are listed" "CT$R pp-e2e-drill" "$(pp backups)"
+    pp restore-drill "$R" >"$W/drill1.log" 2>&1
+    okm "good backup -> PASS"                      '^PASS: restores and boots, all services, ports and containers of the live guest present' "$(tail -n 1 "$W/drill1.log")"
+    ok  "the drill copy is gone again"             "0" "$(pct list | grep -c -- 'pp-e2e-drill-drill')"
+    okm "the drill is recorded"                    "	$R	$bk	PASS	" "$(cat "$W/state/drills.tsv")"
+    pp restore-drill "$R" --keep >"$W/drill2.log" 2>&1
+    kept=$(grep -oE 'kept as CT[0-9]+' "$W/drill2.log" | grep -oE '[0-9]+$')
+    if [ -n "$kept" ]; then
+        CREATED+=("$kept")
+        okm "--keep: offline, not started at boot, tagged" '^(onboot: 0|tags: patchpilot-rehearsal;patchpilot-exclude)$' "$(pct config "$kept" | grep -E '^(onboot|tags):' | head -n 1)"
+        ok  "--keep: no network"                   "0" "$(pct config "$kept" | grep -c '^net[0-9]')"
+        pct stop "$kept" >/dev/null 2>&1; pct destroy "$kept" --purge >/dev/null 2>&1
+    else ok "--keep leaves the copy" "kept" "none"; fi
+    # the live guest gets a service the backup doesn't have -> PARTIAL, naming it
+    pct exec "$R" -- systemd-run --unit pp-drill-listen python3 -m http.server 7777 >/dev/null 2>&1; sleep 3
+    pp restore-drill "$R" >"$W/drill3.log" 2>&1
+    okm "live guest has more than the backup -> PARTIAL, naming it" '^PARTIAL: .*missing compared with the live guest: .*7777' "$(tail -n 1 "$W/drill3.log")"
+    # a damaged backup file
+    f=$(pvesm path "$bk"); cbad=$(dirname "$f")/vzdump-lxc-$R-2000_01_01-00_00_00.tar.zst
+    head -c $(( $(stat -c %s "$f") / 2 )) "$f" >"$cbad"
+    pp restore-drill "$R" --backup "$BSTORE:backup/$(basename "$cbad")" >"$W/drill4.log" 2>&1
+    okm "damaged backup -> FAIL"                   '^FAIL: the backup did not restore' "$(grep -E '^(PASS|PARTIAL|FAIL)' "$W/drill4.log" | tail -n 1)"
+    ok  "nothing left behind by the failed restore" "0" "$(pct list | grep -c -- 'pp-e2e-drill-drill')"
+    rm -f "$cbad"
+
+    say "links + config history: CT $R"
+    gip=$(pct exec "$R" -- sh -c "ip -4 -o route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p'")
+    pct exec "$R" -- sh -c "mkdir -p /opt/app && printf 'API_URL=http://192.168.250.250:8080/api\nSSH_HOST=$gip:22\nDB_URL=postgres://app:e2eSecretPW@192.168.250.250:5432/app\n' >/opt/app/.env"
+    L=$(pp links --guest "$R")
+    okm "links: dead address explained"            'DEAD http://192.168.250.250:8080 +/opt/app/.env:1 \(API_URL\)  not on any network this host is on' "$L"
+    okm "links: a live one is ok"                  "ok   $gip:22 " "$L"
+    ok  "links: the password in the same file is never shown" "0" "$(grep -c e2eSecretPW <<<"$L")"
+    printf 'OS_UPDATE=0\nBISECT=0\n' >"$W/conf/guests.d/$R.conf"
+    run "$R"
+    okm "history: first run -> first copy"          'first copy of its config' "$(pp history "$R")"
+    pct exec "$R" -- sh -c 'echo "changed by hand" >>/etc/motd; echo "NEW_PASSWORD=e2eSecretPW" >>/opt/app/.env'
+    run "$R"
+    H=$(pp history "$R")
+    okm "history: a hand edit shows as changed since the last run" 'changed since the last run \(by someone or something else\)' "$H"
+    okm "history: ...with the files"               $'M\t/etc/motd' "$H"
+    D=$(pp history "$R" --diff 1)
+    okm "history: the diff shows the new setting, masked" '\+NEW_PASSWORD=<masked:[0-9a-f]{8}>' "$D"
+    ok  "history: the password is not in the repository" "0" "$(grep -rc e2eSecretPW "$W/state/history" 2>/dev/null | awk -F: '{s+=$2} END{print s+0}')"
+fi
+
+say "result: passed=$pass failed=$fail"
+[ "$fail" -eq 0 ]

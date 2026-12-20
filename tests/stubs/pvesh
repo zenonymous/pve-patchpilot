@@ -1,0 +1,17 @@
+#!/bin/bash
+# test stub: pvesh get /nodes/<n>/lxc/<id>/snapshot | /storage/<id> | /nodes/<n>/storage/<id>/content (fixtures/vzdump-content.json)
+if [ "$1" = set ]; then printf 'SET %s' "$2" >>"$PP_STATE_DIR/stub.log"; shift 2; printf ' [%s]' "$@" >>"$PP_STATE_DIR/stub.log"; echo >>"$PP_STATE_DIR/stub.log"; exit "${STUB_SET_RC:-0}"; fi
+case $2 in
+  */config) printf '%s\n' "${STUB_CFG_JSON:-{\}}" ;;
+  /cluster/nextid) echo 9999 ;;
+  /storage/local-lvm) echo '{"storage":"local-lvm","type":"lvmthin","vgname":"pve","thinpool":"data"}' ;;
+  /storage/zfs1)      echo '{"storage":"zfs1","type":"zfspool","pool":"zfs1/subvols"}' ;;
+  /storage/local)     echo '{"storage":"local","type":"dir","path":"/var/lib/vz"}' ;;
+  /storage/*)         echo "storage does not exist" >&2; exit 2 ;;
+  */storage/*/content) cat "$PP_FIXTURES/vzdump-content.json" ;;
+  */snapshot) cat <<'J'
+[{"name":"current","running":1},{"name":"patchpilot-20261128-1027"},{"name":"manual-before-upgrade"},
+ {"name":"patchpilot-20261128-1024-2"},{"name":"patchpilot-20261128-1024"},{"name":"patchpilot-foo"},{"name":"xpatchpilot-20261128-1024"}]
+J
+  ;;
+esac

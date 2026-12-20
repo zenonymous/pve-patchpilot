@@ -1,0 +1,300 @@
+# Operations
+
+## Schedule
+| unit | when | what |
+|---|---|---|
+| `pve-patchpilot-guests.timer` | daily 03:30 (+0-30 min) | running guests: snapshot, update, health check, rollback on failure |
+| `pve-patchpilot-guests-stopped.timer` | first Saturday of the month 02:00 (+0-15 min) | stopped guests: snapshot, start, update, check, stop |
+| `pve-patchpilot-host.timer` | Sunday 05:00 (+0-30 min) | host full-upgrade; reboot only for a new kernel |
+| `pve-patchpilot-postboot.service` | after a reboot pve-patchpilot scheduled | checks kernel, restarts guests, notifies |
+
+All runs share `/run/pve-patchpilot.lock`; the host run waits for a guest run to finish. Change times with
+`systemctl edit pve-patchpilot-guests.timer` (`[Timer]` / `OnCalendar=`).
+
+## Everyday commands
+```bash
+pve-patchpilot status                          # what happened, newest restore point per guest, next runs
+pve-patchpilot guests --dry-run                # what the next run would do
+pve-patchpilot guests --guest 102              # update one guest now (stopped guests: start, update, stop)
+pve-patchpilot guests --guest 102 --guest 103  # several guests now (in the usual run order)
+pve-patchpilot guests --guest 106 --simulate-health-failure   # real update + forced rollback (to test the safety net)
+pve-patchpilot rollback 102 --dry-run          # show the rollback plan
+pve-patchpilot rollback 102                    # roll back (asks you to type the ID)
+pve-patchpilot held                            # everything that waits for you, with an ID each
+pve-patchpilot approve 3f4d9f                  # let it go ahead with the next run
+pve-patchpilot snooze 3f4d9f 14                # no reminders about it for 14 days
+pve-patchpilot quarantine                      # package versions held back on all guests after breaking one
+pve-patchpilot quarantine release libfoo       # let the next run install it again
+pve-patchpilot host --check-root-snapshot      # can the host's / be snapshotted here? (takes + drops one, no reboot)
+pve-patchpilot host --release-hold             # host updates paused after a rollback: allow them again
+pve-patchpilot host --setup-kernel-trial       # UEFI: new kernels get a one-time trial boot first (undo: --remove-kernel-trial)
+pve-patchpilot doctor                          # check the whole setup, with fixes (exit 0 ok / 1 warnings / 2 problems)
+systemctl list-timers 'pve-patchpilot*'
+```
+
+## Excluding or limiting guests
+PVE tags (GUI → guest → Tags, or `pct set <id> --tags "existing;patchpilot-exclude"`; note `--tags` replaces the list):
+`patchpilot-exclude`, `patchpilot-notify` (report only), `patchpilot-security` (security updates only),
+`patchpilot-last` (update after the others). Or per file: `echo 'MODE=exclude' > /etc/pve-patchpilot/guests.d/<id>.conf`.
+
+## Logs and state
+```bash
+journalctl -t pve-patchpilot-guests -t pve-patchpilot-host --since today
+journalctl -t pve-patchpilot-guests | grep -E 'RESULT|SUMMARY|NOTICE'
+```
+- `/var/lib/pve-patchpilot/last-run-{guests,stopped-guests,host}.json`: the last full run of each kind.
+- `/var/lib/pve-patchpilot/guests/<id>.json`: the last result per guest.
+- `/var/lib/pve-patchpilot/notified.tsv`: when each notify-only item (release upgrade, major version, pool warning) was last sent;
+  they repeat at most every `NOTIFY_REPEAT_DAYS`.
+
+## Result statuses
+| status | meaning |
+|---|---|
+| `updated` | something was updated and the health check passed |
+| `ok` | nothing to do, health check passed |
+| `rolled-back` | the health check failed after updating; the guest is back on its snapshot |
+| `failed` | could not snapshot, start, update or roll back; read the reason (and `detail` for the restore command) |
+| `skipped` / `excluded` | template, no guest agent, tag or `MODE=exclude` |
+| `dry-run` | `--dry-run` |
+
+## Metrics and patch debt
+- Prometheus: with `prometheus-node-exporter` installed (its textfile directory exists), every full run writes
+  `/var/lib/prometheus/node-exporter/pve-patchpilot.prom` (`METRICS_FILE` to choose another path, `""` to turn it off;
+  the host, nightly and stopped-guests runs share it, each replacing only its own series and the guests it reported):
+  `pve_patchpilot_last_run_timestamp_seconds{run}`, `pve_patchpilot_run_guests{run,status}`,
+  `pve_patchpilot_guest_status{id,kind,name,status}`, `pve_patchpilot_guest_pending_updates{id,name}`,
+  `pve_patchpilot_guest_security_updates{id,name}`, `pve_patchpilot_quarantined_packages`,
+  `pve_patchpilot_thin_pool_data_percent{pool}`. Useful alerts: `time() - pve_patchpilot_last_run_timestamp_seconds{run="guests"} > 2*86400`
+  (a missed run), `pve_patchpilot_run_guests{status=~"rolled-back|failed|rehearsal-failed"} > 0`.
+- Patch debt: a guest whose security updates keep waiting (notify-only, rolled back, failed, held by a rehearsal, held
+  back by the fleet quarantine: `sec_held=` on its result line) gets
+  a notice once they have waited `PATCH_DEBT_DAYS` (14). State: `/var/lib/pve-patchpilot/patch-debt.tsv`.
+- Address watch (`IP_WATCH=1`): the nightly run records each running guest's address and adds a notice when it
+  changed and the guest gets its address by DHCP (or its address mode is unknown, e.g. a VM configured inside the guest).
+  A host reboot can hand a DHCP guest a new address, which silently breaks bookmarks and links between services.
+  `doctor` lists every DHCP guest and warns for 7 days after an address change. Fix: a fixed address
+  (`pct set ID -net0 ...,ip=192.168.0.x/24,gw=...`) or a DHCP reservation. State: `/var/lib/pve-patchpilot/addresses.tsv`.
+
+## Space: what snapshots really cost
+`pve-patchpilot space` lists each thin pool's use, its trend and every snapshot by the space **only it** uses (what
+deleting it frees; from `thin_ls`, read through a short-lived metadata snapshot of the pool that is always released).
+Several snapshots of one disk can share blocks: deleting them together frees more than the sum. Each nightly run
+records the pool's use; once there are 5 runs over 5 days, `doctor` shows the trend and the run sends a notice when the
+pool is on course to reach `THIN_MAX_DATA_PCT` (when updates stop) within `POOL_FORECAST_DAYS` (21).
+`SNAP_BUDGET_GB` (off): per guest, older update snapshots may hold at most this much space alone; the oldest are
+dropped first, the newest is always kept, snapshots made by anything else are never touched.
+
+## Vendor packages and major versions
+Packages from a vendor's repository (`repo.jellyfin.org`, `archive.ntfy.sh`, `download.docker.com`, NodeSource, PPAs)
+are updated within their major version only. When the repository offers a new major, the run installs the newest version
+of the current major instead and sends a notice, e.g. *"CT107 jellyfin: jellyfin, jellyfin-server, jellyfin-web
+10.11.6 -> 12.4 (from Jellyfin) is a new major version: held, 10.11.11 (same major) installed instead"*. To allow it,
+read the vendor's release notes, then `pve-patchpilot approve <ID>` (the notice names it), or add what the notice
+suggests to `guests.d/<id>.conf`: `PKG_ALLOW_MAJOR=("jellyfin*=12")` (that major only; `"name"` without `=` allows
+every major). The distribution's own
+packages are never held (`APT_DISTRO_ORIGINS`: the `o=` field of `apt-cache policy`; `DNF_DISTRO_REPOS`: repo ids).
+On apt the choice is a pin file in the guest (`/etc/apt/preferences.d/pve-patchpilot-majors.pref`) that exists only
+while the run works on that guest; on dnf the package is excluded and its same-major version installed explicitly.
+`VENDOR_MAJOR_GUARD=0` turns it off (globally or per guest).
+
+## Restarts after updates
+An update replaces files on disk; running services keep the old code until they restart, so a security fix isn't in
+use yet. After each update of a running guest (also on nights with nothing new), services that still map replaced
+libraries or binaries are restarted (`RESTART_OUTDATED=auto`). If PID 1 or dbus is affected, or the guest has no
+systemd, the guest is rebooted instead (seconds for a container); not if something running now wouldn't come back
+after a reboot (a Docker container without a restart policy, a service started by hand): then only the services are
+restarted and the result says a reboot is needed. Results show what was done (`restarted=` in the result line, the
+guest's Notes). `units`: never reboot; `off`: only report. `doctor` lists what still runs old code, on the host too
+(the host is only reported, never restarted).
+
+## Security radar and end of life
+Each run checks, per guest:
+- **what tonight's update fixes** (`CVE_LOOKUP=osv`): the source packages and versions of the pending updates are looked
+  up on OSV.dev (nothing else about the host or guest is sent); the result line says e.g. `fixes="12 CVE(s) (2 high)"`.
+  A CVE that CISA lists as actively exploited (KEV) gets its own high-priority notice.
+- **open security advisories of the apps** (`SECURITY_RADAR=1`): the GitHub security advisories of pinned apps
+  (Immich, `pin:` apps), helper apps (`HELPER_REPO`), Pi-hole (Core/Web/FTL) and vendor packages
+  (`ADVISORY_REPOS=("pkg=owner/repo")`; built in: Jellyfin, ntfy, Caddy, Traefik, Grafana, Gitea, Forgejo) are matched
+  with the installed version. Each affecting advisory is a notice (repeated weekly). A high or critical one makes the
+  fixing release of a pinned app skip `PIN_MIN_AGE_DAYS` (still within the pin policy).
+- **end of life** (`EOL_RADAR=1`): the guest's OS release and the runtimes found in it (Node.js, PostgreSQL, also inside
+  Docker containers, MariaDB, Redis, PHP, Docker Engine), and the host's Proxmox VE and Debian, against endoflife.date.
+  Past its end -> a monthly notice; within 90 days -> a notice. The guest's Notes and `doctor` show both.
+Downloads are cached in `/var/lib/pve-patchpilot/radar` (a day for advisories and KEV, a week for end-of-life data); with
+no network the cache is used, without a cache the check is skipped.
+
+## Docker image preflight
+Between `docker compose pull` and `up`, each service whose image changed is compared with its new image
+(`COMPOSE_PREFLIGHT=1`). A service is **held** (keeps its current container; the others are updated) when its
+healthcheck runs a program the old image had and the new one hasn't, when the image runs as another user and the
+service has volumes, when a path it mounts is no longer the image's volume, or when a port it publishes is no longer
+exposed. Reported only: another base system (e.g. a move to distroless), no shell any more, a new entrypoint.
+A held service gets one notice with the reason and how to accept it (`pve-patchpilot approve <ID>`, or
+`COMPOSE_PREFLIGHT_ACK="svc@<image-id>"` in `guests.d/ID.conf`); fixing the compose file (e.g. a healthcheck that works
+with the new image) also clears it.
+
+## Data checks (CANARIES)
+Counts that must not drop during an update, measured before the update and after the health check passed. A drop of
+more than `CANARY_MAX_DROP_PCT` (5; per check `NAME|SPEC|PCT`), any drop to zero, or a check that worked before and
+can't be measured after fails the update: rollback, like any other failed check. Growth is always fine; a check that
+can't be measured before the update is skipped and sends a notice (it protects nothing until it is fixed). A `cmd:`
+command may contain shell pipes: `|` only separates a NAME without `:` in front and a number at the end.
+`discover` suggests them for Immich and Pi-hole.
+
+## Broken links between services
+`pve-patchpilot links` reads each running guest's config files and tries every LAN address they point at from inside
+that guest. Dead ones are explained: the old address of a guest (from the address watch), a network this host isn't on
+(renumbered?), a guest that doesn't answer on that port, a name that doesn't resolve. Only file, line, setting name and
+`scheme://host:port` are shown or stored, never the line itself (it may hold a password). The nightly run
+(`LINK_CHECK=1`) sends a notice for each link that is dead now and wasn't last time; `LINK_IGNORE` leaves files or
+targets out (`LINK_IGNORE` and `LINK_PATHS` work globally and per guest in `guests.d/ID.conf`).
+
+## Disk space inside guests
+Each run measures the guest's own filesystems (`df` inside the guest; Docker layers, memory filesystems and network
+shares left out). At `GUEST_DISK_WARN_PCT` (90) you get a notice with the command to see what grew and the one to grow
+the disk; from 98% it is urgent (sent at once, also in digest mode). Nothing is refused: a full disk isn't caused by an
+update, and a failed update is still rolled back. `doctor` shows the last measurement. Per guest in `guests.d/ID.conf`
+(`GUEST_DISK_WARN_PCT=0` = off). Containers: `pct resize ID rootfs +8G` works online; disks can't be shrunk.
+
+## Services that were already down
+The health check only fails an update for what the update broke: a unit that had failed before is left out. It is
+still down, so it gets a notice (repeated weekly while it stays failed) with the commands to look at it. A unit you
+know about: `FAILED_UNITS_IGNORE="name.service other-*"` (globally or in `guests.d/ID.conf`), or disable it in the guest.
+
+## Config history
+Every run copies each guest's `/etc` and app config files into `/var/lib/pve-patchpilot/history` (a local git repository,
+0700, never pushed) before and after the update (`HISTORY=1`). Before copying, the values of password/token/key-like
+settings, passwords in URLs and private keys are replaced by `<masked:xxxxxxxx>` (an HMAC with a key only this host has:
+a changed secret still shows as a change); `/etc/shadow`, SSH host keys, private keys and databases are never copied.
+`pve-patchpilot history ID` lists the commits ("changed since the last run (by someone or something else)" vs "after
+the update run"); `--diff [N]` shows one. A failed update's evidence lists what changed since the last run.
+
+## Backups and restore drills
+`pve-patchpilot backups` (and `doctor`) show for every guest its newest backup, its age, the job that covers it and
+where data exists in one place only. `pve-patchpilot restore-drill ID` restores the newest backup as an offline guest
+(no network, no bind mounts or devices, not started at boot), boots it and compares it with the live guest: PASS,
+PARTIAL (boots, something missing: listed) or FAIL; then it is destroyed (`--keep` leaves it). It refuses when the
+restore would push the thin pool past `THIN_MAX_DATA_PCT`. `RESTORE_DRILL=1` drills every guest monthly (backups up to
+`RESTORE_DRILL_MAX_GB`) after the stopped-guest run and sends one report.
+
+## Away mode
+`pve-patchpilot away 2026-12-20..2027-01-04` (or `away until 2027-01-04`; the second date is the day you're back):
+guests get security updates only (apt, dnf; apk guests wait), app updates are worked out but wait, host runs are
+skipped, and only problems and urgent notices (an actively exploited CVE, a critical advisory) notify. The first run on the day you're back sends a welcome-back summary first: what was
+installed, what went wrong, what waits. `away status` shows it so far; `away off` ends it early.
+
+## Notifications
+- `NTFY_URL` (+ `NTFY_TOKEN`): ntfy with priority and tags.
+- `WEBHOOK_URL` (+ `WEBHOOK_AUTH_HEADER`): JSON `{"title","message","priority","severity","tags","host"}`.
+- Neither set (or `NOTIFY_BACKENDS=pve`): Proxmox's notification system. Templates live in
+  `/etc/pve/notification-templates/default/pve-patchpilot-{subject,body}.txt.hbs` (created on first use, never overwritten).
+- Dead-man's switch: `PING_URL` (nightly), `PING_URL_STOPPED` (monthly), `PING_URL_HOST` (weekly): a healthchecks.io-style
+  URL or an Uptime Kuma push URL. A missed run then alerts you, which a notification alone can't.
+- **Quiet nights, weekly digest** (`NOTIFY_STYLE=digest`, `DIGEST_DAY=Sun`): a run notifies only when something needs
+  you now: an update failed or was rolled back, a rehearsal held one, an urgent notice (tonight's update fixes an actively
+  exploited CVE; a critical advisory), a host problem. Everything else is collected and sent once a week: what was
+  updated (packages, app versions), what waits for you (what `held` lists, each with the ID to approve it; approved
+  and snoozed items left out), CVEs fixed, restarts, open advisories, end of life, the host's runs, notices. `pve-patchpilot digest` shows what the next one would say; `--send` sends it now.
+  `NOTIFY_STYLE=nightly` (default): a summary after every run, as before.
+- **Details attached** (`NOTIFY_ATTACH=1`, ntfy): a notification about a failed, rolled-back or held update carries
+  `details.txt`, readable on the phone (ntfy's iOS/Android apps): the reason, failed units with their status, the end of
+  the journal, containers that stopped with their logs, which packages the update changed, the end of the update output.
+  It is shortened (the full evidence stays in `/var/lib/pve-patchpilot/evidence/`) and masked like the config history:
+  values of password/token/key settings, `key=value` secrets anywhere in a line, passwords in URLs and Bearer/Basic
+  credentials become `<masked:...>`. The ntfy server must allow attachments: `base-url` and `attachment-cache-dir` set in its
+  `server.yml` (sizes: `attachment-file-size-limit`, `attachment-total-size-limit`); a server that refuses gets the
+  plain message instead. ntfy serves an attachment to anyone who has its link until it expires (`attachment-expiry-duration`, 3h by
+  default): keep the topic private, or set `NOTIFY_ATTACH=0`.
+- **Outbox**: a notification ntfy or the webhook didn't accept (server down, network) is kept in
+  `/var/lib/pve-patchpilot/outbox` and sent with the next run, marked "(delayed from ...)". If messages keep failing for
+  `NOTIFY_FALLBACK_HOURS` (12) and `NOTIFY_FALLBACK_URL` is set (e.g. `https://ntfy.sh/<long random topic>` you subscribe
+  to), one alert without any details goes there: how many notifications wait since when. `doctor` shows the outbox.
+
+## Held items and approvals
+Some updates wait for you on purpose: a vendor package's new major version, community-scripts changes held for review,
+a helper app's new major, a pinned app whose release notes need a look or whose new release is beyond its pin policy, a
+compose service kept on its image by the preflight, an update that broke its rehearsal, a version quarantined after it
+broke a guest, host updates paused after a rollback. Each notice says how to let it through; `held` lists them all:
+```bash
+pve-patchpilot held              # what waits, with an ID each (--all: snoozed ones too); `status` counts them
+pve-patchpilot approve 3f4d9f    # let it go ahead with the next run (or now: pve-patchpilot guests --guest <id>)
+pve-patchpilot snooze 3f4d9f     # no reminders about it for 7 days (snooze ID DAYS: 1-90); it stays listed
+```
+An approval is the same as the matching setting (`PKG_ALLOW_MAJOR`, `HELPER_ACK`, `PIN_ACK_*`, `COMPOSE_PREFLIGHT_ACK`)
+and lets exactly that item through: that major, those findings, that version. It is kept in
+`/var/lib/pve-patchpilot/approved.tsv`, not in your config; the settings keep working. The run that applies it still
+snapshots, checks and rolls back as always. A pinned app approved past its policy can still stop at release notes that
+need a look (a second approval). Approving a failed rehearsal lets the next run update without one, once. A quarantined
+version is released early (as `quarantine release`) and the host hold lifted (as `host --release-hold`): those two only
+on the command line, because both mean "look at what broke first". An item leaves the list once nothing waits any more.
+
+### Tap-to-approve buttons (ntfy)
+With `NTFY_COMMAND_TOPIC` and `NTFY_BUTTON_TOKEN` set and `pve-patchpilot-listen.service` running, each new waiting
+item comes as its own message with **Approve** and **Snooze 7 days** buttons (`NOTIFY_STYLE=digest`: every waiting
+item, together with the weekly digest; away mode: none). How it works:
+- A button posts a command to the command topic, e.g. `pp1 approve 3f4d9f <expires> <nonce> <signature>`. This host
+  signs each one with a key that never leaves it (`/var/lib/pve-patchpilot/command.key`); it expires after 14 days and
+  works once.
+- `pve-patchpilot listen` (the service) follows the command topic, outbound only (no port opens on the host), checks
+  signature, expiry and that the command wasn't used before, and runs `pve-patchpilot approve|snooze ID --via phone`;
+  nothing else. A short confirmation follows.
+- The button token inside the message may only post to the command topic. Someone who can read your notifications
+  could post junk there, which the listener ignores; a command it accepts can only come from this host.
+- Buttons work while the phone reaches the ntfy server (home network or VPN), like opening the message itself.
+
+Setup on the ntfy server, once (`pve-host` stands for the user whose token is `NTFY_TOKEN`):
+```bash
+ntfy user add --role=user pp-buttons                        # a user only for the buttons
+ntfy access pp-buttons pp-cmd-<random> write-only           # it may only post commands
+ntfy access pve-host pp-cmd-<random> read-only              # the host may read them
+ntfy token add --label "pve-patchpilot buttons" pp-buttons  # -> NTFY_BUTTON_TOKEN
+```
+Then `NTFY_COMMAND_TOPIC="pp-cmd-<random>"` and `NTFY_BUTTON_TOKEN="tk_..."` in `pve-patchpilot.conf`
+(`NTFY_LISTEN_TOKEN` if the host should read with another token than `NTFY_TOKEN`) and
+`systemctl enable --now pve-patchpilot-listen.service`. `doctor` checks that the host can read the topic and that the
+listener runs; `journalctl -u pve-patchpilot-listen` shows each command and what became of it.
+
+## Release upgrades (Debian containers)
+```bash
+pve-patchpilot release-upgrade 101 --rehearse-only   # rehearsal on an offline clone; the guest is not changed
+pve-patchpilot release-upgrade 101                   # rehearsal, then the real upgrade (asks for the ID)
+```
+The guest only downloads the new packages; a snapshot `patchpilot-pre-<release>-<date>` is taken; a thin clone of it
+(no network, no bind mounts) upgrades, reboots and is health-checked. The result lists config files where Debian ships
+new defaults (`*.dpkg-dist`, with diffs; your versions are kept). After a passed rehearsal the real guest gets the same
+upgrade, a reboot and the full health check; on failure it is rolled back to the snapshot. The snapshot is kept until
+you delete it (`pct delsnapshot <id> <name>`). Details: `/var/lib/pve-patchpilot/evidence/release-*`.
+
+## Helper scripts held for review
+The notice lists the changed lines and ends with `HELPER_ACK="pro0123456789 cor0123456789"`: one token per repository,
+naming exactly the findings listed. Read the lines (the notice names the files;
+`https://github.com/community-scripts/ProxmoxVE/compare/<old>...<new>` shows the full diff), then put that line into
+`/etc/pve-patchpilot/guests.d/<id>.conf` (or `pve-patchpilot approve <ID>`, same effect) to let the next run install
+it. The token stays valid while the cooldown commit
+moves on, until a new finding turns up (then you get a new notice with a new token). A diff GitHub doesn't send (too
+large, or 300+ files) is never passed unread: it holds, like a finding.
+
+## When an update failed
+- If it was a single OS package (apt/dnf), the run usually fixed itself: the result is `updated` with `held=<package>=<version>`
+  and a notice naming the package and what it broke. The guest has every other update. Look at the package's bug
+  tracker; the hold ends after `QUARANTINE_DAYS` or when a newer version is published, or release it by hand.
+- `pve-patchpilot status` shows the reason, the evidence directory and the kept broken state per guest; the guest's
+  Notes in the GUI say the same, and it carries the `patchpilot-failed` tag until the next good run.
+- Evidence: `/var/lib/pve-patchpilot/evidence/<id>-<time>/`: `summary.txt` (what was lost), `update.log`,
+  `packages.diff`, `guest.txt` (failed units, their status, journal warnings, the whole journal since the update began),
+  `docker.txt`, `fingerprint.before/.after`. The summary lists what was lost and what is new: a lost port next to a new
+  one usually means a setting moved it.
+- Look at the broken state without touching production: `pve-patchpilot inspect <id>` creates a copy without network
+  (it asks first; `--dry-run` shows the commands). `pct start <new> && pct enter <new>`, and `pct destroy <new> --purge`
+  when done.
+- A fingerprint failure you consider fine (a port the new version doesn't use any more, a service that was replaced):
+  add it to `FINGERPRINT_IGNORE` in `guests.d/<id>.conf`, e.g. `FINGERPRINT_IGNORE="port:8080 svc:old-name.service"`.
+
+## Troubleshooting
+- **"config: <file>:<line>: ..." / exit 78**: a config file has a typo or unsupported syntax; `pve-patchpilot check-config`
+  lists every problem. A broken guest file only fails that guest (`status=failed reason="config error: ..."`).
+- **"another pve-patchpilot run holds /run/pve-patchpilot.lock"**: a run is in progress (`systemctl status 'pve-patchpilot-*'`).
+- **Refused: thin pool ... data=9x%**: free space (`pct fstrim`, delete old snapshots) or raise the limit knowingly.
+- **A guest is rolled back every night**: the reason is in `status` and the notification; fix it, or tag the guest
+  `patchpilot-notify` until you can. A failed unit that was already failed before the update does not count (it gets its own notice).
+- **VM skipped: agent not responding**: install and start `qemu-guest-agent` in the VM and enable it in the VM options.

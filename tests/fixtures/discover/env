@@ -1,0 +1,4 @@
+IMMICH_VERSION=v3.4.2
+WIDGET_TAG="1.2.3"
+# SIDE_TAG=9.9.9
+DB_PASSWORD=not-a-real-secret

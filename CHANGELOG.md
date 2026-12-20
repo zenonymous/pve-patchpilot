@@ -1,0 +1,58 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+First public cut of what ran privately as `autoupdate` since 2026-11-28. Developed and tested on a Proxmox VE 9 host:
+unit tests (`make test`), release tests (`make release-test`) and end-to-end tests on real throwaway guests
+(`tests/e2e.sh`: Debian, AlmaLinux, Alpine, a VM, a non-snapshot storage, bisect, rehearsals, release upgrades).
+
+**Updating guests**
+- Snapshot, update (apt, dnf/yum, apk; security-only mode), apps (Docker Compose, version pins with policy/cooldown/
+  release-note scan, community helper scripts on a commit cooldown, Pi-hole), health check, automatic rollback.
+- Zero-config health check (fingerprint): ports, services, containers and web answers that worked before must work after.
+- Bisect: a failed apt/dnf update is narrowed down to the package(s) that broke it; the rest is installed; the bad
+  version is quarantined on all guests.
+- Rehearsal (`REHEARSE=1`): the update runs first on an offline thin clone (containers and VMs on LVM-thin).
+- `release-upgrade`: Debian containers to the next release, rehearsed first, with rollback.
+- Helper-script review: community-scripts changes are checked before a newer commit runs.
+- vzdump fallback when a storage can't snapshot; pool guards and early warnings; fstrim before container snapshots.
+
+- Vendor packages stay on their major version: updates from vendor repositories (Jellyfin, ntfy, Docker, PPAs) are
+  installed within the current major, a new major waits for `PKG_ALLOW_MAJOR` (notice with the exact line).
+- Problems that aren't an update's fault are reported, not ignored: a guest filesystem at `GUEST_DISK_WARN_PCT` (90%;
+  urgent from 98%) and a service that had already failed before the update each get a notice; `doctor` shows disk use.
+- A failed health check names what is new next to what was lost (`lost: port 8080 ...; new: port 15264 ...`: a port
+  that moved), and the evidence holds the guest's journal since the update began (restarts and app output are info level).
+- `guests --guest ID` can be given more than once: those guests, each once, in the usual run order.
+- Updates take effect: services still running replaced libraries or binaries are restarted after the update; PID 1 or
+  dbus -> the guest is rebooted, unless something running wouldn't come back (`RESTART_OUTDATED`).
+
+- Security radar: which CVEs an update fixes (OSV.dev; actively exploited ones per CISA KEV get a high-priority notice),
+  open GitHub security advisories of apps (Immich, helper apps, Pi-hole, vendor packages) with a notice per advisory;
+  a high/critical one lets a pinned app's fix skip the minimum age.
+- End-of-life radar: guest OS releases, Node.js, PostgreSQL (also in containers), MariaDB, Redis, PHP, Docker Engine and
+  the host's Proxmox VE, against endoflife.date.
+
+- Notifications: quiet nights with a weekly digest (`NOTIFY_STYLE=digest`), failure details as an ntfy attachment
+  (failed units, journal, containers, package changes; secrets masked), an outbox that resends what the notification
+  server didn't take, plus an optional content-free fallback alert.
+- One list of what waits for you (`held`), one way to let it through (`approve ID`) or quiet it (`snooze ID`), instead
+  of a different setting per kind; optional ntfy buttons (Approve / Snooze) with signed, single-use commands that the
+  host picks up from a command topic (`pve-patchpilot-listen.service`, outbound only).
+
+**Updating the host**
+- Weekly full-upgrade, protected PVE packages, reboot only for a new kernel, post-boot check.
+- Root snapshot (LVM root) with automatic rollback, the failed boot's log kept; kernel trial boot (UEFI BootNext).
+
+**Seeing what happened**
+- Notifications (ntfy, Proxmox's notification system, webhook), dead-man's-switch pings, status in the guests' Notes and
+  a `patchpilot-failed` tag, evidence bundles + `inspect`, `status`, `rollback`, `quarantine`, `doctor`, Prometheus
+  metrics, patch-debt notices, a notice when a DHCP guest's address changed.
+- Docker image preflight (a new image that doesn't fit its compose file is held, with the reason), data checks
+  (`CANARIES`: counts that must not drop; presets for Immich, Pi-hole, Jellyfin).
+- `backups` (coverage: which guests have a backup, how old, which job) and `restore-drill` (restore offline, boot,
+  compare with the live guest; optional monthly); `links` (config references to LAN addresses, dead ones explained);
+  `space` (what each snapshot really holds, pool trend and forecast, optional snapshot budget); `history` (each guest's
+  config in a local git repository, secrets masked, "who changed what"); `away` (security-only while you're away,
+  welcome-back summary).
+- Config files are parsed, never executed (`check-config`); PVE tags for exclude/notify/security/last; cluster nodes refused.

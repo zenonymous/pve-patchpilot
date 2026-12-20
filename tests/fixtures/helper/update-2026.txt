@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Community-Scripts update entrypoint (generated - do not edit by hand).
+# Regenerated on install and on every successful update.
+export SCRIPT_SLUG="homarr"
+export UPDATE_SCRIPT_NAME="homarr"
+export COMMUNITY_SCRIPTS_URL="https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main"
+export COMMUNITY_SCRIPTS_CORE_URL="https://raw.githubusercontent.com/community-scripts/core/d1cec87881d7de053d86434aaf98eb203170c1b9"
+export COMMUNITY_SCRIPTS_WEBSITE_URL="https://community-scripts.org"
+# Pull the shared helper; it decides whether this app can still be updated. If it
+# cannot be fetched, fall back to the legacy direct pull so `update` still works.
+_cs_helper="$(curl -fsSL --connect-timeout 10 "${COMMUNITY_SCRIPTS_CORE_URL}/misc/update.sh" 2>/dev/null)"
+if [[ -n "$_cs_helper" ]]; then
+  bash -c "$_cs_helper"
+else
+  echo "Update helper unavailable - falling back to direct update."
+  bash -c "$(curl -fsSL "${COMMUNITY_SCRIPTS_URL}/ct/${UPDATE_SCRIPT_NAME}.sh")"
+fi

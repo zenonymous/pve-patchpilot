@@ -1,0 +1,10 @@
+#!/bin/bash
+# test stub: pct list | config <id> | status <id> | delsnapshot | fstrim (output fixtures/fstrim-100.txt, rc $STUB_FSTRIM_RC)
+case $1 in
+  list)   printf 'VMID       Status     Lock         Name\n'; for f in "$PP_FIXTURES"/pct/*.conf; do b=${f##*/}; printf '%s        running                 x\n' "${b%.conf}"; done ;;
+  config) cat "$PP_FIXTURES/pct/$2.conf" ;;
+  status) echo "status: running" ;;
+  delsnapshot) echo "DELSNAP $2 $3" >>"$PP_STATE_DIR/stub.log" ;;
+  fstrim) echo "FSTRIM $2" >>"$PP_STATE_DIR/stub.log"; cat "$PP_FIXTURES/fstrim-100.txt"; exit "${STUB_FSTRIM_RC:-0}" ;;
+  *) echo "stub pct: unsupported $*" >&2; exit 99 ;;
+esac

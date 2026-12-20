@@ -1,0 +1,6 @@
+app_db|5432/tcp|app|Up 9 hours (healthy)
+app_server|0.0.0.0:2283->2283/tcp, [::]:2283->2283/tcp|app|Up 9 hours (healthy)
+app_worker||app|Up 9 hours (healthy)
+dash|0.0.0.0:3000->3000/tcp, [::]:3000->3000/tcp|app|Up 9 hours (unhealthy)
+old-admin|0.0.0.0:8081->8081/tcp, [::]:8081->8081/tcp|old|Up 10 hours
+loose|0.0.0.0:9000->9000/tcp||Up 1 hour

@@ -1,0 +1,508 @@
+[
+ {
+  "ghsa_id": "GHSA-86ch-2247-gr56",
+  "cve_id": null,
+  "summary": "Unauthenticated Host-header injection and RSS cache poisoning",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2026-10-31T15:55:27Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "other",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": ">= 2.1.0, <= 2.5.8",
+    "patched_versions": "2.5.9"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-v2p3-6f5h-6hhf",
+  "cve_id": null,
+  "summary": "Authenticated RCE via Apprise CLI Argument Injection (Missing -- Separator)",
+  "severity": "high",
+  "state": "published",
+  "published_at": "2026-11-02T05:54:44Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "other",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": ">= 1.0.6, <= 2.5.7",
+    "patched_versions": "2.5.8"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-98hr-q8q8-5j23",
+  "cve_id": null,
+  "summary": "Rootless privilege escalation",
+  "severity": "high",
+  "state": "published",
+  "published_at": "2026-10-27T03:01:23Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "Rootless Docker Image only"
+    },
+    "vulnerable_version_range": ">= 2.0.0, <= 2.5.5",
+    "patched_versions": "2.5.6"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-wf2j-5mc7-5c4w",
+  "cve_id": null,
+  "summary": "Unauthenticated resource exhaustion DoS in ping badge endpoint via arbitrary monitor IDs",
+  "severity": "high",
+  "state": "published",
+  "published_at": "2026-10-09T02:30:47Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": "<=2.5.3",
+    "patched_versions": "2.5.4"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-v832-4r73-wx5j",
+  "cve_id": "CVE-2026-33130",
+  "summary": "Another Server-side Template Injection (SSTI) in Notification Templates Allows Arbitrary File Read",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2026-03-16T05:46:42Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": ">= 1.23.0",
+    "patched_versions": "2.2.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-c7hf-c5p5-5g6h",
+  "cve_id": "CVE-2026-32230",
+  "summary": "Missing Authorization Check on Ping Badge Endpoint Leaks Ping times of montors without needing to be on a status page",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2026-03-11T06:52:49Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": ">= 2.0.0 && <= 2.1.3 ",
+    "patched_versions": "2.2.0"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-9fg7-wgm7-57fh",
+  "cve_id": null,
+  "summary": "RSS status feed does not set content type, leading to a Stored XSS in Public Status Page RSS Feed via CDATA escaped Monitor Name IF USING AN UNSECURE CLIENT",
+  "severity": "low",
+  "state": "published",
+  "published_at": "2026-02-08T15:49:41Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": ">= 2.0.0 && <= 2.0.2",
+    "patched_versions": "2.1.0"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-vffh-c9pq-4crh",
+  "cve_id": null,
+  "summary": "Server-side Template Injection (SSTI) in Notification Templates Allows Arbitrary File Read",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2025-10-20T14:33:43Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": ">= 1.23.0 && <= 1.23.16",
+    "patched_versions": "1.23.17"
+   },
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": "<= 2.0.0-beta.4",
+    "patched_versions": "2.0.0"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-5px6-fx2w-459r",
+  "cve_id": null,
+  "summary": "Unauthenticated file read of files that begin with `index.`",
+  "severity": "high",
+  "state": "published",
+  "published_at": "2025-06-04T05:16:23Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": ">= 2.0.0-beta.0, <= 2.0.0-beta.2",
+    "patched_versions": "2.0.0-beta.3"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-qjxc-h5jf-c7rj",
+  "cve_id": null,
+  "summary": "GCP and selected cloud providers provide metadata endpoints to the local network which can be queried to extract sensitive information via authentificated accounts in uptime kuma",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2025-10-13T13:19:51Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": "*",
+    "patched_versions": ""
+   },
+   {
+    "package": {
+     "ecosystem": "docker",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": "*",
+    "patched_versions": ""
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-hx7h-9vf7-5xhg",
+  "cve_id": null,
+  "summary": "Regular Expression in pushdeeer and whapi file Leads to ReDoS Vulnerability Due to Catastrophic Backtracking",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2025-03-29T00:18:45Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": ">= 1.15.0 && <= 1.23.16",
+    "patched_versions": ""
+   },
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": "2.0.0-beta.0, 2.0.0-beta.1",
+    "patched_versions": "2.0.0-beta.2"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-2qgm-m29m-cj2h",
+  "cve_id": "CVE-2024-56331",
+  "summary": "Local File Inclusion (LFI) via Improper URL Handling in `Real-Browser` monitor",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2024-12-20T14:23:08Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": "1.23.0 - 1.23.15",
+    "patched_versions": "1.23.16"
+   },
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": "2.0.0-beta.0",
+    "patched_versions": "2.0.0-beta.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-23q2-5gf8-gjpp",
+  "cve_id": null,
+  "summary": "Enabling Authentication does not close all logged in socket connections immediately ",
+  "severity": "low",
+  "state": "published",
+  "published_at": "2024-04-19T03:24:03Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "docker",
+     "name": "louislam/uptime-kuma"
+    },
+    "vulnerable_version_range": "<=1.23.11",
+    "patched_versions": "1.23.12"
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "louislam/uptime-kuma"
+    },
+    "vulnerable_version_range": "<=1.23.11",
+    "patched_versions": "1.23.12"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-88j4-pcx8-q4q3",
+  "cve_id": "CVE-2023-49804",
+  "summary": "Changing Password does not close all logged in socket connections immediately",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2023-12-10T17:56:02Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "docker",
+     "name": "louislam/uptime-kuma"
+    },
+    "vulnerable_version_range": "<= 1.23.8",
+    "patched_versions": "1.23.9"
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "louislam/uptime-kuma"
+    },
+    "vulnerable_version_range": "<= 1.23.8",
+    "patched_versions": "1.23.9"
+   },
+   {
+    "package": {
+     "ecosystem": "docker",
+     "name": "louislam/dockge"
+    },
+    "vulnerable_version_range": "<= 1.3.2",
+    "patched_versions": "1.3.3"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-mj22-23ff-2hrr",
+  "cve_id": "CVE-2023-49805",
+  "summary": "Missing Origin Validation in WebSockets",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2023-12-10T17:55:38Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "docker",
+     "name": " louislam/dockge"
+    },
+    "vulnerable_version_range": "<= 1.3.2",
+    "patched_versions": "1.3.3"
+   },
+   {
+    "package": {
+     "ecosystem": "docker",
+     "name": " louislam/uptime-kuma"
+    },
+    "vulnerable_version_range": " <= 1.23.8",
+    "patched_versions": " 1.23.9"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-hfxh-rjv7-2369",
+  "cve_id": null,
+  "summary": "Authenticated remote code execution via TailscalePing",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2023-11-24T17:20:45Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": ""
+    },
+    "vulnerable_version_range": ">= 1.23.0 && <= 1.23.6",
+    "patched_versions": "1.23.7"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-v4v2-8h88-65qj",
+  "cve_id": "CVE-2023-49276",
+  "summary": "Attribute Injection leading to XSS(Cross-Site-Scripting)",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2023-11-24T12:08:33Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "uptime-kuma"
+    },
+    "vulnerable_version_range": ">= 1.20.0 && <= 1.23.6",
+    "patched_versions": "1.23.7"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-g9v2-wqcj-j99g",
+  "cve_id": "CVE-2023-44400",
+  "summary": "Persistentent User Sessions ",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2023-10-09T12:49:48Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "docker",
+     "name": "louislam/uptime-kuma"
+    },
+    "vulnerable_version_range": "<= v1.23.2",
+    "patched_versions": "v1.23.3"
+   },
+   {
+    "package": {
+     "ecosystem": "node.js",
+     "name": "louislam/uptime-kuma"
+    },
+    "vulnerable_version_range": "<= v1.23.2",
+    "patched_versions": "v1.23.3"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-vr8x-74pm-6vj7",
+  "cve_id": "CVE-2023-36822",
+  "summary": "Authenticated path traversal via plugin repository name leading to unavailability or data loss",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2023-07-04T13:03:10Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "docker",
+     "name": "louislam/uptime-kuma"
+    },
+    "vulnerable_version_range": "<= 1.22.0",
+    "patched_versions": "1.22.1"
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "louislam/uptime-kuma"
+    },
+    "vulnerable_version_range": "<= 1.22.0",
+    "patched_versions": "1.22.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-7grx-f945-mj96",
+  "cve_id": "CVE-2023-36821",
+  "summary": "Authenticated remote code execution via malicious plugin installation",
+  "severity": "high",
+  "state": "published",
+  "published_at": "2023-07-04T13:02:46Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "docker",
+     "name": "louislam/uptime-kuma"
+    },
+    "vulnerable_version_range": "<= 1.22.0",
+    "patched_versions": "1.22.1"
+   },
+   {
+    "package": {
+     "ecosystem": "npm",
+     "name": "louislam/uptime-kuma"
+    },
+    "vulnerable_version_range": "<= 1.22.0",
+    "patched_versions": "1.22.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-wh8j-xr66-f296",
+  "cve_id": "CVE-2023-25810",
+  "summary": "Persistent XSS through description in status page",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2023-02-13T10:27:22Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": ""
+    },
+    "vulnerable_version_range": "<= 1.19.6",
+    "patched_versions": "1.20.0"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-553g-fcpf-m3wp",
+  "cve_id": "CVE-2023-25811",
+  "summary": "Persistent XSS through \"new status page --> name\"",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2023-02-13T10:28:01Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": ""
+    },
+    "vulnerable_version_range": "<= 1.19.6",
+    "patched_versions": "1.20.0"
+   }
+  ]
+ }
+]

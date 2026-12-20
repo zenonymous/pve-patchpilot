@@ -1,0 +1,40 @@
+[
+ {
+  "ghsa_id": "GHSA-6w8x-p785-6pm4",
+  "cve_id": "CVE-2026-41489",
+  "summary": "Local privilege escalation via config-controlled path in root-executed service hooks",
+  "severity": "high",
+  "state": "published",
+  "published_at": "2026-04-24T22:10:44Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "Pi-hole Core and FTL"
+    },
+    "vulnerable_version_range": ">= v6.0",
+    "patched_versions": "Core >=v6.4.2 FTL >=v6.6.1"
+   }
+  ]
+ },
+ {
+  "ghsa_id": "GHSA-8rw8-vjgp-rwj6",
+  "cve_id": "CVE-2026-26953",
+  "summary": "Stored HTML Injection in Pi-hole Web Interface via X-Forwarded-For Header in Active Sessions Table",
+  "severity": "medium",
+  "state": "published",
+  "published_at": "2026-02-17T20:27:42Z",
+  "withdrawn_at": null,
+  "vulnerabilities": [
+   {
+    "package": {
+     "ecosystem": "",
+     "name": "Pi-Hole Web"
+    },
+    "vulnerable_version_range": ">=6.0",
+    "patched_versions": ""
+   }
+  ]
+ }
+]

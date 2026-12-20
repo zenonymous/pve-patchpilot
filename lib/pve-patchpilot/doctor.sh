@@ -1,0 +1,315 @@
+#!/bin/bash
+# pve-patchpilot doctor -- check this host's setup and say exactly what to fix. Changes nothing.
+#
+#   pve-patchpilot doctor [--guest ID]... [--send-test]
+#
+#   --guest ID   : only check these guests (repeatable); default: every guest on this node
+#   --send-test  : also send one low-priority test notification through the configured backends
+#
+# Exit code: 0 all good, 1 warnings, 2 problems (something will not work as intended).
+set -uo pipefail
+# SPDX-License-Identifier: GPL-3.0-or-later
+PP_LIB_DIR=${PP_LIB_DIR:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")}
+PP_CONF_DIR=${PP_CONF_DIR:-/etc/pve-patchpilot}
+
+N_OK=0 N_WARN=0 N_BAD=0
+section() { printf '\n%s\n' "$1"; }
+ok()   { N_OK=$((N_OK + 1));   printf '  ✓ %s\n' "$1"; }
+warn() { N_WARN=$((N_WARN + 1)); printf '  ! %s\n' "$1"; [ -n "${2:-}" ] && printf '      fix: %s\n' "$2"; return 0; }
+bad()  { N_BAD=$((N_BAD + 1));  printf '  ✗ %s\n' "$1"; [ -n "${2:-}" ] && printf '      fix: %s\n' "$2"; return 0; }
+info() { printf '  · %s\n' "$1"; }
+
+# ---- pure helpers (unit-tested) ----
+# ntfy_base URL -> scheme://host[:port] (where /v1/health lives)
+ntfy_base() { sed -E 's#^([a-z]+://[^/]+).*#\1#' <<<"$1"; }
+# doctor_verdict OK WARN BAD -> summary line; rc 0/1/2
+doctor_verdict() {
+    local v="all good"; [ "$2" -gt 0 ] && v="works, with warnings"; [ "$3" -gt 0 ] && v="needs fixing"
+    printf 'Result: %s ok, %s warning(s), %s problem(s): %s\n' "$1" "$2" "$3" "$v"
+    [ "$3" -gt 0 ] && return 2; [ "$2" -gt 0 ] && return 1; return 0
+}
+# age_days ISO-TIMESTAMP -> whole days since then ("" if unparsable)
+age_days() { local t; t=$(date -d "$1" +%s 2>/dev/null) || return 0; echo $(( ($(date +%s) - t) / 86400 )); }
+
+doctor_main() {
+    local sel=() send=0 id st kind f s t u n
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --guest) sel+=("${2:?--guest needs an ID}"); shift ;;
+            --send-test) send=1 ;;
+            -h|--help) sed -n '2,/^[^#]/{/^#/p}' "$0"; return 0 ;;
+            *) echo "unknown argument: $1" >&2; return 64 ;;
+        esac
+        shift
+    done
+
+    echo "pve-patchpilot doctor -- $(hostname) -- $(date '+%F %H:%M')"
+    # the config first: everything else reads it, and a broken one stops every run
+    section "Configuration ($PP_CONF_DIR)"
+    if out=$(python3 -I "$PP_LIB_DIR/ppconf.py" --check "$PP_CONF_DIR" 2>&1); then
+        ok "config files parse ($(grep -c '^ok' <<<"$out") file(s); defaults apply where missing)"
+    else
+        bad "config errors -- every run stops until they are fixed:" "edit the lines below (pve-patchpilot check-config)"
+        grep -E '^ +/' <<<"$out" | sed 's/^ */      /'
+        echo; doctor_verdict "$N_OK" "$N_WARN" "$N_BAD"; return $?
+    fi
+    # shellcheck source=/dev/null
+    . "$PP_LIB_DIR/guests.sh"   # functions + common.sh (config loaded); main() is guarded
+    PP_TAG=pve-patchpilot-doctor
+
+    section "Host"
+    [ "$(id -u)" = 0 ] && ok "running as root" || bad "not running as root" "run as root on the PVE host"
+    if command -v pveversion >/dev/null; then ok "$(pveversion | head -n 1)"; else bad "pveversion not found: not a Proxmox VE host"; fi
+    if is_cluster_node; then
+        if [ "$ALLOW_CLUSTER" = 1 ]; then warn "cluster node, ALLOW_CLUSTER=1: HA, migration and quorum are not handled"
+        else bad "cluster node: every run refuses (exit 3)" "single nodes only; ALLOW_CLUSTER=1 if you accept the risk"; fi
+    else ok "single node (not in a cluster)"; fi
+    for t in curl:curl python3:python3 dig:bind9-dnsutils nc:netcat-openbsd; do
+        command -v "${t%%:*}" >/dev/null && continue
+        case ${t%%:*} in
+            dig|nc) warn "${t%%:*} missing: \"${t%%:*}\" health checks (CHECKS=\"dns:...\"/\"tcp:...\") always fail" "apt install ${t#*:}" ;;
+            *) bad "${t%%:*} missing" "apt install ${t#*:}" ;;
+        esac
+    done
+    n=$(vgs --noheadings --units g --nosuffix -o vg_free pve 2>/dev/null | tr -d ' ')
+    [ -n "$n" ] && info "volume group pve: ${n%.*} GB free (room for a future host-root snapshot needs a few GB)"
+    if [ -r "$PP_STATE_DIR/kernel-trial.conf" ]; then ok "kernel trial set up: new kernels boot once first ($(sed -n 's/^BOOTNUM=//p' "$PP_STATE_DIR/kernel-trial.conf" | tr -d '"' | sed 's/^/UEFI Boot/'))"
+    elif [ -d /sys/firmware/efi ]; then info "kernel trial not set up (pve-patchpilot host --setup-kernel-trial): a new kernel becomes the default right away"; fi
+    [ -r "$PP_STATE_DIR/kernel-held" ] && warn "kernel $(cut -d' ' -f1 "$PP_STATE_DIR/kernel-held") failed its trial boot and is held back" "wait for a newer kernel, or remove $PP_STATE_DIR/kernel-held to try it again"
+    [ -e "$PP_STATE_DIR/host-hold" ] && warn "host updates are on hold: $(cat "$PP_STATE_DIR/host-hold")" "pve-patchpilot host --release-hold"
+    [ -f /run/reboot-required ] && warn "the host wants a reboot (/run/reboot-required)" "the weekly host run reboots it when HOST_REBOOT=1"
+    # the host's own releases (cached end-of-life data; no notices from doctor)
+    local hl
+    hl=$(notice() { :; }; GL="" radar_eol host "$(hostname)" "$(host_eol_lines)"; printf '%s' "$EOL")
+    [ -n "$hl" ] && warn "end of life: $hl" "plan the upgrade (pve-patchpilot never upgrades Proxmox VE majors)"
+    # host services on replaced code (report only: the host's services are never restarted by pve-patchpilot)
+    local hp hu hw
+    hp=$(sh -c "$OUTDATED_SH" 2>/dev/null | outdated_plan)
+    hu=$(awk -F'\t' '$1=="restart"{printf "%s%s", (n++ ? " " : ""), $2}' <<<"$hp"); hw=$(awk -F'\t' '$1=="reboot"{print $2}' <<<"$hp")
+    if [ -n "$hu$hw" ]; then
+        warn "host services still run replaced code (an update's fix isn't in use yet): ${hu}${hw:+${hu:+; }needs a reboot: $hw}" \
+             "${hu:+systemctl restart $hu}${hw:+${hu:+; }reboot the host (or wait for the next kernel update)}"
+    fi
+
+    section "Schedule"
+    for t in guests:nightly guests-stopped:monthly host:weekly; do
+        u="$UNIT_PREFIX-${t%%:*}.timer"
+        if [ "$(systemctl is-enabled "$u" 2>/dev/null)" = enabled ]; then
+            ok "$u enabled (${t#*:}; next: $(systemctl show -p NextElapseUSecRealtime --value "$u" 2>/dev/null | sed '/^$/d'))"
+        else
+            warn "$u is not enabled: the ${t#*:} run never happens" "systemctl enable --now $u"
+        fi
+    done
+    [ "$(systemctl is-enabled "$UNIT_PREFIX-postboot.service" 2>/dev/null)" = enabled ] && ok "post-boot check enabled" ||
+        warn "$UNIT_PREFIX-postboot.service not enabled: no verification after a host reboot" "systemctl enable $UNIT_PREFIX-postboot.service"
+    for t in guests host; do
+        f="$PP_STATE_DIR/last-run-$t.json"
+        [ -s "$f" ] || { info "no $t run yet"; continue; }
+        s=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("started",""))' "$f" 2>/dev/null)
+        n=$(age_days "$s")
+        if [ -n "$n" ] && { { [ "$t" = guests ] && [ "$n" -gt 2 ]; } || { [ "$t" = host ] && [ "$n" -gt 8 ]; }; }; then
+            warn "last $t run was $n days ago" "check the timer: journalctl -t $UNIT_PREFIX-$t --since -${n}d"
+        else ok "last $t run: ${s:0:16}"; fi
+    done
+
+    section "Notifications"
+    local backends; backends=$(notify_backends | paste -sd' ')
+    [ -z "$backends" ] && bad "no notification backend: you will not hear about failures or rollbacks" "set NTFY_URL or WEBHOOK_URL, or leave both empty to use PVE's notification system"
+    for b in $backends; do
+        case $b in
+            ntfy)
+                t=$(curl -fsS -m 5 "$(ntfy_base "$NTFY_URL")/v1/health" 2>/dev/null)
+                if grep -q '"healthy":true' <<<"$t"; then ok "ntfy server reachable ($(ntfy_base "$NTFY_URL"))"
+                else bad "ntfy server not reachable at $(ntfy_base "$NTFY_URL")" "check NTFY_URL and that the server runs"; fi ;;
+            webhook) ok "webhook configured (${WEBHOOK_URL%%\?*}); not tested (doctor --send-test sends one)" ;;
+            pve)
+                t=$(pvesh get /cluster/notifications/matchers --output-format json 2>/dev/null | python3 -I -c 'import json,sys
+m=[x for x in json.load(sys.stdin) if not x.get("disable")]
+print(len(m), ", ".join("%s -> %s" % (x["name"], "/".join(x.get("target") or [])) for x in m))' 2>/dev/null)
+                if [ "${t%% *}" -gt 0 ] 2>/dev/null; then ok "PVE notifications: ${t#* }"
+                else bad "PVE notification system: no enabled matcher, messages go nowhere" "Datacenter -> Notifications: add a target and a matcher"; fi ;;
+        esac
+    done
+    n=$(outbox_count)
+    [ "${n:-0}" -gt 0 ] && warn "$n notification(s) in the outbox: the notification server didn't take them; resent with the next run" \
+        "check the server (ntfy: curl -s $(ntfy_base "$NTFY_URL")/v1/health), then: ls $OUTBOX"
+    if [ -n "$NTFY_COMMAND_TOPIC" ]; then   # tap-to-approve (held.sh, listen.py)
+        local ltok=${NTFY_LISTEN_TOKEN:-$NTFY_TOKEN} lauth=()
+        [ -n "$NTFY_BUTTON_TOKEN" ] || warn "NTFY_COMMAND_TOPIC is set but NTFY_BUTTON_TOKEN is empty: no buttons are sent" \
+            "a token that may only write to $NTFY_COMMAND_TOPIC (docs/operations.md, Held items and approvals)"
+        [ -n "$ltok" ] && lauth=(-H "Authorization: Bearer $ltok")
+        if curl -fsS -m 10 "${lauth[@]}" "${NTFY_URL%/*}/$NTFY_COMMAND_TOPIC/json?poll=1&since=1m" >/dev/null 2>&1; then
+            ok "tap-to-approve: the host can read the command topic ($NTFY_COMMAND_TOPIC)"
+        else warn "the host can't read the command topic $NTFY_COMMAND_TOPIC: taps on the buttons do nothing" \
+            "in the ntfy server: ntfy access <the host's user> $NTFY_COMMAND_TOPIC read-only"; fi
+        if [ "$(systemctl is-active "$UNIT_PREFIX-listen.service" 2>/dev/null)" = active ]; then ok "tap-to-approve listener running"
+        else warn "$UNIT_PREFIX-listen.service is not running: taps on Approve/Snooze wait until it runs" "systemctl enable --now $UNIT_PREFIX-listen.service"; fi
+    else info "tap-to-approve buttons off (NTFY_COMMAND_TOPIC); pve-patchpilot held / approve work without them"; fi
+    if [ -z "$PING_URL$PING_URL_STOPPED$PING_URL_HOST" ]; then
+        warn "no dead-man's-switch pings: a run that never happens (timer off, host down) stays silent" "PING_URL / PING_URL_HOST: healthchecks.io or an Uptime Kuma push monitor"
+    else
+        for t in PING_URL PING_URL_STOPPED PING_URL_HOST; do [ -n "${!t}" ] && ok "$t set (${!t%%\?*})" || info "$t not set"; done
+    fi
+    if [ "$send" = 1 ]; then
+        DRY_RUN=0 notify "pve-patchpilot doctor: test notification from $(hostname)" low white_check_mark "If you read this, notifications work."
+        info "test notification sent via: ${backends:-nothing}"
+    fi
+
+    section "Storage"
+    while read -r t; do [ -n "$t" ] && info "$t"; done < <(thin_provision_lines)
+    local seen=" " kindname
+    for id in $(all_guest_ids); do
+        for s in $(guest_storages "$id"); do
+            [[ $seen == *" $s "* ]] && continue; seen+="$s "
+            read -r kind kindname < <(storage_pool_spec "$s")
+            [ "$kind" = none ] && continue
+            if pool_ok "$kind" "$kindname"; then
+                if [ -n "$POOL_WARN" ]; then warn "$s: $POOL_WARN" "free space (pct fstrim, old snapshots) before it reaches the limit"
+                else ok "$s: $POOL_MSG"; fi
+            else bad "$s: $POOL_MSG -- over the limit, updates are refused" "free space: pct fstrim <id>, delete old snapshots"; fi
+        done
+    done
+    local p rate cur dw dm
+    for p in $(thin_pools); do   # trend from the nightly runs' history (no metadata snapshot: doctor changes nothing)
+        if IFS=$'\t' read -r rate cur dw dm < <(pool_forecast "$p"); then
+            if [ "$dm" != "-" ] && [ "${POOL_FORECAST_DAYS:-0}" -gt 0 ] && [ "$dm" -le "$POOL_FORECAST_DAYS" ]; then
+                warn "$(forecast_text "$p" "$rate" "$cur" "$dw" "$dm")" "see what each snapshot holds: pve-patchpilot space"
+            else info "$(forecast_text "$p" "$rate" "$cur" "$dw" "$dm")"; fi
+        else info "thin pool $p: trend not known yet (each nightly run records the pool; needs 5 runs over 5 days)"; fi
+    done
+
+    section "Backups"
+    local cov nnone nall top
+    cov=$(backup_coverage)
+    nall=$(grep -c . <<<"$cov"); nnone=$(awk -F'\t' '$2=="none"' <<<"$cov" | grep -c .)
+    if [ "$nall" -gt 0 ] && [ "$nnone" = "$nall" ]; then
+        top=$(guests_usage | sort -t$'\t' -k4,4nr | head -n 3 | awk -F'\t' '{printf "%s%s%s %s (%.0f GiB)", (NR>1?", ":""), $2, $1, $3, $4/1073741824}')
+        warn "none of the $nall guests has a backup or a backup job: their data exists only on this host's disks (most: $top)" \
+             "Datacenter -> Backup -> Add, to another disk, a NAS or a Proxmox Backup Server; then: pve-patchpilot backups"
+    elif [ "$nall" = 0 ]; then
+        info "no guests"
+    else
+        while IFS=$'\t' read -r id st t; do
+            [ -n "$id" ] || continue
+            case $st in ok) ok "$t" ;; *) warn "$t" ;; esac
+            l=$(drill_last "$id"); [ -n "$l" ] && info "  last restore drill: $l"
+        done <<<"$cov"
+    fi
+    [ "${RESTORE_DRILL:-0}" = 1 ] || info "restore drills: off (RESTORE_DRILL=1 for monthly drills; once: pve-patchpilot restore-drill ID)"
+
+    section "Links between services (last nightly run)"
+    local lf nd=0 nl=0
+    for lf in "$PP_STATE_DIR"/links-*.tsv; do
+        [ -r "$lf" ] || continue
+        nl=$((nl + $(grep -c . "$lf"))); nd=$((nd + $(awk -F'\t' '$5=="dead" || $5=="noname"' "$lf" | grep -c .)))
+    done
+    if [ "$nl" = 0 ] && [ "$nd" = 0 ]; then info "no results yet (LINK_CHECK runs with the nightly run; now: pve-patchpilot links)"
+    elif [ "$nd" -gt 0 ]; then warn "$nd of $nl config reference(s) to LAN addresses don't answer" "pve-patchpilot links --dead (shows where and why)"
+    else ok "$nl config reference(s) to LAN addresses, all answering"; fi
+
+    section "Disk space inside guests (last run)"
+    local df_ n=0 nw=0 top="" lab mp p fr asof
+    for df_ in "$PP_STATE_DIR"/disk-*.tsv; do
+        [ -r "$df_" ] || continue
+        lab=${df_##*/disk-}; lab=${lab%.tsv}
+        [ -e "$PP_PVE_DIR/lxc/${lab#CT}.conf" ] || [ -e "$PP_PVE_DIR/qemu-server/${lab#VM}.conf" ] || continue   # guest gone
+        asof=$(date -r "$df_" '+%F %R')
+        while IFS=$'\t' read -r mp p fr; do
+            [[ $p =~ ^[0-9]+$ ]] || continue
+            n=$((n + 1))
+            if [ "$p" -ge "${GUEST_DISK_WARN_PCT:-90}" ] && [ "${GUEST_DISK_WARN_PCT:-90}" -gt 0 ]; then
+                nw=$((nw + 1))
+                warn "$lab $mp: ${p}% used, $fr MiB free (as of $asof)" \
+                    "find what grew: du -xh -d2 $mp in the guest; grow it: pct resize ${lab#CT} rootfs|mpN +8G (VM: qm resize, then grow inside)"
+            fi
+            [ -z "$top" ] || [ "$p" -gt "${top##* }" ] && top="$lab $mp $p"
+        done <"$df_"
+    done
+    if [ "$n" = 0 ]; then info "no results yet (measured by each guest run in running guests)"
+    elif [ "${GUEST_DISK_WARN_PCT:-90}" = 0 ]; then info "disk notices off (GUEST_DISK_WARN_PCT=0); fullest: ${top% *} ${top##* }%"
+    elif [ "$nw" = 0 ]; then ok "$n filesystem(s) below ${GUEST_DISK_WARN_PCT:-90}%; fullest: ${top% *} ${top##* }%"; fi
+
+    section "Guests"
+    [ ${#sel[@]} -gt 0 ] || mapfile -t sel < <(all_guest_ids)
+    for id in "${sel[@]}"; do doctor_guest "$id"; done
+
+    section "Summary"
+    doctor_verdict "$N_OK" "$N_WARN" "$N_BAD"
+}
+
+doctor_guest() { # id -> one line per guest, sub-lines for issues
+    local id=$1 name state kind cfg tags mode=auto f t init checks=0 snapf
+    cfg=$(g_cfg "$id" 2>/dev/null) || { bad "guest $id: no config on this node"; return; }
+    kind=$(g_kind "$id"); GL=$(g_label "$id"); name=$(g_name "$id"); state=$(g_status "$id")
+    grep -q '^template: 1' <<<"$cfg" && { info "$GL$id $name: template (skipped)"; return; }
+    tags=" $(g_tags "$id" | paste -sd' ') "
+    f="$PP_CONF_DIR/guests.d/$id.conf"
+    if [ -r "$f" ]; then
+        if ! python3 -I "$PP_LIB_DIR/ppconf.py" guest "$f" >/dev/null 2>"$PP_STATE_DIR/.doctor.err"; then
+            bad "$GL$id $name: guests.d/$id.conf has errors (this guest fails every run)" "$(head -n 1 "$PP_STATE_DIR/.doctor.err")"; return
+        fi
+        IFS='|' read -r mode checks < <(MODE=auto; CHECKS=(); eval "$(python3 -I "$PP_LIB_DIR/ppconf.py" guest "$f")"; echo "$MODE|${#CHECKS[@]}")
+    fi
+    [[ $tags == *" $TAG_PREFIX-notify "* ]] && mode=notify
+    [[ $tags == *" $TAG_PREFIX-exclude "* ]] && mode=exclude
+    [ "$mode" = exclude ] && { info "$GL$id $name: excluded"; return; }
+    local issues=() lvl=ok
+    # snapshots, as PVE itself sees it
+    snapf=$(pvesh get "/nodes/$NODE/$kind/$id/feature" --feature snapshot --output-format json 2>/dev/null |
+            python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("hasFeature",0))' 2>/dev/null)
+    if [ "$snapf" != 1 ]; then
+        issues+=("no snapshots on its storage: each update makes a full vzdump to $VZDUMP_STORAGE and rollback is manual"); lvl=warn
+    fi
+    if grep -q '^lock:' <<<"$cfg"; then issues+=("locked ($(sed -n 's/^lock: //p' <<<"$cfg")): runs fail until it is unlocked"); lvl=bad; fi
+    if [ "$kind" = qemu ]; then
+        if ! g_agent_enabled "$id"; then issues+=("guest agent not enabled: VMs without it are skipped (Options -> QEMU Guest Agent, install qemu-guest-agent)"); lvl=bad
+        elif [ "$state" = running ] && ! g_agent_up "$id"; then issues+=("guest agent enabled but not answering: skipped (install/start qemu-guest-agent)"); lvl=bad; fi
+    fi
+    # address: a DHCP guest can get a new one after a reboot (seen: links and bookmarks broke). Last seen / changed
+    # come from the nightly address watch; an entry with other MACs belonged to a deleted guest with this ID.
+    local am a="" c="" p="" m=""
+    am=$(addr_mode <<<"$cfg")
+    if [ "$am" != static ]; then
+        # (tab is IFS whitespace: empty columns would collapse, so they are joined with \037 for the read)
+        IFS=$'\037' read -r _ a _ c p m < <(awk -F'\t' -v OFS='\037' -v l="$GL$id" '$1==l {$1=$1; print}' "$PP_STATE_DIR/addresses.tsv" 2>/dev/null) || true
+        [ -n "$m" ] && [ "$m" != "$(g_macs <<<"$cfg")" ] && { a=""; c=""; }
+        if [[ $c =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - c )) -lt $((7 * 86400)) ]; then
+            issues+=("address changed $p -> $a on $(date -d "@$c" +%F)$([ "$am" = dhcp ] && echo ': it gets its address by DHCP'); give it a fixed address or a DHCP reservation on the router (this warning clears 7 days after the change)")
+            [ "$lvl" = ok ] && lvl=warn
+        elif [ "$am" = dhcp ]; then
+            issues+=("gets its address by DHCP${a:+ (last seen $a)}: fine with a DHCP reservation on the router, otherwise it can change after a reboot")
+        fi
+    fi
+    if [ "$state" = running ] && { [ "$kind" = lxc ] || g_agent_up "$id"; }; then
+        init=$(gsh "$id" 'if [ -d /run/systemd/system ]; then echo systemd; elif command -v rc-status >/dev/null 2>&1; then echo openrc; else echo none; fi' 2>/dev/null)
+        if [ "$init" = none ] && [ "$checks" = 0 ] && [ "$FINGERPRINT" != 1 ]; then
+            issues+=("no systemd/OpenRC and no CHECKS: a broken update can't be noticed"); [ "$lvl" = ok ] && lvl=warn
+        fi
+        t="health: ${init:-?} units"; [ "$FINGERPRINT" = 1 ] && t+=" + fingerprint"; [ "$checks" -gt 0 ] && t+=" + $checks check(s)"
+        f=$(outdated_report "$id"); [ -n "$f" ] && issues+=("still runs replaced code: $f (the next update run restarts it; RESTART_OUTDATED)")
+    else
+        t="stopped: updated by the monthly run"; [ "$mode" = notify ] && t="stopped, notify-only: not started"
+    fi
+    [ "$mode" = notify ] && t+=", notify-only"
+    # from the guest's last result: majors waiting (majors.sh), open advisories and end of life (radar.sh)
+    while IFS=$'\t' read -r k f; do
+        case $k in
+            majors)     issues+=("new major version waiting for your OK: $f (the last run's notice says how to allow it)") ;;
+            advisories) issues+=("open security advisories: $f"); [ "$lvl" = ok ] && lvl=warn ;;
+            eol)        issues+=("end of life: $f"); [ "$lvl" = ok ] && lvl=warn ;;
+        esac
+    done < <(python3 -I -c 'import json,sys
+try: r = (json.load(open(sys.argv[1])).get("results") or [{}])[0]
+except Exception: sys.exit()
+for k in ("majors", "advisories", "eol"):
+    if r.get(k): print(k + "\t" + r[k])' "$PP_STATE_DIR/guests/$id.json" 2>/dev/null)
+    case $lvl in
+        ok) ok "$GL$id $name ($t)" ;;
+        warn) warn "$GL$id $name ($t)" ;;
+        bad) bad "$GL$id $name ($t)" ;;
+    esac
+    for f in "${issues[@]}"; do printf '      - %s\n' "$f"; done
+    return 0
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then doctor_main "$@"; exit $?; fi

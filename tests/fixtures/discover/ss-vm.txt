@@ -1,0 +1,3 @@
+LISTEN 0      4096         0.0.0.0:5355       0.0.0.0:*    users:(("systemd-resolve",pid=1,fd=11))
+LISTEN 0      4096         0.0.0.0:111        0.0.0.0:*    users:(("rpcbind",pid=1,fd=4))
+LISTEN 0      511          0.0.0.0:8080       0.0.0.0:*    users:(("app",pid=1,fd=4))

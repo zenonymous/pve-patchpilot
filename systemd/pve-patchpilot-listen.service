@@ -1,0 +1,28 @@
+[Unit]
+Description=pve-patchpilot: tap-to-approve (carries out the signed commands of ntfy buttons)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/pve-patchpilot listen
+Restart=always
+RestartSec=30s
+SyslogIdentifier=pve-patchpilot-listen
+# it follows the command topic and runs `pve-patchpilot approve|snooze ID` for commands this host signed; those only
+# write /var/lib/pve-patchpilot (approvals, snoozes) and send a confirmation
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pve-patchpilot
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

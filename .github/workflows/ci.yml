@@ -1,0 +1,19 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck python3 bc
+      - name: Lint (shellcheck, python syntax)
+        run: make lint
+      - name: Unit tests (offline; PVE tools are stubbed)
+        run: make test
+      - name: Release build + verifying installer (reproducible, tamper refusal)
+        run: make release-test

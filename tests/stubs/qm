@@ -1,0 +1,12 @@
+#!/bin/bash
+# test stub: qm list | config <id> | status <id> | agent <id> ping | guest cmd <id> network-get-interfaces | delsnapshot
+case $1 in
+  list)   printf '      VMID NAME                 STATUS     MEM(MB)    BOOTDISK(GB) PID\n'
+          for f in "$PP_FIXTURES"/qm/*.conf; do b=${f##*/}; printf '       %s vm                   running    2048               8.00 1\n' "${b%.conf}"; done ;;
+  config) cat "$PP_FIXTURES/qm/$2.conf" ;;
+  status) echo "status: running" ;;
+  agent)  [ "${STUB_AGENT_DOWN:-}" = "$2" ] && exit 2; exit 0 ;;
+  guest)  [ "$2 $4" = "cmd network-get-interfaces" ] && cat "$PP_FIXTURES/qmexec/ifaces-$3.json" 2>/dev/null ;;
+  delsnapshot) echo "DELSNAP $2 $3" >>"$PP_STATE_DIR/stub.log" ;;
+  *) echo "stub qm: unsupported $*" >&2; exit 99 ;;
+esac

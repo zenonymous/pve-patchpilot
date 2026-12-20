@@ -1,0 +1,1 @@
+{"run": "guest", "started": "2026-11-30T03:36:00+0100", "results": [{"ct": "103", "name": "dns", "status": "rolled-back", "pkgs": "5", "reason": "health: http://127.0.0.1/admin/ failed"}]}

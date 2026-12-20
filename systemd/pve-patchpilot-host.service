@@ -1,0 +1,10 @@
+[Unit]
+Description=pve-patchpilot: PVE host full-upgrade (+ reboot on new kernel)
+After=network-online.target pve-guests.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pve-patchpilot host
+SyslogIdentifier=pve-patchpilot-host
+TimeoutStartSec=6h

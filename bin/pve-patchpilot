@@ -1,0 +1,45 @@
+#!/bin/bash
+# pve-patchpilot -- safety-first unattended updates for Proxmox VE: snapshot, update, health-check, roll back.
+#
+#   pve-patchpilot guests   [--dry-run] [--guest ID]... [--stopped] update guests (nightly / monthly timers)
+#   pve-patchpilot host     [--dry-run] [--post-boot]                  update the PVE host (weekly timer)
+#   pve-patchpilot status                                              last runs, per-guest result, restore points
+#   pve-patchpilot rollback ID [SNAPSHOT|BACKUP] [--yes] [--dry-run]   undo an update (asks for the ID)
+#   pve-patchpilot inspect ID [SNAPSHOT] [--yes] [--dry-run]           copy a failed update's broken state, offline
+#   pve-patchpilot quarantine [list | release NAME[=VERSION]]          updates held back after breaking a guest
+#   pve-patchpilot away FROM..TO | until DATE | status | off          security-only updates while you're away
+#   pve-patchpilot digest [--preview | --send]                        the weekly digest (NOTIFY_STYLE=digest)
+#   pve-patchpilot held [--all]                                       everything that waits for you, with an ID each
+#   pve-patchpilot approve ID | snooze ID [DAYS]                      let it go ahead | no reminders for DAYS (7)
+#   pve-patchpilot listen                                             tap-to-approve buttons (pve-patchpilot-listen.service)
+#   pve-patchpilot backups                                             which guests have a backup, how old, which job
+#   pve-patchpilot restore-drill ID [--backup VOLID] [--keep]          prove a backup restores and boots (offline copy)
+#   pve-patchpilot history ID [--diff [N]]                             each guest's config over time (who changed what)
+#   pve-patchpilot links [--guest ID] [--dead]                         config references to LAN addresses, dead ones explained
+#   pve-patchpilot space [--guest ID]                                  pool use, trend, what each snapshot really holds
+#   pve-patchpilot release-upgrade ID [--rehearse-only] [--yes]         Debian container -> next release, rehearsed first
+#   pve-patchpilot doctor [--send-test]                                check this host's setup, with fixes
+#   pve-patchpilot discover [--guest ID]... [--write]                  draft per-guest configs (read-only)
+#   pve-patchpilot check-config                                        validate the config files (nothing in them is run)
+#   pve-patchpilot version | help
+#
+# `pve-patchpilot <command> --help` shows the options of each command.
+set -u
+# SPDX-License-Identifier: GPL-3.0-or-later
+PP_VERSION=0.1.0-dev
+lib=${PP_LIB_DIR:-$(cd "$(dirname "$(readlink -f "$0")")/../lib/pve-patchpilot" 2>/dev/null && pwd)}
+[ -r "$lib/common.sh" ] || { echo "pve-patchpilot: library not found (looked in ${lib:-<prefix>/lib/pve-patchpilot})" >&2; exit 1; }
+export PP_LIB_DIR=$lib PP_BIN=${PP_BIN:-$(readlink -f "$0")}
+cmd=${1:-help}; [ $# -gt 0 ] && shift
+case $cmd in
+    guests)          exec bash "$lib/guests.sh" "$@" ;;
+    status|rollback|inspect|quarantine|space|away|digest|held|approve|snooze|listen|links|history|backups|restore-drill) exec bash "$lib/guests.sh" "$cmd" "$@" ;;
+    doctor)          exec bash "$lib/doctor.sh" "$@" ;;
+    release-upgrade) exec bash "$lib/release.sh" "$@" ;;
+    host)            exec bash "$lib/host.sh" "$@" ;;
+    discover|init)   exec bash "$lib/discover.sh" "$@" ;;
+    check-config)    exec python3 -I "$lib/ppconf.py" --check "${PP_CONF_DIR:-/etc/pve-patchpilot}" ;;
+    version|--version|-V) echo "pve-patchpilot $PP_VERSION" ;;
+    help|-h|--help)  sed -n '2,/^[^#]/{/^#/p}' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) echo "pve-patchpilot: unknown command '$cmd' (try: pve-patchpilot help)" >&2; exit 2 ;;
+esac

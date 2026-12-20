@@ -1,0 +1,109 @@
+# /etc/pve-patchpilot/pve-patchpilot.conf -- global settings. Parsed, never executed: one KEY=value per line, values
+# bare (no spaces), "double-quoted" (no $ ` \ inside) or 'single-quoted'; lists as KEY=(a "b c"); # starts a comment.
+# Unknown keys and wrong types are errors (the run stops and tells you). Check with: pve-patchpilot check-config
+
+# --- notifications ---
+NTFY_URL=""                 # e.g. "https://ntfy.sh/<secret-topic>" or a self-hosted "http://<ntfy-host>/<topic>"; "" = see NOTIFY_BACKENDS
+NTFY_TOKEN=""  # ntfy access token (tk_...), sent as "Authorization: Bearer"
+NOTIFY_BACKENDS=auto        # auto = ntfy if NTFY_URL set (+ webhook if WEBHOOK_URL set), else PVE-native | or a list: "ntfy pve webhook" | none
+                            # pve = PVE notification system (Datacenter -> Notifications); matchers can use match-field exact:type=pve-patchpilot
+WEBHOOK_URL=""              # generic JSON POST: {"title","message","priority","severity","tags","host"}
+WEBHOOK_AUTH_HEADER=""      # optional, e.g. "Authorization: Bearer <token>"
+NOTIFY_ON_NOOP=1            # 1 = also send a low-priority summary when nothing changed
+NOTIFY_REPEAT_DAYS=7        # repeat notify-only items (release upgrades, majors) at most this often
+NOTIFY_STYLE=nightly        # nightly = a summary after every run | digest = only what needs you now, the rest weekly
+DIGEST_DAY=Sun              # NOTIFY_STYLE=digest: the day the weekly digest goes out (Mon..Sun)
+NOTIFY_ATTACH=1             # ntfy: attach what went wrong to a failure notification, masked (server: base-url + attachment-cache-dir)
+NOTIFY_FALLBACK_URL=""      # undelivered for NOTIFY_FALLBACK_HOURS: one content-free alert here (e.g. https://ntfy.sh/<random topic>)
+NOTIFY_FALLBACK_HOURS=12
+# tap-to-approve (optional; docs/operations.md "Held items and approvals"): Approve / Snooze buttons in ntfy messages
+NTFY_COMMAND_TOPIC=""       # a topic only for commands, e.g. pp-cmd-<random>; the host reads it (pve-patchpilot-listen.service)
+NTFY_BUTTON_TOKEN=""        # a token that may ONLY write to NTFY_COMMAND_TOPIC (it travels inside the messages)
+NTFY_LISTEN_TOKEN=""        # optional: read the command topic with this token instead of NTFY_TOKEN
+# dead-man's switch pings (healthchecks.io-style base URL -> /start, success, /fail;  or Uptime Kuma push URL -> status=up|down)
+PING_URL=""                 # nightly guest run, e.g. http://<kuma-host>:3001/api/push/<token>  or https://hc-ping.com/<uuid>
+PING_URL_STOPPED=""         # monthly stopped-guest run
+PING_URL_HOST=""            # weekly host run
+PING_STYLE=auto             # auto (Kuma if URL contains /api/push/) | healthchecks | kuma
+GITHUB_TOKEN=""             # optional fine-grained token (no scopes needed): GitHub API limit 60 -> 5000 req/h
+
+# --- snapshots / safety ---
+SNAP_PREFIX=patchpilot      # only snapshots matching ${SNAP_PREFIX}-YYYYMMDD-HHMM are ever pruned
+KEEP_SNAPSHOTS=5            # per guest; override per guest in guests.d/<id>.conf
+THIN_POOL=""                # "" = derive per guest from its storage (lvmthin/zfspool); or force one vg/pool
+THIN_MAX_DATA_PCT=90        # refuse to snapshot/update above this thin-pool usage
+THIN_MAX_META_PCT=80
+THIN_WARN_DATA_PCT=80       # notice (no refusal) from this usage; repeated at most every NOTIFY_REPEAT_DAYS
+THIN_WARN_META_PCT=70
+FSTRIM=1                    # containers: `pct fstrim` right before each snapshot (0 = off; per guest in guests.d)
+VZDUMP_STORAGE=local        # fallback only if a guest's storage cannot snapshot
+VZDUMP_NOTES_PREFIX="pve-patchpilot "  # notes of those fallback backups; only backups with these notes are pruned or rolled back
+
+# --- timing ---
+GUEST_CMD_TIMEOUT=3600      # max seconds per command inside a guest
+HEALTH_TIMEOUT=180          # poll health this long after updating, then one retry after RETRY_WAIT
+RETRY_WAIT=60
+BOOT_TIMEOUT=180
+ORDER_LAST="dns"            # update these last, in this order: guest IDs and/or "dns" (= the guest(s) serving the host's DNS)
+
+# --- app policy ---
+APP_MAJOR_GUARD=1           # helper-script apps: new major version = notify-only
+VENDOR_MAJOR_GUARD=1        # packages from vendor repos (Jellyfin, ntfy, Docker, PPAs): stay on their major; a new major = notice
+#APT_DISTRO_ORIGINS='^(Debian|Debian Backports|Ubuntu|Devuan|Raspbian)$'   # apt origins (o=) that are the distribution: never held
+SECURITY_RADAR=1            # app versions vs. their published security advisories (notices; fixes skip PIN_MIN_AGE_DAYS)
+CVE_LOOKUP=osv              # which CVEs pending OS updates fix: osv (api.osv.dev; source package names + versions only) | off
+EOL_RADAR=1                 # OS releases and runtimes past or near their end of life (endoflife.date)
+RESTART_OUTDATED=auto       # after an update: restart services still running replaced code; reboot if PID 1/dbus is (auto|units|off)
+HELPER_SOURCE=cooldown      # cooldown: run community-scripts pinned to the newest commit older than HELPER_COOLDOWN_DAYS
+HELPER_COOLDOWN_DAYS=3      #           (supply-chain delay);  upstream: plain /usr/bin/update (GitHub main, unpinned)
+TAG_PREFIX=patchpilot       # PVE tags: patchpilot-exclude | patchpilot-notify | patchpilot-security | patchpilot-last
+PIN_MIN_AGE_DAYS=3          # pin:/immich: apps -- only bump to releases at least this old
+IMMICH_ACK=""               # = PIN_ACK_IMMICH_VERSION. After reviewing flagged release notes set PIN_ACK_<VAR>=vX.Y.Z
+
+# --- host ---
+HOST_REBOOT=1               # reboot automatically when a newer kernel is installed
+NEXT_DEBIAN_CODENAME=""     # "" = derive from the host (trixie -> forky); set a codename to override
+ALLOW_CLUSTER=0             # 1 (or --allow-cluster): also run on a PVE cluster node (not designed for HA/quorum)
+
+# --- health, evidence, GUI (all can also be set per guest) ---
+FINGERPRINT=1               # zero-config health check: TCP ports, enabled services, containers and web ports that worked
+                            # before the update must still work after it (in addition to failed units and CHECKS)
+FINGERPRINT_IGNORE=""       # exceptions, kind:name patterns: "port:8080 svc:foo* ctr:bar"
+KEEP_FAILED_STATE=1         # failed update: snapshot the broken state as <SNAP_PREFIX>-failed-... before rolling back
+                            # (LVM-thin only); look at it with: pve-patchpilot inspect <id>
+KEEP_FAILED=1               # failed-state snapshots kept per guest
+KEEP_EVIDENCE=5             # diagnostics bundles (logs, package diff, fingerprint) kept per guest in /var/lib/pve-patchpilot/evidence
+NOTES_STATUS=1              # status block at the end of each guest's Notes (GUI); text outside the block is never changed
+TAG_STATUS=1                # tag <TAG_PREFIX>-failed while a guest's last update failed or was rolled back
+
+# --- finding the culprit (apt/dnf guests) ---
+BISECT=1                    # failed OS update: find the package(s) that broke it, hold them back, apply all the others
+BISECT_MAX_ROUNDS=20        # each round: rollback, install a subset, health check (~8 rounds per culprit among 100)
+BISECT_MAX_MINUTES=60
+BISECT_MAX_CULPRITS=2       # more than this needed to explain the failure: plain rollback
+QUARANTINE_DAYS=14          # a version that broke a guest is held back on all guests this long (or until a newer one)
+
+# --- host root snapshot (root on LVM, free space in its volume group) ---
+HOST_ROOT_SNAPSHOT=1        # snapshot / before a host upgrade; dropped after a good boot
+HOST_SNAP_MIN_GB=2          # skip the snapshot if less is free in the VG
+HOST_SNAP_MAX_GB=16         # size: min(this, VG free - 1 GB); it only holds the blocks the upgrade changes
+HOST_ROLLBACK=1             # failed check after the reboot: merge the snapshot back, reboot, hold host updates
+KERNEL_TRIAL=1              # UEFI, after `pve-patchpilot host --setup-kernel-trial`: boot a new kernel once first
+
+# --- visibility ---
+METRICS_FILE=auto           # Prometheus textfile: auto = /var/lib/prometheus/node-exporter/pve-patchpilot.prom if that dir exists; "" = off
+PATCH_DEBT_DAYS=14          # notice when a guest's security updates have waited this long without being installed
+POOL_FORECAST_DAYS=21       # notice when a thin pool is on course to hit THIN_MAX_DATA_PCT within this many days (0 = off)
+SNAP_BUDGET_GB=0            # >0: per guest, older update snapshots may hold at most this many GiB alone (oldest dropped first)
+LINK_CHECK=1                # notice when a config reference to a LAN address stops answering (pve-patchpilot links)
+LINK_IGNORE=""              # file globs or host[:port] the link check leaves out, e.g. "/home/*/backup*.yml 10.0.0.9"
+GUEST_DISK_WARN_PCT=90      # notice when a filesystem in a guest is this full (98%+: urgent, sent at once); 0 = off
+FAILED_UNITS_IGNORE=""      # unit globs left out of the "had already failed before the update" notice, e.g. "netplan-*"
+CANARY_MAX_DROP_PCT=5       # data checks (CANARIES in guests.d): a count that drops more than this during an update -> rollback
+COMPOSE_PREFLIGHT=1         # check each new Docker image still fits its compose file before switching to it
+HISTORY=1                   # keep each guest's config (secrets masked) in a local git repository: pve-patchpilot history ID
+BACKUP_MAX_AGE_DAYS=8       # warn when a guest's newest backup is older than this (pve-patchpilot backups)
+RESTORE_DRILL=0             # 1: monthly, restore each guest's newest backup offline and check it boots (pve-patchpilot restore-drill ID)
+RESTORE_DRILL_MAX_GB=50     # ...for backups up to this size
+IP_WATCH=1                  # notice when a guest's address changed since the last nightly run (DHCP); doctor lists DHCP guests
+HELPER_REVIEW=1             # review community-scripts changes before a helper app runs a newer commit

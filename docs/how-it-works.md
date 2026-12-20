@@ -1,0 +1,118 @@
+# How it works
+
+Reference for the guest and host pipelines and every setting. For the guarantees and limits in plain words see
+[safety-model.md](safety-model.md).
+
+Code: `bin/pve-patchpilot` (dispatcher) runs `lib/pve-patchpilot/guests.sh` (guests, status, rollback), `host.sh` and
+`discover.sh`; all source `common.sh` (defaults, config loading, notifications, locking, pool guards). `pinplan.py` decides
+version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for `discover`.
+
+## Guest pipeline (`process_guest`, runs in a subshell per guest)
+1. Load `guests.d/<id>.conf` (parsed by `ppconf.py`, never executed; an error fails just this guest with `reason="config error: line N: ..."`). Defaults: `MODE=auto OS_UPDATE=1 APPS=() CHECKS=() AUTO_ROLLBACK=1`.
+   Then **PVE tags** override: `patchpilot-exclude` > `patchpilot-notify` > conf MODE; `patchpilot-security` sets
+   `OS_UPDATE=security`. (A conf `MODE=exclude` can't be overridden back to notify by a tag.)
+2. Skip if `MODE=exclude`, a template, or `lock:` is set (locked counts as failed).
+3. **Stopped guest**: `pct fstrim` (FSTRIM=1, LXC only), pool guard, then snapshot, then `pct start`, then wait for systemd `running|degraded`.
+4. Baseline: `systemctl --failed` list (OpenRC guests: `rc-status --crashed`, so a service that crashes after the update fails the health check; boot counts as settled in runlevel `default` with nothing `starting`). Detect the package manager (apt-get/dnf/yum/apk). Release check (notify-only). Warn about unconfigured compose projects or helper scripts.
+5. Pending count `TOTAL SECURITY` (refreshes indexes). apt: an Inst line counts as security when its candidate origin (text
+   after the first `(`) contains `-security` followed by space, comma or `]`; dnf: `check-update --security`. If `--dry-run` or `MODE=notify`: run app *plan*, run the health check once, report, stop here.
+6. **Running guest**: `pct fstrim` (`trim_guest`, FSTRIM=1, LXC only: hands freed blocks back to the pool before the snapshot can pin them; the host's fstrim.timer never reaches CT volumes; a failure is only logged; VMs rely on their own fstrim.timer + `discard=on`), then pool guard (`pools_guard` -> `guest_pools_ok`: every storage backing rootfs/mpN; lvmthin data/meta %, zfspool capacity %, bind mounts and dir storages unguarded; `THIN_POOL` set = legacy single pool; at/over THIN_WARN_DATA_PCT/THIN_WARN_META_PCT/ZFS_WARN_CAP_PCT but below the MAX: a `pool-warn:<pool>` notice, repeated at most every NOTIFY_REPEAT_DAYS), then `pct snapshot <id> patchpilot-YYYYMMDD-HHMM[-n]` (vzdump fallback = backup only).
+7. OS update (`OS_UPDATE=security`: apt `install --only-upgrade <security pkgs>` / `dnf upgrade --security`): apt `update && full-upgrade && autoremove` with `--force-confdef/--force-confold`, `Dpkg::Lock::Timeout=600`, env `DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a LC_ALL=C.UTF-8 TERM=dumb`, stdin `/dev/null`, `timeout GUEST_CMD_TIMEOUT`.
+8. Apps, in order:
+   - `pin:<dir>:<VAR>:<owner/repo>[:patch|minor|major]`: GitHub releases -> `pinplan.py` (policy, `PIN_MIN_AGE_DAYS`,
+     release-note keyword scan, `PIN_ACK_<VAR>`), `sed` VAR in `<dir>/.env` (v-prefix style preserved), then compose update.
+     `immich:<dir>` = `pin:<dir>:IMMICH_VERSION:immich-app/immich:minor` (`IMMICH_ACK` still honoured).
+   - `compose:<dir>`: `docker compose pull -q && up -d`. Counts containers on a new image. Removes (by ID) the project's
+     untagged images no container uses (pulled from one of its image repositories, tag since moved on); with
+     `COMPOSE_REMOVE_OLD_IMAGES=1` also the images its containers ran before, with `0` the ones this update replaced
+     stay (one generation, for a quick `docker run` back). Other images in the guest are never touched.
+   - `helper`: installed version (`helper_version`: `HELPER_VERSION_FILE`, fallback `/root/.<repo-name>`; none -> notice + skip; none after a successful run -> notice) vs `gh_latest_tag HELPER_REPO`. Major guard. Then:
+     `HELPER_SOURCE=cooldown` (default) resolves the newest commits older than `HELPER_COOLDOWN_DAYS` on
+     community-scripts/ProxmoxVE and /core (cached per run), and runs `bash -c "$(curl <ProxmoxVE@sha>/ct/<app>.sh)"` with
+     `COMMUNITY_SCRIPTS_URL` and `COMMUNITY_SCRIPTS_CORE_URL` pointing to those SHAs (verified: every engine module
+     fetch goes through `_cs_remote_url`, and the remaining `main` strings are only `${VAR:-default}` fallbacks).
+     `HELPER_SOURCE=upstream` runs `bash /usr/bin/update` (main). Success = rc 0 **and** the version file changed.
+   - `pihole`: `pihole -v` "Latest" differs, then `pihole -up`.
+9. `/var/run/reboot-required` in a running guest -> `pct reboot`.
+   VMs also: `needs-restarting -r` (dnf/yum), the newest versioned `/boot/vmlinuz-<release>` is newer than `uname -r`,
+   or the running kernel's `/lib/modules/<release>` is gone (flavor-named kernels such as Alpine's `vmlinuz-lts`).
+9b. After the OS update: `systemctl reset-failed` for failed units with LOAD=not-found (stale after package upgrades).
+10. Health: poll every 10 s up to `HEALTH_TIMEOUT`, wait `RETRY_WAIT`, then one final check. A check fails on:
+    - new failed units (LOAD=not-found units excluded);
+    - any `CHECKS` entry failing (`http(s)://...[|substring]`, `tcp:host:port`, `dns:server:name`, `guest:<cmd>`; `{ip}` = guest's primary IPv4);
+    - any compose container not running or not healthy (except `DOCKER_HEALTH_IGNORE`);
+    - the fingerprint (`FINGERPRINT=1`): the baseline is taken right after the failed-units baseline (step 4) by
+      `GUEST_FP_SH` inside the guest (`ss -Htlnp` or busybox `netstat -tlnp`: TCP ports below the ephemeral range with
+      the process and loopback/any scope; `systemctl show` on running services, keeping UnitFileState=enabled without
+      TriggeredBy or BusName (on-demand services); OpenRC: started services in runlevel default; `docker ps`), plus HTTP probes from the host on up to
+      10 reachable ports (`ok` = any answer below 500). Re-checks only probe the ports that answered `ok` before.
+      `fp_diff` reports what was lost; `FINGERPRINT_IGNORE` takes `kind:name` glob patterns.
+11. OK: stop the guest again if it was stopped, prune to `KEEP_SNAPSHOTS`, record `updated|ok`.
+    Fail: `collect_evidence` (bundle in `PP_STATE_DIR/evidence/<id>-<time>/`), `keep_failed_state` (snapshot
+    `<SNAP_PREFIX>-failed-<time>` if every disk is on LVM-thin; pruned to `KEEP_FAILED`), then `pct rollback
+    --start <was_running>`, health-check again, record `rolled-back` (or `failed`) with `evidence=` and `failstate=`,
+    and prune to `KEEP_SNAPSHOTS` once the rolled-back guest is healthy again (this run's restore point always stays).
+    In every other failure (rollback failed, still unhealthy, `AUTO_ROLLBACK=0`, vzdump fallback, a stopped guest) nothing
+    is pruned: the guest may have been broken before this run, and the last good restore point must stay.
+11a. Bisect (`BISECT=1`, `OS_UPDATE=1`, apt/dnf, no app changed or failed, snapshot not vzdump, not simulated): the
+    pending list (`pending_pkgs`: `apt-get -s full-upgrade` Inst lines / `dnf check-update`, minus quarantined versions)
+    is halved per round (`bisect_try`: rollback to the pre-update snapshot with --start 1, `os_apply_subset` with exact
+    versions, `health_wait` against the same baselines). A single remaining suspect is verified by `bisect_try_without`
+    (full update with the suspects held: `APT_HOLD_SH` / `--exclude`). Success: `q_add` to the quarantine, a notice, prune,
+    result `updated held=...`. Limits: `BISECT_MAX_CULPRITS`, `BISECT_MAX_ROUNDS`, `BISECT_MAX_MINUTES`.
+    Quarantine (every run, step 5): pending versions listed in `quarantine.tsv` for the same package family (apt/rpm)
+    and not older than `QUARANTINE_DAYS` are held back (`q_active`, `q_match`) and reported as `held=`.
+11b. Every real result also updates the guest's GUI status (`gui_update`): one `pvesh set .../config` with the digest,
+    writing the Notes block (`notes_block`, merged by `notes_merge` between the `[//]: # (pve-patchpilot:...)` markers)
+    and adding or removing the `<TAG_PREFIX>-failed` tag (`tags_with`). A manual `rollback` does the same.
+12. End of run: `held_merge` updates the list of what waits for you (`held.py merge`: a guest the run saw through gets
+    exactly the items it held tonight; a failed/rolled-back one keeps its older ones too), then `run_notify`: the summary
+    via the notification backends (priority high if any failed or rolled back, default if anything changed or there are
+    notices, low otherwise); with `NOTIFY_STYLE=digest` or in away mode only problems and urgent notices now, the rest
+    collected. A failure carries `details.txt` (`failure_details`, masked by `history.py mask-log`). New held items get an
+    approval request with buttons (`approval_requests`, signed by `listen.py sign`).
+    Real full runs write `/var/lib/pve-patchpilot/last-run-{guests,stopped-guests}.json`; every real per-guest result also writes
+    `/var/lib/pve-patchpilot/guests/<id>.json`. Ping: `PING_URL` (nightly) / `PING_URL_STOPPED` (monthly), start + success|fail.
+    Exit 1 on any failure.
+
+Ordering (`order_guests`): ascending, then guests tagged `patchpilot-last`, then `ORDER_LAST` in that order. The token
+`dns` in ORDER_LAST expands to `dns_guests` (guests whose static `net*: ip=` or, for DHCP, `lxc-info -i` address is a
+nameserver in /etc/resolv.conf).
+
+## Host pipeline
+1. Waits on the shared lock (up to `LOCK_WAIT_HOST`).
+2. `apt-get update`, then simulate `full-upgrade`. Abort if it would remove any `PROTECTED_HOST_PKGS`.
+3. Real `full-upgrade` + `autoremove` (confdef/confold).
+4. Reboot needed if the newest `/boot/vmlinuz-*-pve` (or the pinned kernel) differs from `uname -r`, or `/run/reboot-required` exists.
+5. Major detection: HTTP 200 on `download.proxmox.com/debian/pve/dists/$NEXT_DEBIAN_CODENAME/Release` -> notify once per `NOTIFY_REPEAT_DAYS`, including the `pveXtoY --full` summary if that checker is installed. **Never upgrades.**
+   The host run also pings `PING_URL_HOST` (start, success|fail), counts security updates, and writes `last-run-host.json`.
+6. Reboot (if update OK, `HOST_REBOOT=1`, no vzdump running):
+   - writes `/var/lib/pve-patchpilot/host-reboot.pending` (expected kernel, running CTs), notifies, then `systemctl reboot`;
+   - after boot, `pve-patchpilot-postboot.service` (60 s delay) checks the kernel, starts missing CTs, lists failed units, notifies.
+
+## Config reference (`/etc/pve-patchpilot/pve-patchpilot.conf`)
+`NOTIFY_BACKENDS(auto: ntfy if NTFY_URL, webhook if WEBHOOK_URL, else pve) WEBHOOK_URL WEBHOOK_AUTH_HEADER NTFY_URL NTFY_TOKEN NTFY_MAX_BYTES(3900) NOTIFY_ON_NOOP(1) NOTIFY_REPEAT_DAYS(7) PING_URL PING_URL_STOPPED PING_URL_HOST
+PING_STYLE(auto) GITHUB_TOKEN TAG_PREFIX(patchpilot) HELPER_SOURCE(cooldown)
+HELPER_COOLDOWN_DAYS(3) PIN_MIN_AGE_DAYS(3) PIN_ACK_<VAR> SNAP_PREFIX(patchpilot)
+KEEP_SNAPSHOTS(5) THIN_POOL(""=auto) THIN_MAX_DATA_PCT(90) THIN_MAX_META_PCT(80) ZFS_MAX_CAP_PCT(85) THIN_WARN_DATA_PCT(80) THIN_WARN_META_PCT(70) ZFS_WARN_CAP_PCT(75) FSTRIM(1) VZDUMP_STORAGE(local) VZDUMP_NOTES_PREFIX("pve-patchpilot ")
+GUEST_CMD_TIMEOUT(3600) HEALTH_TIMEOUT(180) RETRY_WAIT(60) BOOT_TIMEOUT(180) ORDER_LAST("dns")
+APP_MAJOR_GUARD(1) VENDOR_MAJOR_GUARD(1) APT_DISTRO_ORIGINS DNF_DISTRO_REPOS RESTART_OUTDATED(auto) IMMICH_ACK(= PIN_ACK_IMMICH_VERSION) LOCK_WAIT_GUESTS(3600) LOCK_WAIT_HOST(14400) HOST_REBOOT(1)
+NEXT_DEBIAN_CODENAME(""=host codename + 1: trixie -> forky) ALLOW_CLUSTER(0) PROTECTED_HOST_PKGS`
+
+Radar (global; the first two per guest too): `SECURITY_RADAR(1) EOL_RADAR(1) CVE_LOOKUP(osv|off)`; per guest
+`ADVISORY_REPOS=("pkg=owner/repo")`.
+
+Watching and history (global): `COMPOSE_PREFLIGHT(1) CANARY_MAX_DROP_PCT(5) POOL_FORECAST_DAYS(21) SNAP_BUDGET_GB(0=off)
+LINK_CHECK(1) LINK_IGNORE LINK_PATHS GUEST_DISK_WARN_PCT(90) FAILED_UNITS_IGNORE HISTORY(1) BACKUP_MAX_AGE_DAYS(8) RESTORE_DRILL(0) RESTORE_DRILL_MAX_GB(50) IP_WATCH(1)
+PATCH_DEBT_DAYS(14)`. Away mode is set with `pve-patchpilot away`, not in the config.
+
+Notifications (global): `NOTIFY_STYLE(nightly|digest) DIGEST_DAY(Sun) NOTIFY_ATTACH(1) NOTIFY_FALLBACK_URL
+NOTIFY_FALLBACK_HOURS(12) NTFY_COMMAND_TOPIC NTFY_BUTTON_TOKEN NTFY_LISTEN_TOKEN(= NTFY_TOKEN)`. Hold sites call
+`hold KIND GUEST VALUE KEY TEXT` (held.sh) instead of `notice`; their checks also accept `approved KIND GUEST`
+(`$PP_STATE_DIR/approved.tsv`). `pve-patchpilot listen` (listen.py) follows `NTFY_COMMAND_TOPIC` and runs
+`approve|snooze ID --via phone` for commands that pass `listen.py check` (HMAC with `command.key`, expiry, single use).
+
+Per guest (`guests.d/<id>.conf`): `MODE OS_UPDATE(1|security|0) KEEP_SNAPSHOTS AUTO_ROLLBACK APPS CHECKS DOCKER_HEALTH_IGNORE
+HEALTH_TIMEOUT HELPER_REPO HELPER_VERSION_FILE HELPER_ACK COMPOSE_PREFLIGHT_ACK CANARIES PKG_ALLOW_MAJOR ADVISORY_REPOS`, plus these globals per guest: `KEEP_SNAPSHOTS FSTRIM VZDUMP_STORAGE GUEST_CMD_TIMEOUT HEALTH_TIMEOUT RETRY_WAIT BOOT_TIMEOUT APP_MAJOR_GUARD VENDOR_MAJOR_GUARD RESTART_OUTDATED COMPOSE_REMOVE_OLD_IMAGES COMPOSE_PREFLIGHT CANARY_MAX_DROP_PCT LINK_IGNORE LINK_PATHS GUEST_DISK_WARN_PCT FAILED_UNITS_IGNORE HISTORY HELPER_SOURCE HELPER_COOLDOWN_DAYS PIN_MIN_AGE_DAYS IMMICH_ACK PIN_ACK_<VAR>`.
+
+Config syntax (`ppconf.py`): `KEY=value` (bare word), `KEY="..."` (no `$` `` ` `` `\\`), `KEY='...'`, `KEY=(item "item" ...)` over several lines, `#` comments. Unknown keys (with a "did you mean" hint), global keys in guest files and the reverse, and wrong types (whole numbers, 0/1, enums) are errors. A broken global config stops every command (exit 78, notification when run by systemd). `pve-patchpilot check-config` checks all files.

@@ -1,0 +1,5 @@
+*.bak-*
+*.tmp
+__pycache__/
+/stage/
+/dist/

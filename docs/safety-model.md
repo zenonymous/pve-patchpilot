@@ -1,0 +1,173 @@
+# Safety model
+
+What pve-patchpilot does to your system, when, and what a rollback costs. If anything here surprises you, don't enable the timers.
+
+## Before touching a guest
+A guest is **skipped** (nothing changes) when:
+- it is tagged `patchpilot-exclude` or has `MODE=exclude`, is a template, or is locked (backup, migration, snapshot in progress);
+- it is a VM without a responding QEMU guest agent;
+- a storage pool behind any of its disks is over the limit: LVM-thin data ≥ `THIN_MAX_DATA_PCT` (90) or metadata ≥
+  `THIN_MAX_META_PCT` (80), zpool capacity ≥ `ZFS_MAX_CAP_PCT` (85). A snapshot on a full thin pool can take every guest on it down;
+- the node is part of a cluster (unless `ALLOW_CLUSTER=1`).
+
+`MODE=notify` / `patchpilot-notify` guests are only checked and reported, never changed.
+
+## Snapshot
+- Containers: `pct fstrim` first (returns freed blocks to the pool, so the snapshot doesn't pin them), then
+  `pct snapshot <id> patchpilot-YYYYMMDD-HHMM`. VMs: `qm snapshot` without RAM state (the agent freezes the filesystems).
+- Storage that can't snapshot: a full `vzdump` backup to `VZDUMP_STORAGE` with the notes `pve-patchpilot <name>`. Then
+  **automatic rollback is off** for that guest; a failure is reported with the exact restore command. No backup is taken
+  when nothing is pending.
+- Retention: `KEEP_SNAPSHOTS` (5) per guest. Only names matching `patchpilot-YYYYMMDD-HHMM` and backups with those notes are
+  ever deleted. Your own snapshots and backups are never touched.
+
+## Update
+- OS: `apt-get full-upgrade` (keeps existing config files), `dnf upgrade`, `apk upgrade`; `OS_UPDATE=security` limits it to
+  security updates. Distribution releases are detected and reported, never applied.
+- Apps (only those you list in `APPS`, or that `discover` drafted and you kept): compose pull/up; version pins bumped only
+  within the policy (default: same major), only to releases older than `PIN_MIN_AGE_DAYS`, and not when the release notes
+  mention compose/env changes or breaking changes until you acknowledge them (`PIN_ACK_<VAR>`); helper-script apps only
+  within the same major, run from a community-scripts commit at least `HELPER_COOLDOWN_DAYS` old.
+- **Vendor packages stay on their major version** (`VENDOR_MAJOR_GUARD=1`): an update from a vendor's repository
+  (Jellyfin, ntfy, Docker, NodeSource, a PPA; not the distribution's own archive) that jumps to a new major version is
+  held; the newest version of the current major is installed instead (Jellyfin 10.11.6 -> 10.11.11, not 12.4), and a
+  notice says what waits and how to allow it (`PKG_ALLOW_MAJOR`). The same rule as for helper scripts and pins.
+- If the guest asks for a reboot (`/var/run/reboot-required`), it is rebooted.
+- **Security radar** (`SECURITY_RADAR=1`): a pinned app whose installed version has a published high or critical
+  advisory gets the fixing release without waiting `PIN_MIN_AGE_DAYS` (pin policy and release-note checks still apply).
+  Everything else the radar finds (CVEs fixed, advisories, end of life) is reported, never acted on.
+- **Updates take effect** (`RESTART_OUTDATED=auto`): services that still run replaced libraries or binaries after the
+  update are restarted; if PID 1 or dbus is affected, the guest is rebooted instead, unless something that runs now would
+  not come back (a container without a restart policy, a service started by hand): then services only, and the reboot
+  is reported. The health check runs after that, so a service that breaks on restart is caught tonight, not at some
+  later reboot.
+- **Helper-script review** (`HELPER_REVIEW=1`): helper apps run community-scripts code pinned to commits at least
+  `HELPER_COOLDOWN_DAYS` old. Before a newer commit runs on a guest, the changes since the commits of that guest's
+  last successful run are compared (GitHub compare API; only *added* lines; the old versions of the changed files are
+  fetched so a host they already used doesn't count as new). In the app's own script (`ct/<app>.sh`,
+  `install/<app>-install.sh`) any finding holds the update; in the shared library (`core`: `lib/`, `misc/`, ...) new
+  download hosts are only reported, while piping into a shell from a foreign host, hidden code (decoded and run),
+  remote access (`/dev/tcp`, `authorized_keys`, new users) and destructive commands hold it. A held update is not run;
+  the notice lists the lines and the exact `HELPER_ACK="..."` to allow it (it names the findings: a new finding needs a new
+  ack). A file GitHub sends no diff for (too large, or 300+ files changed) holds too. The first run on a guest records
+  the baseline.
+
+## Health check and rollback
+After updating, for up to `HEALTH_TIMEOUT` (180 s), then once more after `RETRY_WAIT` (60 s). It fails on:
+- a systemd unit that failed and wasn't failed before (OpenRC: a newly crashed service);
+- a Docker container that is not running or reports unhealthy (except `DOCKER_HEALTH_IGNORE`);
+- any of your `CHECKS` (HTTP status/body, TCP connect, DNS answer, a command inside the guest);
+- **anything that worked before the update and doesn't after** (`FINGERPRINT=1`, no configuration needed). Just before
+  updating, it records the guest's listening TCP ports, the running services that are enabled at boot (not services started
+  on demand by a timer, a socket or D-Bus: those come and go, and a broken one shows up as a failed unit anyway), the running containers, and which reachable ports answer HTTP. A port that stopped listening, a
+  service or container that stopped running, or a web port that now gives 5xx or no answer fails the check. New things
+  are fine. Exceptions: `FINGERPRINT_IGNORE="port:8080 svc:foo* ctr:bar"`.
+- a **data check** (`CANARIES`) whose count dropped more than allowed, to zero, or can't be measured any more
+  (measured last, once everything else passed).
+
+Before a Docker container moves to a new image, the **image preflight** (`COMPOSE_PREFLIGHT=1`) compares the new image
+with the compose file; a service whose new image wouldn't fit (healthcheck program gone, another user with volumes,
+volumes or ports moved) keeps its current container, so there is nothing to roll back. See operations.md.
+
+On failure, before rolling back:
+- a **diagnostics bundle** goes to `/var/lib/pve-patchpilot/evidence/<id>-<time>/`: what was lost, the update output,
+  the package diff, failed units with their status, journal warnings, Docker status and logs. `KEEP_EVIDENCE` (5) per guest.
+- on LVM-thin storage, the **broken state is kept as a snapshot** `patchpilot-failed-<time>` (`KEEP_FAILED`, 1 per
+  guest), so you can look at it later: `pve-patchpilot inspect <id>` copies it into a new guest **without network**
+  (bind mounts and passed-through devices removed too, tagged so updates never touch it). On ZFS this is skipped:
+  ZFS can't roll back past a newer snapshot.
+
+**Finding the culprit (`BISECT=1`, apt and dnf guests, OS updates only):** instead of giving up, it rolls back and
+retries with half of the pending updates (exact versions), then a quarter, and so on, each round a rollback plus a health
+check. When one update explains the failure, it checks the full update without it; only if *that* is healthy does it keep
+the result: everything installed except the culprit, the guest reported as `updated` with `held=`. Up to
+`BISECT_MAX_CULPRITS` (2) packages, `BISECT_MAX_ROUNDS` (20) rounds and `BISECT_MAX_MINUTES` (60). If it can't explain
+the failure (app updates involved, an interaction of several packages, a failure that isn't package-related), it rolls
+back everything as below. Holds are applied for that one run (`apt-mark hold` then `unhold`, or `dnf --exclude`) and
+are never left in the guest; your own apt holds are respected.
+The culprit's version goes into the **quarantine** (`/var/lib/pve-patchpilot/quarantine.tsv`): every guest holds back
+exactly that version for `QUARANTINE_DAYS` (14), or until a newer one appears. `pve-patchpilot quarantine` lists it,
+`pve-patchpilot quarantine release <name>` installs it again on the next run.
+Not for Alpine (apk has no per-run exclude): those guests are rolled back as below.
+
+**Rehearsal (`REHEARSE=1`, containers on LVM-thin with apt/dnf, running guests):** before anything is installed, the real
+guest only *downloads* its updates (`apt-get -d`, `dnf --downloadonly`) and pulls new Compose images. After the
+pre-update snapshot, a thin clone of that snapshot is created as a new, temporary container: no network (so no
+duplicate services, alerts or IP clashes), no bind mounts or devices (so no access to your real data), tagged so updates
+skip it. The clone boots, its own baseline is taken, the update is installed from the cache offline and the Compose
+stacks are started; then the same health checks run (failed units, fingerprint, Compose health; `CHECKS` and web
+probes need a network and are skipped). Pass: the clone is removed and the real guest is updated as usual (and still
+protected by the snapshot and rollback). Fail: the clone is removed after its evidence is saved, the real guest is
+**not changed at all**, and the result is `rehearsal-failed` (high-priority notification, `patchpilot-failed` tag).
+Not rehearsed: helper-script apps (they download during the update), stopped guests, VMs, other storage types.
+
+Then: `pct/qm rollback` to the pre-update snapshot, the guest is started again if it was running, and checked again.
+The notification says `ROLLED BACK` with the reason and where the evidence is. The snapshot is kept.
+
+**What a rollback loses:** everything written to the guest since the snapshot, which is minutes in an unattended run, but
+includes app data: uploads, database writes, logs. If a guest holds data that must never be lost, put that data on a
+storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=notify` for it.
+
+## What it writes to your guests' configuration
+- **Snapshots** (above) and nothing else in the guest's disks except the updates themselves.
+- **Notes** (`NOTES_STATUS=1`): a status block at the end of the guest's Notes, between two invisible marker lines. Your
+  own text outside the block is never changed. Notes are limited to 8 KB; if the block would not fit, it isn't written.
+- **Tags** (`TAG_STATUS=1`): `patchpilot-failed` while the last update failed or was rolled back, removed after the next
+  good run. Other tags are kept as they are. Writes use the config digest, so a change made at the same moment in the
+  GUI is never overwritten.
+- Templates, excluded and skipped guests are not touched.
+
+## The host
+- Weekly `apt-get full-upgrade`. Aborted if it would remove any of `PROTECTED_HOST_PKGS` (proxmox-ve, pve-manager, ...).
+- Reboot only when a newer kernel was installed (or `/run/reboot-required`), `HOST_REBOOT=1`, and no vzdump is running
+  (a running backup is waited for up to an hour; after that the reboot is deferred to the next run, without the root
+  snapshot).
+  After the reboot a one-shot service checks the running kernel, starts the guests that were running, lists failed units
+  and notifies you.
+- **Host root snapshot** (`HOST_ROOT_SNAPSHOT=1`, root on a linear LVM volume, as on a default PVE install, with free
+  space in its volume group, `/boot` not a separate partition: a rollback of `/` would leave the new kernel there
+  without its modules): before the upgrade, `/` is snapshotted (`pve/pp-root-snap`, min(16 GB, free - 1 GB)) and the
+  EFI partition is backed up. No reboot needed: the snapshot is dropped right after the upgrade. Reboot: the check after
+  boot (kernel, PVE services, guests started, *new* failed units) decides:
+  - fine: the snapshot is dropped;
+  - failed (`HOST_ROLLBACK=1`): the EFI partition is restored, the failed boot's journal is saved to the EFI partition,
+    the snapshot is merged back and the host reboots into its pre-update state. Then host updates are **on hold**
+    until `pve-patchpilot host --release-hold`; the failed boot's log is kept in `/var/lib/pve-patchpilot/evidence/`.
+  - a crash or power loss during the upgrade (snapshot, but no reboot check): hold + notification, you decide
+    (`--rollback-root` or `--drop-root-snapshot`).
+  **What a host rollback loses:** everything written to `/` after the snapshot, which includes `/etc/pve` changes (guest
+  configs) and files in `/var/lib/vz` made during the upgrade window (minutes). Guest disks are not on `/` and are not
+  touched. ZFS/Btrfs roots: not yet (no snapshot, as before).
+- **Kernel trial boot** (UEFI, after the one-time `pve-patchpilot host --setup-kernel-trial`): a new kernel is not
+  made the default by the upgrade. GRUB keeps booting the last good kernel (`GRUB_DEFAULT=saved`); the reboot after the
+  upgrade uses the firmware's one-time `BootNext` to start the new kernel directly (its EFI stub, copied with its initrd
+  to `\EFI\pp-trial\`). If the check after boot passes, it becomes GRUB's default. If it panics (`panic=30` makes it
+  reboot) or hangs and is reset, the firmware boots normally, i.e. the old kernel: the new one is held back until a
+  newer one is installed, and you get a notification. This also covers a kernel that doesn't boot at all, which the
+  root rollback can't. A kernel that hangs without panicking still needs a reset (power button or a watchdog).
+  Not with Secure Boot on, and not on hosts managed by `proxmox-boot-tool` (use its `kernel pin --next-boot`).
+  Undo: `pve-patchpilot host --remove-kernel-trial`. Try it: `pve-patchpilot host --check-root-snapshot` (no
+  reboot), `--test-root-snapshot all` (3 reboots, unattended, reports the result).
+- A new Proxmox VE major is reported, never installed.
+
+## Approvals and the phone buttons
+Nothing that waits for you (a new major, a script change held for review, a held compose service, a failed rehearsal)
+goes ahead without a setting or an approval (`pve-patchpilot approve ID`), and an approval names exactly one item: that
+major, those findings, that version. It doesn't start anything: the next run applies it with the same snapshot, checks
+and rollback as any update. A quarantined version and the host hold are released on the command line only.
+
+The ntfy buttons (optional) can do two things, approve an item or snooze its reminders, and only for commands this host
+signed (HMAC-SHA256, key in `/var/lib/pve-patchpilot/command.key`, never sent anywhere), each valid for 14 days and
+usable once. The host only reads the command topic (outbound, no open port). The token in a button can only post to
+that topic; a leaked one lets someone post junk there, not approve anything. The listener service runs
+`pve-patchpilot approve|snooze ID` and nothing else, with a read-only system except `/var/lib/pve-patchpilot`.
+
+## Dry runs
+`--dry-run` changes nothing on the host or in guests, with one exception: guests refresh their package indexes
+(`apt-get update`, `dnf check-update`, `apk update`) to count pending updates.
+
+## Undo by hand
+`pve-patchpilot rollback <id>` rolls a guest back to its newest pre-update snapshot (or restores the newest backup) after
+you type the ID; `--dry-run` shows exactly which commands it would run. Without the tool: `pct listsnapshot <id>`,
+`pct rollback <id> patchpilot-YYYYMMDD-HHMM --start 1`. Tag the guest `patchpilot-exclude` to stop the next night's run
+from updating it again.

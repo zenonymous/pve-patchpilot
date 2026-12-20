@@ -1,0 +1,300 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following packages will be upgraded:
+  apt apt-utils base-files bash bind9-dnsutils bind9-host bind9-libs
+  ca-certificates cpp-12 curl debian-archive-keyring dirmngr distro-info-data
+  dpkg dpkg-dev e2fsprogs g++-12 gcc-12 gcc-12-base gnupg gnupg-l10n
+  gnupg-utils gpg gpg-agent gpg-wks-client gpg-wks-server gpgconf gpgsm gpgv
+  inetutils-telnet init init-system-helpers krb5-locales libabsl20220623
+  libaom3 libapt-pkg6.0 libasan8 libatomic1 libavif15 libbpf1 libbrotli1
+  libc-bin libc-dev-bin libc-devtools libc-l10n libc6 libc6-dev libcap2
+  libcap2-bin libcc1-0 libcom-err2 libcurl3-gnutls libcurl4 libde265-0
+  libdpkg-perl libexpat1 libext2fs2 libfile-find-rule-perl libgcc-12-dev
+  libgcc-s1 libgcrypt20 libgd3 libglib2.0-0 libglib2.0-data libgnutls30
+  libgomp1 libgssapi-krb5-2 libicu72 libitm1 libk5crypto3 libkrb5-3
+  libkrb5support0 liblsan0 liblzma5 libnghttp2-14 libnss-systemd
+  libpam-modules libpam-modules-bin libpam-runtime libpam-systemd libpam0g
+  libpcre2-8-0 libperl5.36 libpng16-16 libpython3.11-minimal
+  libpython3.11-stdlib libquadmath0 libsasl2-2 libsasl2-modules-db
+  libsqlite3-0 libss2 libssh2-1 libssl3 libstdc++-12-dev libstdc++6
+  libsystemd-shared libsystemd0 libtiff6 libtsan2 libubsan1 libudev1 libxml2
+  libzstd1 linux-libc-dev locales login logsave nginx nginx-common nodejs
+  openssh-client openssh-server openssh-sftp-server openssl passwd patch perl
+  perl-base perl-modules-5.36 python3-httplib2 python3-pkg-resources
+  python3-urllib3 python3.11 python3.11-minimal redis-server redis-tools sed
+  ssh sudo systemd systemd-sysv systemd-timesyncd tzdata udev unzip xz-utils
+136 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.
+Inst base-files [12.4+deb12u10] (12.4+deb12u15 Debian:12.15/oldstable [amd64])
+Conf base-files (12.4+deb12u15 Debian:12.15/oldstable [amd64])
+Inst bash [5.2.15-2+b7] (5.2.15-2+b13 Debian:12.15/oldstable [amd64])
+Conf bash (5.2.15-2+b13 Debian:12.15/oldstable [amd64])
+Inst libaom3 [3.6.0-1+deb12u1] (3.6.0-1+deb12u3 Debian-Security:12/oldstable-security [amd64])
+Inst libavif15 [0.11.1-1] (0.11.1-1+deb12u1 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Inst libpng16-16 [1.6.39-2] (1.6.39-2+deb12u6 Debian-Security:12/oldstable-security [amd64])
+Inst liblzma5 [5.4.1-1] (5.4.1-1+deb12u2 Debian-Security:12/oldstable-security [amd64])
+Conf liblzma5 (5.4.1-1+deb12u2 Debian-Security:12/oldstable-security [amd64])
+Inst libzstd1 [1.5.4+dfsg2-5] (1.5.4+dfsg2-5+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Conf libzstd1 (1.5.4+dfsg2-5+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Inst libtiff6 [4.5.0-6+deb12u2] (4.5.0-6+deb12u4 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Inst libgd3 [2.3.3-9] (2.3.3-9+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Inst libc-devtools [2.36-9+deb12u10] (2.36-9+deb12u14 Debian:12.15/oldstable [amd64])
+Inst libc6-dev [2.36-9+deb12u10] (2.36-9+deb12u14 Debian:12.15/oldstable [amd64]) []
+Inst libc-dev-bin [2.36-9+deb12u10] (2.36-9+deb12u14 Debian:12.15/oldstable [amd64]) []
+Inst linux-libc-dev [6.1.133-1] (6.1.192-3 Debian-Security:12/oldstable-security [amd64]) []
+Inst libcc1-0 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) []
+Inst gcc-12-base [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [libgomp1:amd64 g++-12:amd64 gcc-12:amd64 libtsan2:amd64 libasan8:amd64 cpp-12:amd64 libitm1:amd64 libquadmath0:amd64 libubsan1:amd64 liblsan0:amd64 libstdc++6:amd64 libatomic1:amd64 libgcc-12-dev:amd64 libstdc++-12-dev:amd64 libgcc-s1:amd64 ]
+Conf gcc-12-base (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [libgomp1:amd64 g++-12:amd64 gcc-12:amd64 libtsan2:amd64 libasan8:amd64 cpp-12:amd64 libitm1:amd64 libquadmath0:amd64 libubsan1:amd64 liblsan0:amd64 libstdc++6:amd64 libatomic1:amd64 libgcc-12-dev:amd64 libstdc++-12-dev:amd64 libgcc-s1:amd64 ]
+Inst libgcc-s1 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [libgomp1:amd64 g++-12:amd64 gcc-12:amd64 libtsan2:amd64 libasan8:amd64 cpp-12:amd64 libitm1:amd64 libquadmath0:amd64 libubsan1:amd64 liblsan0:amd64 libstdc++6:amd64 libatomic1:amd64 libgcc-12-dev:amd64 libstdc++-12-dev:amd64 ]
+Conf libgcc-s1 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [libgomp1:amd64 g++-12:amd64 gcc-12:amd64 libtsan2:amd64 libasan8:amd64 cpp-12:amd64 libitm1:amd64 libquadmath0:amd64 libubsan1:amd64 liblsan0:amd64 libstdc++6:amd64 libatomic1:amd64 libgcc-12-dev:amd64 libstdc++-12-dev:amd64 ]
+Inst libgomp1 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [g++-12:amd64 gcc-12:amd64 libtsan2:amd64 libasan8:amd64 cpp-12:amd64 libitm1:amd64 libquadmath0:amd64 libubsan1:amd64 liblsan0:amd64 libstdc++6:amd64 libatomic1:amd64 libgcc-12-dev:amd64 libstdc++-12-dev:amd64 ]
+Inst libitm1 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [g++-12:amd64 gcc-12:amd64 libtsan2:amd64 libasan8:amd64 cpp-12:amd64 libquadmath0:amd64 libubsan1:amd64 liblsan0:amd64 libstdc++6:amd64 libatomic1:amd64 libgcc-12-dev:amd64 libstdc++-12-dev:amd64 ]
+Inst libatomic1 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [g++-12:amd64 gcc-12:amd64 libtsan2:amd64 libasan8:amd64 cpp-12:amd64 libquadmath0:amd64 libubsan1:amd64 liblsan0:amd64 libstdc++6:amd64 libgcc-12-dev:amd64 libstdc++-12-dev:amd64 ]
+Inst libasan8 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [g++-12:amd64 gcc-12:amd64 libtsan2:amd64 cpp-12:amd64 libquadmath0:amd64 libubsan1:amd64 liblsan0:amd64 libstdc++6:amd64 libgcc-12-dev:amd64 libstdc++-12-dev:amd64 ]
+Inst liblsan0 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [g++-12:amd64 gcc-12:amd64 libtsan2:amd64 cpp-12:amd64 libquadmath0:amd64 libubsan1:amd64 libstdc++6:amd64 libgcc-12-dev:amd64 libstdc++-12-dev:amd64 ]
+Inst libtsan2 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [g++-12:amd64 gcc-12:amd64 cpp-12:amd64 libquadmath0:amd64 libubsan1:amd64 libstdc++6:amd64 libgcc-12-dev:amd64 libstdc++-12-dev:amd64 ]
+Inst libubsan1 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [g++-12:amd64 gcc-12:amd64 cpp-12:amd64 libquadmath0:amd64 libstdc++6:amd64 libgcc-12-dev:amd64 libstdc++-12-dev:amd64 ]
+Inst libquadmath0 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [g++-12:amd64 gcc-12:amd64 cpp-12:amd64 libstdc++6:amd64 libgcc-12-dev:amd64 libstdc++-12-dev:amd64 ]
+Inst g++-12 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [gcc-12:amd64 cpp-12:amd64 libstdc++6:amd64 libgcc-12-dev:amd64 libstdc++-12-dev:amd64 ]
+Inst libstdc++-12-dev [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [gcc-12:amd64 cpp-12:amd64 libstdc++6:amd64 libgcc-12-dev:amd64 ]
+Inst libgcc-12-dev [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [gcc-12:amd64 cpp-12:amd64 libstdc++6:amd64 ]
+Inst gcc-12 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [cpp-12:amd64 libstdc++6:amd64 ]
+Inst cpp-12 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) [libstdc++6:amd64 ]
+Inst libstdc++6 [12.2.0-14] (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) []
+Conf libstdc++6 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64]) []
+Inst libc6 [2.36-9+deb12u10] (2.36-9+deb12u14 Debian:12.15/oldstable [amd64])
+Conf libc6 (2.36-9+deb12u14 Debian:12.15/oldstable [amd64])
+Inst libgcrypt20 [1.10.1-3] (1.10.1-3+deb12u1 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Conf libgcrypt20 (1.10.1-3+deb12u1 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Inst systemd-timesyncd [252.36-1~deb12u1] (252.39-1~deb12u2 Debian:12.15/oldstable [amd64]) []
+Inst libcap2 [1:2.66-4] (1:2.66-4+deb12u3+b1 Debian:12.15/oldstable [amd64]) []
+Conf libcap2 (1:2.66-4+deb12u3+b1 Debian:12.15/oldstable [amd64]) []
+Inst libpam0g [1.5.2-6+deb12u1] (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [amd64]) []
+Conf libpam0g (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [amd64]) []
+Inst libssl3 [3.0.15-1~deb12u1] (3.0.22-1~deb12u2 Debian-Security:12/oldstable-security [amd64]) []
+Inst libnss-systemd [252.36-1~deb12u1] (252.39-1~deb12u2 Debian:12.15/oldstable [amd64]) []
+Inst libpam-systemd [252.36-1~deb12u1] (252.39-1~deb12u2 Debian:12.15/oldstable [amd64]) []
+Conf libssl3 (3.0.22-1~deb12u2 Debian-Security:12/oldstable-security [amd64]) []
+Inst systemd [252.36-1~deb12u1] (252.39-1~deb12u2 Debian:12.15/oldstable [amd64]) []
+Inst libsystemd-shared [252.36-1~deb12u1] (252.39-1~deb12u2 Debian:12.15/oldstable [amd64]) []
+Inst libpam-modules-bin [1.5.2-6+deb12u1] (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [amd64]) [libpam-modules:amd64 on libpam-modules-bin:amd64] [libpam-modules:amd64 ]
+Conf libpam-modules-bin (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [amd64]) [libpam-modules:amd64 ]
+Inst libpam-modules [1.5.2-6+deb12u1] (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [amd64]) []
+Conf libpam-modules (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [amd64]) []
+Inst libpam-runtime [1.5.2-6+deb12u1] (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [all]) []
+Conf libpam-runtime (1.5.2-6+deb12u3 Debian-Security:12/oldstable-security [all]) []
+Inst libsystemd0 [252.36-1~deb12u1] (252.39-1~deb12u2 Debian:12.15/oldstable [amd64])
+Conf libsystemd0 (252.39-1~deb12u2 Debian:12.15/oldstable [amd64])
+Conf libsystemd-shared (252.39-1~deb12u2 Debian:12.15/oldstable [amd64])
+Conf systemd (252.39-1~deb12u2 Debian:12.15/oldstable [amd64])
+Inst systemd-sysv [252.36-1~deb12u1] (252.39-1~deb12u2 Debian:12.15/oldstable [amd64])
+Inst udev [252.36-1~deb12u1] (252.39-1~deb12u2 Debian:12.15/oldstable [amd64]) []
+Inst libudev1 [252.36-1~deb12u1] (252.39-1~deb12u2 Debian:12.15/oldstable [amd64])
+Conf libudev1 (252.39-1~deb12u2 Debian:12.15/oldstable [amd64])
+Inst libapt-pkg6.0 [2.6.1] (2.6.2 Debian-Security:12/oldstable-security [amd64])
+Conf libapt-pkg6.0 (2.6.2 Debian-Security:12/oldstable-security [amd64])
+Inst dpkg [1.21.22] (1.21.23 Debian:12.15/oldstable [amd64])
+Conf dpkg (1.21.23 Debian:12.15/oldstable [amd64])
+Inst login [1:4.13+dfsg1-1+b1] (1:4.13+dfsg1-1+deb12u2 Debian:12.15/oldstable [amd64])
+Conf login (1:4.13+dfsg1-1+deb12u2 Debian:12.15/oldstable [amd64])
+Inst libperl5.36 [5.36.0-7+deb12u2] (5.36.0-7+deb12u4 Debian-Security:12/oldstable-security [amd64]) [perl:amd64 ]
+Inst perl [5.36.0-7+deb12u2] (5.36.0-7+deb12u4 Debian-Security:12/oldstable-security [amd64]) []
+Inst perl-base [5.36.0-7+deb12u2] (5.36.0-7+deb12u4 Debian-Security:12/oldstable-security [amd64]) []
+Conf perl-base (5.36.0-7+deb12u4 Debian-Security:12/oldstable-security [amd64]) []
+Inst perl-modules-5.36 [5.36.0-7+deb12u2] (5.36.0-7+deb12u4 Debian-Security:12/oldstable-security [all])
+Inst sed [4.9-1] (4.9-1+deb12u1 Debian:12.15/oldstable [amd64])
+Conf sed (4.9-1+deb12u1 Debian:12.15/oldstable [amd64])
+Inst apt [2.6.1] (2.6.2 Debian-Security:12/oldstable-security [amd64]) [apt-utils:amd64 ]
+Conf apt (2.6.2 Debian-Security:12/oldstable-security [amd64]) [apt-utils:amd64 ]
+Inst apt-utils [2.6.1] (2.6.2 Debian-Security:12/oldstable-security [amd64])
+Inst gpgv [2.2.40-1.1] (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64])
+Conf gpgv (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64])
+Inst debian-archive-keyring [2023.3+deb12u1] (2023.3+deb12u2 Debian:12.15/oldstable [all])
+Conf debian-archive-keyring (2023.3+deb12u2 Debian:12.15/oldstable [all])
+Inst libgnutls30 [3.7.9-2+deb12u4] (3.7.9-2+deb12u7 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Conf libgnutls30 (3.7.9-2+deb12u7 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Inst init-system-helpers [1.65.2] (1.65.2+deb12u1 Debian:12.15/oldstable [all])
+Conf init-system-helpers (1.65.2+deb12u1 Debian:12.15/oldstable [all])
+Inst libc-bin [2.36-9+deb12u10] (2.36-9+deb12u14 Debian:12.15/oldstable [amd64])
+Conf libc-bin (2.36-9+deb12u14 Debian:12.15/oldstable [amd64])
+Inst logsave [1.47.0-2] (1.47.0-2+b2 Debian:12.15/oldstable [amd64])
+Inst libext2fs2 [1.47.0-2] (1.47.0-2+b2 Debian:12.15/oldstable [amd64]) [e2fsprogs:amd64 on libext2fs2:amd64] [e2fsprogs:amd64 ]
+Conf libext2fs2 (1.47.0-2+b2 Debian:12.15/oldstable [amd64]) [e2fsprogs:amd64 ]
+Inst e2fsprogs [1.47.0-2] (1.47.0-2+b2 Debian:12.15/oldstable [amd64])
+Conf systemd-sysv (252.39-1~deb12u2 Debian:12.15/oldstable [amd64])
+Inst init [1.65.2] (1.65.2+deb12u1 Debian:12.15/oldstable [amd64])
+Inst passwd [1:4.13+dfsg1-1+b1] (1:4.13+dfsg1-1+deb12u2 Debian:12.15/oldstable [amd64])
+Conf passwd (1:4.13+dfsg1-1+deb12u2 Debian:12.15/oldstable [amd64])
+Inst libgssapi-krb5-2 [1.20.1-2+deb12u2] (1.20.1-2+deb12u5 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64]) []
+Inst libkrb5-3 [1.20.1-2+deb12u2] (1.20.1-2+deb12u5 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64]) []
+Inst libkrb5support0 [1.20.1-2+deb12u2] (1.20.1-2+deb12u5 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Inst libk5crypto3 [1.20.1-2+deb12u2] (1.20.1-2+deb12u5 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Inst libcom-err2 [1.47.0-2] (1.47.0-2+b2 Debian:12.15/oldstable [amd64])
+Inst openssh-sftp-server [1:9.2p1-2+deb12u5] (1:9.2p1-2+deb12u10 Debian:12.15/oldstable [amd64]) []
+Inst openssh-server [1:9.2p1-2+deb12u5] (1:9.2p1-2+deb12u10 Debian:12.15/oldstable [amd64]) []
+Inst openssh-client [1:9.2p1-2+deb12u5] (1:9.2p1-2+deb12u10 Debian:12.15/oldstable [amd64])
+Inst python3.11 [3.11.2-6+deb12u5] (3.11.2-6+deb12u9 Debian-Security:12/oldstable-security [amd64]) []
+Inst libpython3.11-stdlib [3.11.2-6+deb12u5] (3.11.2-6+deb12u9 Debian-Security:12/oldstable-security [amd64]) []
+Inst python3.11-minimal [3.11.2-6+deb12u5] (3.11.2-6+deb12u9 Debian-Security:12/oldstable-security [amd64]) []
+Inst libpython3.11-minimal [3.11.2-6+deb12u5] (3.11.2-6+deb12u9 Debian-Security:12/oldstable-security [amd64])
+Inst libsqlite3-0 [3.40.1-2+deb12u1] (3.40.1-2+deb12u2 Debian:12.15/oldstable [amd64])
+Inst libexpat1 [2.5.0-1+deb12u1] (2.5.0-1+deb12u5 Debian-Security:12/oldstable-security [amd64])
+Inst redis-server [5:7.0.15-1~deb12u3] (5:7.0.15-1~deb12u10 Debian-Security:12/oldstable-security [amd64]) []
+Inst redis-tools [5:7.0.15-1~deb12u3] (5:7.0.15-1~deb12u10 Debian-Security:12/oldstable-security [amd64])
+Inst sudo [1.9.13p3-1+deb12u1] (1.9.13p3-1+deb12u4 Debian:12.15/oldstable [amd64])
+Inst libfile-find-rule-perl [0.34-3] (0.34-4~deb12u1 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [all])
+Conf perl-modules-5.36 (5.36.0-7+deb12u4 Debian-Security:12/oldstable-security [all])
+Conf libperl5.36 (5.36.0-7+deb12u4 Debian-Security:12/oldstable-security [amd64])
+Conf perl (5.36.0-7+deb12u4 Debian-Security:12/oldstable-security [amd64])
+Conf libfile-find-rule-perl (0.34-4~deb12u1 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [all])
+Inst libpcre2-8-0 [10.42-1] (10.42-1+deb12u2 Debian-Security:12/oldstable-security [amd64])
+Conf libpcre2-8-0 (10.42-1+deb12u2 Debian-Security:12/oldstable-security [amd64])
+Inst tzdata [2025b-0+deb12u1] (2026f-0+deb12u1 Debian-Security:12/oldstable-security [all])
+Inst libnghttp2-14 [1.52.0-1+deb12u2] (1.52.0-1+deb12u3 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Inst libicu72 [72.1-3] (72.1-3+deb12u1 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Inst libxml2 [2.9.14+dfsg-1.3~deb12u1] (2.9.14+dfsg-1.3~deb12u6 Debian:12.15/oldstable [amd64])
+Inst bind9-dnsutils [1:9.18.33-1~deb12u2] (1:9.18.49-1~deb12u3 Debian-Security:12/oldstable-security [amd64]) []
+Inst bind9-host [1:9.18.33-1~deb12u2] (1:9.18.49-1~deb12u3 Debian-Security:12/oldstable-security [amd64]) []
+Inst bind9-libs [1:9.18.33-1~deb12u2] (1:9.18.49-1~deb12u3 Debian-Security:12/oldstable-security [amd64])
+Inst openssl [3.0.15-1~deb12u1] (3.0.22-1~deb12u2 Debian-Security:12/oldstable-security [amd64])
+Inst ca-certificates [20230311] (20250419~deb12u2 Debian-Security:12/oldstable-security [all])
+Inst inetutils-telnet [2:2.4-2+deb12u1] (2:2.4-2+deb12u3 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Inst krb5-locales [1.20.1-2+deb12u2] (1.20.1-2+deb12u5 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [all])
+Inst libc-l10n [2.36-9+deb12u10] (2.36-9+deb12u14 Debian:12.15/oldstable [all])
+Inst locales [2.36-9+deb12u10] (2.36-9+deb12u14 Debian:12.15/oldstable [all])
+Inst xz-utils [5.4.1-1] (5.4.1-1+deb12u2 Debian-Security:12/oldstable-security [amd64])
+Inst libbrotli1 [1.0.9-2+b6] (1.0.9-2+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Inst libssh2-1 [1.10.0-3+b1] (1.10.0-3+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Inst curl [7.88.1-10+deb12u12] (7.88.1-10+deb12u15 Debian:12.15/oldstable [amd64]) []
+Inst libcurl4 [7.88.1-10+deb12u12] (7.88.1-10+deb12u15 Debian:12.15/oldstable [amd64])
+Inst gpgsm [2.2.40-1.1] (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64]) []
+Inst gpg-wks-client [2.2.40-1.1] (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64]) []
+Inst gpg-wks-server [2.2.40-1.1] (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64]) []
+Inst gpg [2.2.40-1.1] (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64]) []
+Inst gnupg-utils [2.2.40-1.1] (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64]) []
+Inst gnupg-l10n [2.2.40-1.1] (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [all]) [gnupg:amd64 ]
+Inst dirmngr [2.2.40-1.1] (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64]) [gnupg:amd64 ]
+Inst gnupg [2.2.40-1.1] (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [all]) []
+Inst gpg-agent [2.2.40-1.1] (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64]) []
+Inst gpgconf [2.2.40-1.1] (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64])
+Inst distro-info-data [0.58+deb12u3] (0.58+deb12u7 Debian:12.15/oldstable [all])
+Inst dpkg-dev [1.21.22] (1.21.23 Debian:12.15/oldstable [all]) []
+Inst libdpkg-perl [1.21.22] (1.21.23 Debian:12.15/oldstable [all])
+Inst patch [2.7.6-7] (2.7.6-7+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Inst libabsl20220623 [20220623.1-1] (20220623.1-1+deb12u2 Debian:12.15/oldstable [amd64])
+Inst libbpf1 [1:1.1.0-1] (1:1.1.2-0+deb12u1 Debian:12.15/oldstable [amd64])
+Inst libcap2-bin [1:2.66-4] (1:2.66-4+deb12u3+b1 Debian:12.15/oldstable [amd64])
+Inst libcurl3-gnutls [7.88.1-10+deb12u12] (7.88.1-10+deb12u15 Debian:12.15/oldstable [amd64])
+Inst libde265-0 [1.0.11-1+deb12u2] (1.0.11-1+deb12u3 Debian-Security:12/oldstable-security [amd64])
+Inst libglib2.0-0 [2.74.6-2+deb12u5] (2.74.6-2+deb12u9 Debian:12.15/oldstable [amd64])
+Inst libglib2.0-data [2.74.6-2+deb12u5] (2.74.6-2+deb12u9 Debian:12.15/oldstable [all])
+Inst libsasl2-modules-db [2.1.28+dfsg-10] (2.1.28+dfsg-10+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Inst libsasl2-2 [2.1.28+dfsg-10] (2.1.28+dfsg-10+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Inst libss2 [1.47.0-2] (1.47.0-2+b2 Debian:12.15/oldstable [amd64])
+Inst nginx [1.22.1-9+deb12u1] (1.22.1-9+deb12u11 Debian-Security:12/oldstable-security [amd64]) []
+Inst nginx-common [1.22.1-9+deb12u1] (1.22.1-9+deb12u11 Debian-Security:12/oldstable-security [all])
+Inst nodejs [22.14.0-1nodesource1] (22.23.5-1nodesource1 . nodistro:nodistro [amd64])
+Inst python3-httplib2 [0.20.4-3] (0.20.4-3+deb12u1 Debian-Security:12/oldstable-security [all])
+Inst python3-pkg-resources [66.1.1-1+deb12u1] (66.1.1-1+deb12u2 Debian:12.15/oldstable [all])
+Inst python3-urllib3 [1.26.12-1+deb12u1] (1.26.12-1+deb12u4 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [all])
+Inst ssh [1:9.2p1-2+deb12u5] (1:9.2p1-2+deb12u10 Debian:12.15/oldstable [all])
+Inst unzip [6.0-28] (6.0-28+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Conf libaom3 (3.6.0-1+deb12u3 Debian-Security:12/oldstable-security [amd64])
+Conf libavif15 (0.11.1-1+deb12u1 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Conf libpng16-16 (1.6.39-2+deb12u6 Debian-Security:12/oldstable-security [amd64])
+Conf libtiff6 (4.5.0-6+deb12u4 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Conf libgd3 (2.3.3-9+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Conf libc-devtools (2.36-9+deb12u14 Debian:12.15/oldstable [amd64])
+Conf libc6-dev (2.36-9+deb12u14 Debian:12.15/oldstable [amd64])
+Conf libc-dev-bin (2.36-9+deb12u14 Debian:12.15/oldstable [amd64])
+Conf linux-libc-dev (6.1.192-3 Debian-Security:12/oldstable-security [amd64])
+Conf libcc1-0 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf libgomp1 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf libitm1 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf libatomic1 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf libasan8 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf liblsan0 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf libtsan2 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf libubsan1 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf libquadmath0 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf g++-12 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf libstdc++-12-dev (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf libgcc-12-dev (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf gcc-12 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf cpp-12 (12.2.0-14+deb12u1 Debian:12.15/oldstable [amd64])
+Conf systemd-timesyncd (252.39-1~deb12u2 Debian:12.15/oldstable [amd64])
+Conf libnss-systemd (252.39-1~deb12u2 Debian:12.15/oldstable [amd64])
+Conf libpam-systemd (252.39-1~deb12u2 Debian:12.15/oldstable [amd64])
+Conf udev (252.39-1~deb12u2 Debian:12.15/oldstable [amd64])
+Conf apt-utils (2.6.2 Debian-Security:12/oldstable-security [amd64])
+Conf logsave (1.47.0-2+b2 Debian:12.15/oldstable [amd64])
+Conf e2fsprogs (1.47.0-2+b2 Debian:12.15/oldstable [amd64])
+Conf init (1.65.2+deb12u1 Debian:12.15/oldstable [amd64])
+Conf libgssapi-krb5-2 (1.20.1-2+deb12u5 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Conf libkrb5-3 (1.20.1-2+deb12u5 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Conf libkrb5support0 (1.20.1-2+deb12u5 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Conf libk5crypto3 (1.20.1-2+deb12u5 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Conf libcom-err2 (1.47.0-2+b2 Debian:12.15/oldstable [amd64])
+Conf openssh-sftp-server (1:9.2p1-2+deb12u10 Debian:12.15/oldstable [amd64])
+Conf openssh-server (1:9.2p1-2+deb12u10 Debian:12.15/oldstable [amd64])
+Conf openssh-client (1:9.2p1-2+deb12u10 Debian:12.15/oldstable [amd64])
+Conf python3.11 (3.11.2-6+deb12u9 Debian-Security:12/oldstable-security [amd64])
+Conf libpython3.11-stdlib (3.11.2-6+deb12u9 Debian-Security:12/oldstable-security [amd64])
+Conf python3.11-minimal (3.11.2-6+deb12u9 Debian-Security:12/oldstable-security [amd64])
+Conf libpython3.11-minimal (3.11.2-6+deb12u9 Debian-Security:12/oldstable-security [amd64])
+Conf libsqlite3-0 (3.40.1-2+deb12u2 Debian:12.15/oldstable [amd64])
+Conf libexpat1 (2.5.0-1+deb12u5 Debian-Security:12/oldstable-security [amd64])
+Conf redis-server (5:7.0.15-1~deb12u10 Debian-Security:12/oldstable-security [amd64])
+Conf redis-tools (5:7.0.15-1~deb12u10 Debian-Security:12/oldstable-security [amd64])
+Conf sudo (1.9.13p3-1+deb12u4 Debian:12.15/oldstable [amd64])
+Conf tzdata (2026f-0+deb12u1 Debian-Security:12/oldstable-security [all])
+Conf libnghttp2-14 (1.52.0-1+deb12u3 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Conf libicu72 (72.1-3+deb12u1 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Conf libxml2 (2.9.14+dfsg-1.3~deb12u6 Debian:12.15/oldstable [amd64])
+Conf bind9-dnsutils (1:9.18.49-1~deb12u3 Debian-Security:12/oldstable-security [amd64])
+Conf bind9-host (1:9.18.49-1~deb12u3 Debian-Security:12/oldstable-security [amd64])
+Conf bind9-libs (1:9.18.49-1~deb12u3 Debian-Security:12/oldstable-security [amd64])
+Conf openssl (3.0.22-1~deb12u2 Debian-Security:12/oldstable-security [amd64])
+Conf ca-certificates (20250419~deb12u2 Debian-Security:12/oldstable-security [all])
+Conf inetutils-telnet (2:2.4-2+deb12u3 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [amd64])
+Conf krb5-locales (1.20.1-2+deb12u5 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [all])
+Conf libc-l10n (2.36-9+deb12u14 Debian:12.15/oldstable [all])
+Conf locales (2.36-9+deb12u14 Debian:12.15/oldstable [all])
+Conf xz-utils (5.4.1-1+deb12u2 Debian-Security:12/oldstable-security [amd64])
+Conf libbrotli1 (1.0.9-2+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Conf libssh2-1 (1.10.0-3+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Conf curl (7.88.1-10+deb12u15 Debian:12.15/oldstable [amd64])
+Conf libcurl4 (7.88.1-10+deb12u15 Debian:12.15/oldstable [amd64])
+Conf gpgsm (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64])
+Conf gpg-wks-client (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64])
+Conf gpg-wks-server (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64])
+Conf gpg (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64])
+Conf gnupg-utils (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64])
+Conf gnupg-l10n (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [all])
+Conf dirmngr (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64])
+Conf gnupg (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [all])
+Conf gpg-agent (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64])
+Conf gpgconf (2.2.40-1.1+deb12u2 Debian:12.15/oldstable [amd64])
+Conf distro-info-data (0.58+deb12u7 Debian:12.15/oldstable [all])
+Conf dpkg-dev (1.21.23 Debian:12.15/oldstable [all])
+Conf libdpkg-perl (1.21.23 Debian:12.15/oldstable [all])
+Conf patch (2.7.6-7+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Conf libabsl20220623 (20220623.1-1+deb12u2 Debian:12.15/oldstable [amd64])
+Conf libbpf1 (1:1.1.2-0+deb12u1 Debian:12.15/oldstable [amd64])
+Conf libcap2-bin (1:2.66-4+deb12u3+b1 Debian:12.15/oldstable [amd64])
+Conf libcurl3-gnutls (7.88.1-10+deb12u15 Debian:12.15/oldstable [amd64])
+Conf libde265-0 (1.0.11-1+deb12u3 Debian-Security:12/oldstable-security [amd64])
+Conf libglib2.0-0 (2.74.6-2+deb12u9 Debian:12.15/oldstable [amd64])
+Conf libglib2.0-data (2.74.6-2+deb12u9 Debian:12.15/oldstable [all])
+Conf libsasl2-modules-db (2.1.28+dfsg-10+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Conf libsasl2-2 (2.1.28+dfsg-10+deb12u1 Debian-Security:12/oldstable-security [amd64])
+Conf libss2 (1.47.0-2+b2 Debian:12.15/oldstable [amd64])
+Conf nginx (1.22.1-9+deb12u11 Debian-Security:12/oldstable-security [amd64])
+Conf nginx-common (1.22.1-9+deb12u11 Debian-Security:12/oldstable-security [all])
+Conf nodejs (22.23.5-1nodesource1 . nodistro:nodistro [amd64])
+Conf python3-httplib2 (0.20.4-3+deb12u1 Debian-Security:12/oldstable-security [all])
+Conf python3-pkg-resources (66.1.1-1+deb12u2 Debian:12.15/oldstable [all])
+Conf python3-urllib3 (1.26.12-1+deb12u4 Debian:12.15/oldstable, Debian-Security:12/oldstable-security [all])
+Conf ssh (1:9.2p1-2+deb12u10 Debian:12.15/oldstable [all])
+Conf unzip (6.0-28+deb12u1 Debian-Security:12/oldstable-security [amd64])
