@@ -37,6 +37,9 @@ new major version, edit your `docker-compose.yml`, or delete snapshots and backu
 - Proxmox VE 9 (8.x will likely work but is untested), single node (cluster nodes are refused unless you opt in), run as root on the host.
 - Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken and rollback is manual.
 - VMs only with the QEMU guest agent enabled and running.
+- Guest OS packages via apt, dnf/yum or apk (Debian, Ubuntu, Fedora/RHEL family, Alpine, ...). A guest without one of
+  these (Arch, openSUSE, ...) gets a notice that its OS is not updated; snapshots, apps and health checks still run.
+  Windows VMs are skipped (Windows Update's job).
 - `python3`, `curl`, `bash` (all present on PVE).
 
 ## Install

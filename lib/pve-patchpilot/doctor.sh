@@ -242,6 +242,7 @@ doctor_guest() { # id -> one line per guest, sub-lines for issues
     cfg=$(g_cfg "$id" 2>/dev/null) || { bad "guest $id: no config on this node"; return; }
     kind=$(g_kind "$id"); GL=$(g_label "$id"); name=$(g_name "$id"); state=$(g_status "$id")
     grep -q '^template: 1' <<<"$cfg" && { info "$GL$id $name: template (skipped)"; return; }
+    [ "$kind" = qemu ] && is_windows <<<"$cfg" && { info "$GL$id $name: Windows VM (skipped: Windows Update's job; tag it $TAG_PREFIX-exclude to silence the notice)"; return; }
     tags=" $(g_tags "$id" | paste -sd' ') "
     f="$PP_CONF_DIR/guests.d/$id.conf"
     if [ -r "$f" ]; then
@@ -297,11 +298,12 @@ doctor_guest() { # id -> one line per guest, sub-lines for issues
             majors)     issues+=("new major version waiting for your OK: $f (the last run's notice says how to allow it)") ;;
             advisories) issues+=("open security advisories: $f"); [ "$lvl" = ok ] && lvl=warn ;;
             eol)        issues+=("end of life: $f"); [ "$lvl" = ok ] && lvl=warn ;;
+            os)         issues+=("OS packages $f: update the OS yourself, or tag it $TAG_PREFIX-exclude"); lvl=bad ;;
         esac
     done < <(python3 -I -c 'import json,sys
 try: r = (json.load(open(sys.argv[1])).get("results") or [{}])[0]
 except Exception: sys.exit()
-for k in ("majors", "advisories", "eol"):
+for k in ("majors", "advisories", "eol", "os"):
     if r.get(k): print(k + "\t" + r[k])' "$PP_STATE_DIR/guests/$id.json" 2>/dev/null)
     case $lvl in
         ok) ok "$GL$id $name ($t)" ;;
