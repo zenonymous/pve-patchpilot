@@ -35,7 +35,9 @@ new major version, edit your `docker-compose.yml`, or delete snapshots and backu
 
 ## Requirements
 - Proxmox VE 9 (8.x will likely work but is untested), single node (cluster nodes are refused unless you opt in), run as root on the host.
-- Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken and rollback is manual.
+- Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken (to `VZDUMP_STORAGE`,
+  a Proxmox Backup Server storage works) and rollback is manual. Updates are refused when the storage is nearly full:
+  thin pool / zpool limits, and `pvesm status` usage for every other storage type.
 - VMs only with the QEMU guest agent enabled and running.
 - `python3`, `curl`, `bash` (all present on PVE).
 

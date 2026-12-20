@@ -2,6 +2,6 @@
 # test stub: pvesm free <volid> (logged, never touches storage) | status --storage <id>
 case $1 in
   free)   echo "PVESM-FREE $2" >>"$PP_STATE_DIR/stub.log" ;;
-  status) printf 'Name Type Status Total Used Available %%\n%s dir active 100000000 10000000 %s 10.00%%\n' "$3" "${STUB_PVESM_AVAIL:-90000000}" ;;
+  status) printf 'Name Type Status Total Used Available %%\n%s dir %s 100000000 %s %s 10.00%%\n' "$3" "${STUB_PVESM_STATE:-active}" "${STUB_PVESM_USED:-10000000}" "${STUB_PVESM_AVAIL:-90000000}" ;;
   *) echo "stub pvesm: unsupported $*" >&2; exit 99 ;;
 esac
