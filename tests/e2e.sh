@@ -42,6 +42,7 @@ set -uo pipefail
 
 REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 STORAGE=${E2E_STORAGE:-local-lvm}
+STYPE=$(pvesm status --storage "$STORAGE" 2>/dev/null | awk 'NR == 2 {print $2}')   # KEEP_FAILED keeps a state on lvmthin only
 TSTORE=${E2E_TMPL_STORAGE:-local}
 BSTORE=${E2E_BACKUP_STORAGE:-local}
 BRIDGE=${E2E_BRIDGE:-vmbr0}
@@ -196,6 +197,9 @@ mkct() { # ID TEMPLATE-PATTERN HOSTNAME [STORAGE] [SIZE-GB] -> created + started
     for _ in $(seq 1 30); do
         pct exec "$id" -- sh -c 'ip -4 route | grep -q default' 2>/dev/null && break; sleep 2
     done
+    # a persistent journal: an update that needs a reboot must not take the evidence (what happened before it) along
+    pct exec "$id" -- sh -c 'command -v journalctl >/dev/null || exit 0; mkdir -p /var/log/journal
+        systemd-tmpfiles --create --prefix /var/log/journal >/dev/null 2>&1; systemctl restart systemd-journald' 2>/dev/null
     sleep 3
 }
 
@@ -247,8 +251,12 @@ if want debian; then
     ok  "still running after rollback"            "running" "$(status_of "$D")"
     ev=$(field "$RES" evidence)
     ok  "evidence bundle written"                 "yes" "$([ -s "$ev/summary.txt" ] && [ -s "$ev/guest.txt" ] && echo yes)"
-    okm "failed state kept as a snapshot"         "^patchpilot-failed-" "$(field "$RES" failstate)"
-    ok  "failed-state snapshot exists"            "1" "$(pct listsnapshot "$D" | grep -c "$(field "$RES" failstate)")"
+    if [ "$STYPE" = lvmthin ]; then
+        okm "failed state kept as a snapshot"     "^patchpilot-failed-" "$(field "$RES" failstate)"
+        ok  "failed-state snapshot exists"        "1" "$(pct listsnapshot "$D" | grep -c "$(field "$RES" failstate)")"
+    else
+        ok  "no failed state kept ($STYPE: rollback needs the newest snapshot)" "" "$(field "$RES" failstate)"
+    fi
     ok  "tag patchpilot-failed set"               "1" "$(pct config "$D" | grep -c '^tags:.*patchpilot-failed')"
     notes() { pvesh get "/nodes/$(hostname)/lxc/$1/config" --output-format json | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("description",""))'; }
     okm "Notes: own text kept, status block added" "^my own notes about this guest.*pve-patchpilot.*rolled back" "$(notes "$D" | tr '\n' ' ')"
@@ -273,10 +281,10 @@ ListenStream=127.0.0.1:8088
 WantedBy=sockets.target
 U
 printf "[Service]\nExecStart=/bin/true\n" >/etc/systemd/system/pp-e2e.service
-printf "[Socket]\nListenStream=127.0.0.1:8089\n" >/etc/systemd/system/pp-e2e-moved.socket
+printf "[Socket]\nListenStream=127.0.0.1:8089\n[Install]\nWantedBy=sockets.target\n" >/etc/systemd/system/pp-e2e-moved.socket
 printf "[Service]\nExecStart=/bin/true\n" >/etc/systemd/system/pp-e2e-moved.service
 systemctl daemon-reload && systemctl enable --now pp-e2e-sleep.service pp-e2e.socket >/dev/null 2>&1
-echo "DPkg::Post-Invoke {\"systemctl stop pp-e2e-sleep.service pp-e2e.socket || true; systemctl start pp-e2e-moved.socket || true\";};" >/etc/apt/apt.conf.d/99pp-e2e'
+echo "DPkg::Post-Invoke {\"systemctl disable --now pp-e2e-sleep.service pp-e2e.socket || true; systemctl enable --now pp-e2e-moved.socket || true\";};" >/etc/apt/apt.conf.d/99pp-e2e'
     ok  "test service + socket active"            "active active" "$(pct exec "$D" -- systemctl is-active pp-e2e-sleep.service pp-e2e.socket | paste -sd' ')"
     # an app that logs a secret while the update runs: the attached details must not carry it
     pct exec "$D" -- sh -c 'echo "DPkg::Post-Invoke {\"logger -p user.warning pp-e2e connect password=e2e-hunter2-secret || true\";};" >/etc/apt/apt.conf.d/98pp-e2e-log'
@@ -285,17 +293,20 @@ echo "DPkg::Post-Invoke {\"systemctl stop pp-e2e-sleep.service pp-e2e.socket || 
     okm "reason names the lost port"              "port 8088 \([^)]*\) no longer listening" "$(field "$RES" reason)"
     okm "reason names the stopped service"        "service pp-e2e-sleep.service no longer running" "$(field "$RES" reason)"
     ok  "service back after rollback"             "active" "$(pct exec "$D" -- systemctl is-active pp-e2e-sleep.service)"
-    ok  "only KEEP_FAILED=1 failed-state snapshot" "1" "$(pct listsnapshot "$D" | grep -c 'patchpilot-failed-')"
+    ok  "only KEEP_FAILED=1 failed-state snapshot" "$([ "$STYPE" = lvmthin ] && echo 1 || echo 0)" "$(pct listsnapshot "$D" | grep -c 'patchpilot-failed-')"
     ev=$(field "$RES" evidence)
     ok  "evidence: summary lists what was lost"   "yes" "$(grep -q 'port 8088' "$ev/summary.txt" && echo yes)"
     okm "reason names what is new (moved port)"   "new: port 8089" "$(field "$RES" reason)"
     ok  "evidence: summary lists what is new"     "yes" "$(grep -A3 '^new since the update' "$ev/summary.txt" | grep -q 'port 8089' && echo yes)"
-    ok  "evidence: guest journal since the update" "yes" "$(grep -A200 '^--- journal since the update began' "$ev/guest.txt" | grep -q 'pp-e2e-sleep' && echo yes)"
+    ok  "evidence: guest journal since the update" "yes" "$(grep -A200 -E '^--- journal (since the update began|from the update until)' "$ev/guest.txt" | grep -q 'pp-e2e-sleep' && echo yes)"
     okm "evidence: package diff recorded"         '^[-+]' "$(head -n 1 "$ev/packages.diff" 2>/dev/null)"
     att=$(ntfy_att)
     ok  "details: what was lost; the logged secret masked" "yes|0" "$(grep -q 'port 8088' "$att" && grep -q 'password=<masked:' "$att" && echo yes)|$(grep -c 'e2e-hunter2-secret' "$att")"
     pct exec "$D" -- rm -f /etc/apt/apt.conf.d/98pp-e2e-log
     out=$(pp inspect "$D" --yes 2>&1); rc=$?
+    if [ "$STYPE" != lvmthin ]; then
+        ok  "inspect: nothing kept on $STYPE, says so" "1|1" "$([ "$rc" != 0 ] && echo 1)|$(grep -c 'kept when an update fails on LVM-thin' <<<"$out")"
+    else
     ok  "inspect rc 0"                            "0" "$rc"
     newid=$(sed -nE 's/^Done\. CT([0-9]+) .*/\1/p' <<<"$out"); [ -n "$newid" ] && CREATED+=("$newid")
     okm "inspect created a copy"                  '^[0-9]+$' "$newid"
@@ -306,6 +317,7 @@ echo "DPkg::Post-Invoke {\"systemctl stop pp-e2e-sleep.service pp-e2e.socket || 
         ok  "copy holds the broken state (hook present)" "yes" "$(pct exec "$newid" -- sh -c 'test -e /etc/apt/apt.conf.d/99pp-e2e && echo yes')"
         okm "copy holds the updated packages"     '^.' "$( [ "$(pkgsum "$newid")" != "$pre" ] && echo yes)"
         pct stop "$newid" >/dev/null 2>&1
+    fi
     fi
     pct exec "$D" -- rm -f /etc/apt/apt.conf.d/99pp-e2e
     run "$D"
@@ -348,7 +360,7 @@ mk() { # name version [postinst]
     dpkg-deb --build --root-owner-group "$d" "/root/$1_$2.deb" >/dev/null; rm -rf "$d"
 }
 mk pp-e2e-good 1.0; mk pp-e2e-bad 1.0
-mk pp-e2e-good 2.0; mk pp-e2e-bad 2.0 "systemctl stop pp-e2e-sleep.service || true"
+mk pp-e2e-good 2.0; mk pp-e2e-bad 2.0 "systemctl disable --now pp-e2e-sleep.service || true"
 dpkg -i /root/pp-e2e-good_1.0.deb /root/pp-e2e-bad_1.0.deb >/dev/null
 mkdir -p /opt/pp-repo; mv /root/pp-e2e-good_2.0.deb /root/pp-e2e-bad_2.0.deb /opt/pp-repo/
 cd /opt/pp-repo
@@ -388,7 +400,7 @@ ExecStart=/bin/sleep infinity
 WantedBy=multi-user.target
 U
 systemctl daemon-reload; systemctl enable --now pp-e2e-sleep.service >/dev/null 2>&1
-echo "DPkg::Post-Invoke {\"systemctl stop pp-e2e-sleep.service || true\";};" >/etc/apt/apt.conf.d/99pp-e2e'
+echo "DPkg::Post-Invoke {\"systemctl disable --now pp-e2e-sleep.service || true\";};" >/etc/apt/apt.conf.d/99pp-e2e'
     pre=$(pkgsum "$R")
     run "$R"
     ok  "rehearsal caught it: real guest held"      "rehearsal-failed" "$(field "$RES" status)"
