@@ -74,7 +74,11 @@ doctor_main() {
 
     section "Host"
     [ "$(id -u)" = 0 ] && ok "running as root" || bad "not running as root" "run as root on the PVE host"
-    if command -v pveversion >/dev/null; then ok "$(pveversion | head -n 1)"; else bad "pveversion not found: not a Proxmox VE host"; fi
+    if command -v pveversion >/dev/null; then
+        pv=$(pveversion | head -n 1); pm=$(pve_major "$pv")
+        if [ -n "$pm" ] && [ "$pm" -lt 9 ]; then warn "$pv: Proxmox VE $pm is not supported (PVE 9 only)" "upgrade the host to PVE 9 (Proxmox's upgrade guide)"
+        else ok "$pv"; fi
+    else bad "pveversion not found: not a Proxmox VE host"; fi
     if is_cluster_node; then
         if [ "$ALLOW_CLUSTER" = 1 ]; then
             ok "cluster node, per-node mode (ALLOW_CLUSTER=1): only this node's guests are updated"

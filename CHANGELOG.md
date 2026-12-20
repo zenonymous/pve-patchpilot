@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Proxmox VE 9 only**
+- PVE 8 is not supported: `doctor` warns on a PVE 8 host, the `.deb` depends on `pve-manager (>= 9)`, and CI no longer
+  runs on Debian bookworm.
+
 **Host on ZFS root**
 - Root snapshot + automatic rollback on ZFS-root hosts (`rpool/ROOT/pve-1`, UEFI + systemd-boot via
   `proxmox-boot-tool`): the root dataset only is snapshotted (`@pve-patchpilot-pre-update`; guest disks in `rpool/data`
@@ -34,7 +38,7 @@ unit tests (`make test`), release tests (`make release-test`) and end-to-end tes
 - `doctor --report`: a summary of the setup for bug reports (versions, boot type, root filesystem, storage types, guest
   OS families, features on), with no host or guest names, IDs, addresses, storage names or URLs.
 - docs/compatibility.md: what is tested, what should work, what is refused or skipped. Issue templates. CI also runs
-  on Debian bookworm (PVE 8) and trixie (PVE 9).
+  in Debian trixie, the base of PVE 9.
 
 **Updating guests**
 - Podman: compose apps in guests with Podman (docker-compose as its compose provider, `podman.socket` on) are updated

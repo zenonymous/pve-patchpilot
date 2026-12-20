@@ -15,7 +15,7 @@
 
 The workflow also builds `pve-patchpilot_X.Y.Z_all.deb` from that tarball (`tools/build-deb.sh`: same files, Debian
 layout under `/usr`, reproducible) and lists it in `SHA256SUMS`. `make deb-test` (root, in a throwaway container; CI
-runs it on bookworm and trixie) installs, upgrades, removes and purges it with dpkg.
+runs it on trixie) installs, upgrades, removes and purges it with dpkg.
 
 Without the workflow (forks, offline): run `tools/release.sh X.Y.Z` (and `tools/build-deb.sh X.Y.Z`) and upload the files from `dist/` by hand.
 

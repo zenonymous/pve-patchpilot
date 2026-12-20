@@ -18,7 +18,7 @@ jobs:
       - name: Release build + verifying installer (reproducible, tamper refusal)
         run: make release-test
 
-  # The Debian releases Proxmox VE is built on: their bash, python3 and coreutils are what runs on the host.
+  # The Debian release Proxmox VE 9 is built on: its bash, python3 and coreutils are what runs on the host.
   pve-base:
     name: check on ${{ matrix.pve }} (debian ${{ matrix.debian }})
     runs-on: ubuntu-24.04
@@ -26,7 +26,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { pve: PVE 8, debian: bookworm }
           - { pve: PVE 9, debian: trixie }
     container: debian:${{ matrix.debian }}
     steps:

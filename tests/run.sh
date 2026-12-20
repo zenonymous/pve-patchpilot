@@ -200,6 +200,7 @@ eq "OS summary apt: first line only" "96 upgraded, 0 newly installed, 0 to remov
 echo "== generalisation: locale, Debian successor, cluster guard, OpenRC guests"
 eq "host-side locale forced" "C.UTF-8 C.UTF-8" "$LANG $LC_ALL"
 eq "guest env forces locale" "1" "$(printf '%s\n' "${GSH_ENV[@]}" | grep -cx 'LC_ALL=C.UTF-8')"
+eq "pve_major: 9, 8, garbage -> empty" "9|8|" "$(pve_major 'pve-manager/9.1.2/abcdef (running kernel: 6.17.2-1-pve)')|$(pve_major 'pve-manager/8.4.1/x')|$(pve_major 'nope')"
 eq "next codename map" "trixie forky duke |" "$(next_debian_codename bookworm) $(next_debian_codename trixie) $(next_debian_codename forky) $(next_debian_codename sid)|"
 cg() { ( NOTIFIED=$(mktemp); notify() { printf '%s|' "$1" >>"$NOTIFIED"; }; log() { :; }
          PP_STATE_DIR=$(mktemp -d); [ "$1" = cluster ] && : >"$PP_PVE_DIR/corosync.conf"
