@@ -17,8 +17,8 @@ What pve-patchpilot supports, what has been tested, and what it refuses or skips
 | Single node | ✅ tested | |
 | Cluster node | ⛔ refused | every run exits 3 unless `ALLOW_CLUSTER=1` / `--allow-cluster`; host reboots affect quorum |
 | Weekly host `full-upgrade` | ✅ tested | never a PVE major (that is detected and reported) |
-| Host root snapshot + automatic rollback | 🟡 root on LVM (default ext4/xfs install); self-test: `host --test-root-snapshot all` | needs free space in the volume group and no separate `/boot`; ZFS or Btrfs root: no snapshot (the upgrade still runs, with the post-boot check, but without automatic rollback) |
-| Kernel trial (new kernel booted once first) | 🟡 UEFI + GRUB; self-test: `host --test-kernel-trial` | one-time setup: `host --setup-kernel-trial`. Refused on hosts that boot with `proxmox-boot-tool` (typical for ZFS root); legacy BIOS: not available |
+| Host root snapshot + automatic rollback | 🟡 root on LVM (default ext4/xfs install); ✅ ZFS root with systemd-boot via `proxmox-boot-tool` (nested PVE 9.3.1, ZFS RAID0, one EFI partition, 2026-12-20); self-test: `host --test-root-snapshot all` | LVM: needs free space in the volume group and no separate `/boot`. ZFS: the root dataset only (guest disks and `/var/lib/vz` are untouched), pool below 90 % full; refused with GRUB under `proxmox-boot-tool` (Secure Boot, legacy BIOS), an encrypted root or child datasets under the root. Btrfs root: no snapshot (the upgrade still runs, with the post-boot check, but without automatic rollback) |
+| Kernel trial (new kernel booted once first) | 🟡 UEFI + GRUB; ✅ systemd-boot via `proxmox-boot-tool` (ZFS-root install, nested PVE 9.3.1, 2026-12-20); self-test: `host --test-kernel-trial` | one-time setup: `host --setup-kernel-trial` (with `proxmox-boot-tool` it adds `panic=30` to `/etc/kernel/cmdline`). GRUB under `proxmox-boot-tool`, legacy BIOS: not available |
 
 ## Guest storage
 
