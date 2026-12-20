@@ -1,3 +1,6 @@
 #!/bin/bash
-# test stub: zpool list -Hp -o capacity <pool>
-echo "${STUB_ZPOOL_CAP:-40}"
+# test stub: zpool list -Hp -o capacity <pool> | zpool list -Hp -o free,size <pool> ($STUB_ZPOOL_FREE_SIZE, bytes)
+case "$*" in
+  *free,size*) printf '%s\n' "${STUB_ZPOOL_FREE_SIZE:-60000000000 67000000000}" | tr ' ' '\t' ;;
+  *) echo "${STUB_ZPOOL_CAP:-40}" ;;
+esac

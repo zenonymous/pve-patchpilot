@@ -1067,6 +1067,83 @@ eq "snap state: invalid (I attr)" "invalid" "$(printf '  pp-root-snap swi-I-s---
 eq "snap state: invalid (full)"   "invalid" "$(printf '  pp-root-snap swi-a-s--- 100.00\n' | snap_state)"
 eq "marker profile accepts the snapshot info keys" "0" "$(f=$(mktemp); printf 'SNAP_VG="pve"\nSNAP_CREATED="2026-11-30T14:00:00+01:00"\nKERNEL_BEFORE="7.0.14-31-pve"\nRUNNING_BEFORE="100 102"\nFAILED_BEFORE=""\nESP_BACKUP="/var/lib/pve-patchpilot/esp-backup.tar"\nREASON="kernel 7.0.15 instead of 7.0.14; pveproxy not running"\nTEST="fail"\n' >"$f"; python3 -I "$LIB/ppconf.py" marker "$f" >/dev/null; echo $?; rm -f "$f")"
 
+echo "== host root on ZFS (pure helpers)"
+eq "zfs root: dataset"                 "rpool/ROOT/pve-1" "$(echo 'rpool/ROOT/pve-1 zfs' | zfs_root_parse)"
+eq "zfs root: LVM root is not ZFS"     "" "$(echo '/dev/mapper/pve-root ext4' | zfs_root_parse)"
+eq "zfs root: booted from a snapshot"  "" "$(echo 'rpool/ROOT/pve-1@x zfs' | zfs_root_parse)"
+eq "zfs root: a bare pool is no root dataset" "" "$(echo 'rpool zfs' | zfs_root_parse)"
+eq "zfs snap state: none"     "none"     "$(printf 'rpool/ROOT/pve-1@daily\nrpool/ROOT/pve-1/x@pve-patchpilot-pre-update\n' | zfs_snap_state rpool/ROOT/pve-1)"
+eq "zfs snap state: snapshot" "snapshot" "$(printf 'rpool/ROOT/pve-1@daily\nrpool/ROOT/pve-1@pve-patchpilot-pre-update\n' | zfs_snap_state rpool/ROOT/pve-1)"
+eq "zfs snap state: no snapshots at all" "none" "$(zfs_snap_state rpool/ROOT/pve-1 </dev/null)"
+eq "zfs room: plenty"                  "55" "$(HOST_SNAP_MIN_GB=2 zfs_snap_room 60000000000 67000000000)"
+eq "zfs room: below HOST_SNAP_MIN_GB"  ""   "$(HOST_SNAP_MIN_GB=2 zfs_snap_room 1500000000 67000000000)"
+eq "zfs room: pool over 90 % full"     ""   "$(HOST_SNAP_MIN_GB=2 zfs_snap_room 50000000000 1000000000000)"
+eq "zfs room: unknown pool"            ""   "$(HOST_SNAP_MIN_GB=2 zfs_snap_room 0 0)"
+eq "zfs rollback cmdline" "root=ZFS=rpool/ROOT/pve-1@pve-patchpilot-pre-update boot=zfs quiet rollback=on" \
+   "$(echo 'root=ZFS=rpool/ROOT/pve-1 boot=zfs quiet' | zfs_rollback_cmdline rpool/ROOT/pve-1 pve-patchpilot-pre-update)"
+eq "zfs rollback cmdline: drops initrd= and an old rollback=" "root=ZFS=rpool/ROOT/pve-1@s boot=zfs rollback=on" \
+   "$(echo 'initrd=\EFI\x root=ZFS=rpool/ROOT/pve-1 rollback=no boot=zfs' | zfs_rollback_cmdline rpool/ROOT/pve-1 s)"
+eq "zfs rollback cmdline: other root -> nothing, rc 1" "|1" "$(echo 'root=ZFS=rpool/ROOT/pve-2 boot=zfs' | zfs_rollback_cmdline rpool/ROOT/pve-1 s; echo "|$?")"
+eq "zfs rollback cmdline: no prefix confusion" "|1" "$(echo 'root=ZFS=rpool/ROOT/pve-10 boot=zfs' | zfs_rollback_cmdline rpool/ROOT/pve-1 s; echo "|$?")"
+eq "cmdline_panic adds panic=30" "root=ZFS=rpool/ROOT/pve-1 boot=zfs panic=30" "$(echo 'root=ZFS=rpool/ROOT/pve-1 boot=zfs ' | cmdline_panic)"
+eq "cmdline_panic keeps a panic="  "root=x panic=10" "$(echo 'root=x panic=10' | cmdline_panic)"
+eq "sdboot entry" "title    T|version  7.0.1-1-pve|options  root=x|linux    /a|initrd   /b" "$(sdboot_entry T 7.0.1-1-pve root=x /a /b | paste -sd'|')"
+eq "marker profile accepts the ZFS + sdboot keys" "0" "$(f=$(mktemp); printf "SNAP_DS='rpool/ROOT/pve-1'\nBACKEND='sdboot'\nPANIC_ADDED='1'\nOWN_PIN='7.0.14-30-pve'\n" >"$f"; python3 -I "$LIB/ppconf.py" marker "$f" >/dev/null; echo $?; rm -f "$f")"
+
+echo "== host root snapshot: ZFS + LVM dispatch (host.sh functions, stubs)"
+hfn() { awk -v n="$1" 'index($0, n "() {") == 1 { p = 1; if ($0 ~ /}$/ && gsub(/{/, "{") == gsub(/}/, "}")) { print; exit } }
+                      p { print } p && /^}/ { exit }' "$LIB/host.sh"; }
+for f in snap_kind snap_label snap_vg snap_now host_snap_create host_snap_drop zfs_snap_create zfs_snap_drop kt_get kt_bootnum kt_backend; do eval "$(hfn "$f")"; done
+SNAPINFO=$PP_STATE_DIR/host-snapshot.info ZFS_RB_ARMED=$PP_STATE_DIR/host-rollback.armed HOST_ROOT_SNAPSHOT=1 HOST_SNAP_MIN_GB=2
+zt() { # run host-snapshot code with a ZFS root; rollback readiness + ESP room stubbed as OK
+    ( export STUB_FINDMNT='rpool/ROOT/pve-1 zfs'; : >"$PP_STATE_DIR/stub.log"
+      log() { echo "LOG $*"; }; zfs_rollback_ready() { [ -z "${ZT_NOTREADY:-}" ] || { log "not ready"; return 1; }; }; esp_each() { return 0; }; running_guest_ids() { echo 100; }; host_failed_units() { :; }
+      "$@"; echo "rc=$?"; cat "$PP_STATE_DIR/stub.log"; [ -r "$SNAPINFO" ] && grep -E '^(SNAP_DS|ESP_BACKUP)=' "$SNAPINFO" ) | paste -sd'|'; }
+eq "snap kind: LVM root"  "lvm" "$(STUB_LVS_ROOT='pve root linear' snap_kind)"
+eq "snap kind: ZFS root"  "zfs" "$(STUB_FINDMNT='rpool/ROOT/pve-1 zfs' snap_kind)"
+eq "snap kind: neither"   ""    "$(STUB_FINDMNT='/dev/sda2 ext4' snap_kind)"
+eq "snap label: ZFS"      "rpool/ROOT/pve-1@pve-patchpilot-pre-update" "$(STUB_FINDMNT='rpool/ROOT/pve-1 zfs' snap_label)"
+eq "snap_now ZFS: none"     "none"     "$(STUB_FINDMNT='rpool/ROOT/pve-1 zfs' STUB_ZFS_SNAPS='rpool/ROOT/pve-1@other' snap_now)"
+eq "snap_now ZFS: snapshot" "snapshot" "$(STUB_FINDMNT='rpool/ROOT/pve-1 zfs' STUB_ZFS_SNAPS='rpool/ROOT/pve-1@other;rpool/ROOT/pve-1@pve-patchpilot-pre-update' snap_now)"
+eq "snap_now LVM path unchanged" "snapshot" "$(lvs() { printf '  root owi-aos--- \n  pp-root-snap swi-a-s--- 3.2\n'; }; root_lv() { echo pve root; }; snap_now)"
+eq "ZFS create: snapshot + SNAPINFO, no ESP tar" \
+   "LOG host root snapshot rpool/ROOT/pve-1@pve-patchpilot-pre-update taken before the upgrade (55 GB free in pool rpool)|rc=0|ZFS-SNAPSHOT rpool/ROOT/pve-1@pve-patchpilot-pre-update|SNAP_DS='rpool/ROOT/pve-1'|ESP_BACKUP=''" \
+   "$(zt host_snap_create)"
+eq "ZFS create: leftover snapshot replaced" "ZFS-DESTROY rpool/ROOT/pve-1@pve-patchpilot-pre-update|ZFS-SNAPSHOT rpool/ROOT/pve-1@pve-patchpilot-pre-update" \
+   "$(STUB_ZFS_SNAPS='rpool/ROOT/pve-1@pve-patchpilot-pre-update' zt host_snap_create | tr '|' '\n' | grep '^ZFS-' | paste -sd'|')"
+rm -f "$SNAPINFO"
+eq "ZFS create: refused when the pool is short of space (nothing written)" \
+   "LOG no host root snapshot: pool rpool has 1 of 62 GB free (needs HOST_SNAP_MIN_GB=2 and < 90 % used)|rc=1" \
+   "$(STUB_ZPOOL_FREE_SIZE='1500000000 67000000000' zt host_snap_create)"
+eq "ZFS create: refused when rollback can't be booted here (nothing written)" "LOG not ready|rc=1" "$(ZT_NOTREADY=1 zt host_snap_create)"
+eq "ZFS create: failed zfs snapshot -> no SNAPINFO left" "rc=1|ZFS-SNAPSHOT rpool/ROOT/pve-1@pve-patchpilot-pre-update" \
+   "$(STUB_ZFS_RC=1 zt host_snap_create | tr '|' '\n' | grep -v '^LOG' | paste -sd'|')"
+eq "HOST_ROOT_SNAPSHOT=0: nothing" "rc=1" "$(HOST_ROOT_SNAPSHOT=0 zt host_snap_create)"
+: >"$SNAPINFO"; : >"$ZFS_RB_ARMED"
+eq "ZFS drop: destroys only our snapshot" "LOG root snapshot dropped (t)|rc=0|ZFS-DESTROY rpool/ROOT/pve-1@pve-patchpilot-pre-update" \
+   "$(STUB_ZFS_SNAPS='rpool/ROOT/pve-1@pve-patchpilot-pre-update' zt host_snap_drop t)"
+eq "ZFS drop: SNAPINFO + armed flag gone" "no|no" "$([ -e "$SNAPINFO" ] && echo yes || echo no)|$([ -e "$ZFS_RB_ARMED" ] && echo yes || echo no)"
+eq "ZFS drop: no snapshot -> no destroy" "rc=0" "$(zt host_snap_drop)"
+eq "LVM root: the LVM path runs, not the ZFS one" "LOG no host root snapshot: only 0.5 GB free in VG pve (HOST_SNAP_MIN_GB=2)|LVM" \
+   "$( ( STUB_LVS_ROOT='pve root linear'; export STUB_LVS_ROOT; : >"$PP_STATE_DIR/stub.log"; log() { echo "LOG $*"; }; zfs_snap_create() { echo ZFS; }
+     vgs() { echo 0.5; }; mountpoint() { return 1; }; host_snap_create; [ -s "$PP_STATE_DIR/stub.log" ] || echo LVM ) | paste -sd'|')"
+eq "no LVM, no ZFS: refused" "LOG no host root snapshot: / is not on a linear LVM volume or a ZFS dataset|rc=1" "$( (STUB_FINDMNT='/dev/sda2 ext4'; export STUB_FINDMNT; log() { echo "LOG $*"; }; host_snap_create; echo "rc=$?") | paste -sd'|')"
+
+echo "== kernel trial state"
+eval "$(grep -E '^(SDB_GUID=|sdb_oneshot_get\(\))' "$LIB/host.sh")"
+SDB_VARS=$(mktemp -d); printf '\x07\x00\x00\x00' >"$SDB_VARS/LoaderEntryOneShot-$SDB_GUID"; printf 'proxmox-7.0.14-30-pve.conf' | sed 's/./&\x00/g' >>"$SDB_VARS/LoaderEntryOneShot-$SDB_GUID"
+eq "systemd-boot one-shot variable: attributes + UTF-16 id" "proxmox-7.0.14-30-pve.conf" "$(sdb_oneshot_get)"
+rm -f "$SDB_VARS/LoaderEntryOneShot-$SDB_GUID"; eq "systemd-boot one-shot variable: none" "" "$(sdb_oneshot_get)"; rm -rf "$SDB_VARS"
+KT_STATE=$(mktemp); eval "$(sed -n '/^kv() {/,/^}/p' "$LIB/host.sh")"; eval "$(grep -E '^kt_(get|bootnum)\(\)' "$LIB/host.sh")"
+kv "$KT_STATE" "BOOTNUM=0003"
+eq "kt_bootnum reads what kv writes (BOOTNUM='0003')" "0003" "$(kt_bootnum)"
+eq "kt backend: grub" "grub" "$(kt_backend)"
+printf 'BOOTNUM="000A"\n' >"$KT_STATE"
+eq "kt_bootnum: older double-quoted state" "000A" "$(kt_bootnum)"
+kv "$KT_STATE" "BACKEND=sdboot" "PANIC_ADDED=1" "OWN_PIN=7.0.14-30-pve"
+eq "kt state: sdboot backend + own pin" "sdboot|7.0.14-30-pve|1|" "$(kt_backend)|$(kt_get OWN_PIN)|$(kt_get PANIC_ADDED)|$(kt_bootnum)"
+rm -f "$KT_STATE"; unset KT_STATE
+
 echo "== kernel trial helpers"
 GC=$(mktemp); cat >"$GC" <<'G'
 menuentry 'Proxmox VE GNU/Linux' --class proxmox $menuentry_id_option 'gnulinux-simple-5b49' {

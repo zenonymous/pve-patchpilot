@@ -87,8 +87,8 @@ BISECT_MAX_ROUNDS=20        # test rounds (each: rollback, install a subset, hea
 BISECT_MAX_MINUTES=60
 BISECT_MAX_CULPRITS=2       # give up (plain rollback) if more packages than this are needed to explain the failure
 QUARANTINE_DAYS=14          # a package version that broke a guest is held back on all guests this long (or until a newer one)
-HOST_ROOT_SNAPSHOT=1        # before a host upgrade: LVM snapshot of / (root on LVM with free space in its VG); dropped after a good boot
-HOST_SNAP_MIN_GB=2          # skip the snapshot if less than this is free in the VG
+HOST_ROOT_SNAPSHOT=1        # before a host upgrade: snapshot of / (LVM with free space in its VG, or ZFS root + systemd-boot); dropped after a good boot
+HOST_SNAP_MIN_GB=2          # skip the snapshot if less than this is free in the VG (ZFS: in the pool, which must also be < 90 % full)
 HOST_SNAP_MAX_GB=16         # snapshot size: min(this, VG free - 1 GB); it only has to hold the blocks the upgrade changes
 HOST_ROLLBACK=1             # post-boot check failed and a valid root snapshot exists: merge it back and reboot (then: hold)
 HELPER_REVIEW=1             # helper apps: review what changed in the community scripts before running a newer commit
@@ -107,8 +107,8 @@ RESTORE_DRILL=0             # 1: the monthly stopped-guest run restores each gue
 RESTORE_DRILL_MAX_GB=50     # ...for backups up to this size
 IP_WATCH=1                  # nightly run: notice when a running guest's address changed (DHCP after a reboot breaks links)
 REHEARSE=0                  # 1 (best per guest): rehearse each update on an offline thin clone first (LVM-thin or ZFS, apt/dnf)
-KERNEL_TRIAL=1              # after `pve-patchpilot host --setup-kernel-trial`: a new kernel is booted once (UEFI BootNext)
-                            # and only becomes GRUB's default if the check after boot passes
+KERNEL_TRIAL=1              # after `pve-patchpilot host --setup-kernel-trial`: a new kernel is booted once (UEFI BootNext, or systemd-boot one-shot)
+                            # and only becomes the default (GRUB, or the proxmox-boot-tool pin) if the check after boot passes
 PROTECTED_HOST_PKGS="proxmox-ve pve-manager qemu-server pve-container pve-cluster pve-qemu-kvm"
 
 # conf_load PROFILE FILE -> sets the settings in FILE. Config files are parsed (ppconf.py: strict KEY=value / KEY=(...),
@@ -527,6 +527,37 @@ root_lv() {
     local dev; dev=$(findmnt -no SOURCE / 2>/dev/null) || return 0
     lvs --noheadings -o vg_name,lv_name,segtype "$dev" 2>/dev/null | awk '$3 == "linear" {print $1, $2}'
 }
+
+# ---- host root on ZFS (proxmox-boot-tool + systemd-boot): snapshot, rolled back by zfs-initramfs on a one-shot boot ----
+HOST_ZFS_SNAP=pve-patchpilot-pre-update
+# zfs_root_parse < `findmnt -no SOURCE,FSTYPE /` -> the root dataset if / is a ZFS file system (pool/...), else nothing
+# (a root booted from a snapshot, pool/ds@snap, is not a dataset we can snapshot)   (pure, unit-tested)
+zfs_root_parse() { awk '$2 == "zfs" && $1 ~ /^[^@[:space:]]+\/[^@[:space:]]+$/ { print $1; exit }'; }
+root_zfs() { findmnt -no SOURCE,FSTYPE / 2>/dev/null | zfs_root_parse; }
+# zfs_snap_state DATASET < `zfs list -H -t snapshot -o name -d 1 DATASET` -> none|snapshot for DATASET@HOST_ZFS_SNAP
+# (a ZFS snapshot can't overflow or be half-merged like an LVM one)   (pure, unit-tested)
+zfs_snap_state() { awk -v s="$1@$HOST_ZFS_SNAP" '$1 == s { f = 1 } END { print (f ? "snapshot" : "none") }'; }
+# zfs_snap_room FREE-BYTES SIZE-BYTES -> whole GB free if a root snapshot may be taken, else nothing. A ZFS snapshot
+# reserves nothing: it grows with every block the upgrade rewrites, out of the pool's free space. Needs at least
+# HOST_SNAP_MIN_GB free and the pool below 90 % full (ZFS slows down and can fail allocations near full)   (pure, unit-tested)
+zfs_snap_room() {
+    awk -v f="$1" -v s="$2" -v mn="$HOST_SNAP_MIN_GB" 'BEGIN { g = int(f / 1073741824); if (s + 0 > 0 && g >= mn + 0 && f * 100 / s >= 10) print g }'
+}
+# zfs_rollback_cmdline DATASET SNAP < /etc/kernel/cmdline -> the same kernel arguments with root=ZFS=DATASET@SNAP and
+# rollback=on: zfs-initramfs then runs `zfs rollback -Rf DATASET@SNAP` before it mounts DATASET as /. Nothing (rc 1)
+# if there is no root=ZFS=DATASET argument to rewrite   (pure, unit-tested)
+zfs_rollback_cmdline() {
+    awk -v ds="$1" -v sn="$2" 'NR == 1 { for (i = 1; i <= NF; i++) { t = $i
+             if (t ~ /^(initrd|rollback)=/) continue
+             if (t == "root=ZFS=" ds) { t = t "@" sn; hit = 1 }
+             out = out (out == "" ? "" : " ") t } }
+         END { if (!hit) exit 1; print out " rollback=on" }'
+}
+# sdboot_entry TITLE VERSION OPTIONS LINUX INITRD -> a systemd-boot (Boot Loader Specification type #1) entry   (pure)
+sdboot_entry() { printf 'title    %s\nversion  %s\noptions  %s\nlinux    %s\ninitrd   %s\n' "$@"; }
+# cmdline_panic < cmdline -> the arguments with panic=30 added unless a panic= is there (a panicking kernel reboots
+# instead of hanging, so systemd-boot's one-shot entry falls back to the default)   (pure, unit-tested)
+cmdline_panic() { awk 'NR == 1 { out = ""; p = 0; for (i = 1; i <= NF; i++) { if ($i ~ /^panic=/) p = 1; out = out (out == "" ? "" : " ") $i }; print out (p ? "" : " panic=30") }'; }
 
 # ---- kernel trial boot (UEFI BootNext + the kernel's EFI stub; GRUB keeps booting the last good kernel) ----
 # grub_entry_id KERNEL < /boot/grub/grub.cfg -> GRUB id of that kernel's normal (non-recovery) entry, with the

@@ -61,7 +61,8 @@ PROFILES = {
     "guest": {**{k: GLOBAL[k] for k in GUEST_FROM_GLOBAL}, **GUEST_ONLY},
     "marker": {"EXPECTED_KERNEL": STR, "RUNNING_BEFORE": STR, "REBOOT_AT": STR, "FAILED_BEFORE": STR, "TEST": STR,
                "SNAP_VG": STR, "SNAP_CREATED": STR, "KERNEL_BEFORE": STR, "ESP_BACKUP": STR, "REASON": STR,
-               "TRIAL_KERNEL": STR, "OLD_KERNEL": STR, "BOOTNUM": STR, "STEP": STR},
+               "TRIAL_KERNEL": STR, "OLD_KERNEL": STR, "BOOTNUM": STR, "STEP": STR,
+               "SNAP_DS": STR, "BACKEND": STR, "PANIC_ADDED": STR, "OWN_PIN": STR},
 }
 PATTERN_KEYS = {"global": [(re.compile(r"PIN_ACK_[A-Za-z_][A-Za-z0-9_]*"), STR)],   # PIN_ACK_<the pinned .env variable>
                 "guest": [(re.compile(r"PIN_ACK_[A-Za-z_][A-Za-z0-9_]*"), STR)], "marker": []}
