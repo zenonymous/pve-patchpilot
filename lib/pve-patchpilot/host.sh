@@ -456,8 +456,9 @@ EOF
         echo "done: UEFI Boot$num (boot order unchanged: $(efibootmgr | sed -n 's/^BootOrder: //p'))"; exit 0 ;;
     kt-remove)
         take_lock 0
-        if [ "$(kt_backend)" = sdboot ]; then
-            kt_clean
+        if [ "$(kt_backend)" = sdboot ] || { pbt_host && [ -z "$(kt_bootnum)" ]; }; then
+            # (an unreadable state file on a proxmox-boot-tool host: still this branch; then only what the state proves is undone)
+            esp_each kt_sdb_clean; sdb_oneshot_clear
             own=$(kt_get OWN_PIN)
             if [ -n "$own" ] && [ "$(proxmox-boot-tool kernel list 2>/dev/null | pinned_kernel)" = "$own" ]; then pbt kernel unpin && echo "kernel pin $own removed"; fi
             if [ "$(kt_get PANIC_ADDED)" = 1 ]; then
