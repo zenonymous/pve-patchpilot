@@ -1,0 +1,14 @@
+#!/bin/sh
+# postrm for pve-patchpilot: remove keeps config and state; purge removes them (snapshots and backups are never touched)
+set -e
+# SPDX-License-Identifier: GPL-3.0-or-later
+case $1 in
+    remove)
+        [ -d /run/systemd/system ] && systemctl daemon-reload >/dev/null 2>&1 || true
+        echo "pve-patchpilot: kept /etc/pve-patchpilot and /var/lib/pve-patchpilot (apt purge removes them)."
+        echo "  Snapshots and backups it made are left alone (pct listsnapshot <id>)." ;;
+    purge)
+        rm -rf /etc/pve-patchpilot /var/lib/pve-patchpilot
+        rm -f /etc/pve/notification-templates/default/pve-patchpilot-*.txt.hbs 2>/dev/null || true ;;
+esac
+exit 0

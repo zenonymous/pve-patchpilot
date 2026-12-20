@@ -13,7 +13,11 @@
    caught even if SHA256SUMS was swapped with it). Review the draft, then publish it. Versions with a suffix
    (`1.0.0-rc.1`) become pre-releases.
 
-Without the workflow (forks, offline): run `tools/release.sh X.Y.Z` and upload the three files from `dist/` by hand.
+The workflow also builds `pve-patchpilot_X.Y.Z_all.deb` from that tarball (`tools/build-deb.sh`: same files, Debian
+layout under `/usr`, reproducible) and lists it in `SHA256SUMS`. `make deb-test` (root, in a throwaway container; CI
+runs it on bookworm and trixie) installs, upgrades, removes and purges it with dpkg.
+
+Without the workflow (forks, offline): run `tools/release.sh X.Y.Z` (and `tools/build-deb.sh X.Y.Z`) and upload the files from `dist/` by hand.
 
 `get.sh` only installs a named version (no "latest"), refuses on a missing or wrong checksum, on a mismatch with
 `--sha256`, and on archive paths outside `pve-patchpilot-X.Y.Z/`, then runs that release's `install.sh`.
