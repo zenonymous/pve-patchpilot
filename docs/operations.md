@@ -133,6 +133,24 @@ A held service gets one notice with the reason and how to accept it (`pve-patchp
 `COMPOSE_PREFLIGHT_ACK="svc@<image-id>"` in `guests.d/ID.conf`); fixing the compose file (e.g. a healthcheck that works
 with the new image) also clears it.
 
+## Podman instead of Docker
+
+Compose apps (`compose:`, `pin:`, `immich:`) also work in guests that run **Podman** (rootful) instead of Docker. The
+scripts pve-patchpilot runs in a guest are written for the docker CLI; in a guest with Podman and no usable Docker it
+puts a `docker` that runs `podman` first on PATH (in `/run`, never part of a snapshot) and points `DOCKER_HOST` at
+Podman's API socket. That needs **docker-compose as Podman's compose provider** and the socket switched on:
+
+```bash
+# in the guest (Fedora/Alma/Rocky: dnf; Debian/Ubuntu: apt install docker-compose or the docker-compose-plugin)
+dnf install docker-compose
+systemctl enable --now podman.socket
+```
+
+`podman-compose` is not enough: it lacks `compose ls`, `ps -a`, `pull -q` and `config --format json`, which project
+discovery, the image preflight and old-image cleanup rely on. A guest using it gets a notice and its compose apps are
+skipped (the OS update still runs); `doctor` and `discover` say what to install. Containers managed by Quadlet or
+`podman auto-update` are not updated by pve-patchpilot (their systemd units are still health-checked).
+
 ## Data checks (CANARIES)
 Counts that must not drop during an update, measured before the update and after the health check passed. A drop of
 more than `CANARY_MAX_DROP_PCT` (5; per check `NAME|SPEC|PCT`), any drop to zero, or a check that worked before and
