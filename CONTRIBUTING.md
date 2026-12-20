@@ -7,5 +7,7 @@
   if it changes. Destructive actions log the exact command that undoes them.
 - Changes to the update, snapshot or rollback paths: also run `tests/e2e.sh` on a PVE node (throwaway containers only; it
   cleans up after itself, `--keep` leaves them for debugging). Never test on guests you care about.
-- Bug reports: include `pveversion -v`, the storage type, the guest OS, and the `journalctl -t pve-patchpilot-guests` lines
-  of the run (remove anything private).
+- Bug reports: include the output of `pve-patchpilot doctor --report` (versions, storage types, guest OS families; no
+  names or addresses) and the `journalctl -t pve-patchpilot-guests` lines of the run (remove anything private).
+- Ran it on a setup [docs/compatibility.md](docs/compatibility.md) marks as untested? The "Works (or not) on my setup"
+  issue template takes a short report.

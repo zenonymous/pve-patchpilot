@@ -6,6 +6,12 @@ First public cut of what ran privately as `autoupdate` since 2026-11-28. Develop
 unit tests (`make test`), release tests (`make release-test`) and end-to-end tests on real throwaway guests
 (`tests/e2e.sh`: Debian, AlmaLinux, Alpine, a VM, a non-snapshot storage, bisect, rehearsals, release upgrades).
 
+**Using it elsewhere**
+- `doctor --report`: a summary of the setup for bug reports (versions, boot type, root filesystem, storage types, guest
+  OS families, features on), with no host or guest names, IDs, addresses, storage names or URLs.
+- docs/compatibility.md: what is tested, what should work, what is refused or skipped. Issue templates. CI also runs
+  on Debian bookworm (PVE 8) and trixie (PVE 9).
+
 **Updating guests**
 - Snapshot, update (apt, dnf/yum, apk; security-only mode), apps (Docker Compose, version pins with policy/cooldown/
   release-note scan, community helper scripts on a commit cooldown, Pi-hole), health check, automatic rollback.

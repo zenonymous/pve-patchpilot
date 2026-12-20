@@ -1243,6 +1243,31 @@ dg_cfg='net0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:0A,ip=manual,type=vet
 printf 'CT102\t192.168.10.134\t%s\t%s\t192.168.10.130\tBC:24:11:00:00:0A\n' "$(date +%s)" "$(( $(date +%s) - 86400 ))" >"$DG/addresses.tsv"
 eq "doctor: unknown address mode + recent change -> warning" "!" "$(dg | awk 'NR==1{print $1}')"
 eq "doctor: unknown address mode, no change -> no address line" "1" "$(rm -f "$DG/addresses.tsv"; dg | grep -c .)"
+
+echo "== doctor --report (categories and counts only)"
+eq "tally: most first, then by name, empty lines skipped" "debian ×2, alpine ×1, ubuntu ×1" "$(printf 'ubuntu\ndebian\n\nalpine\ndebian\n' | tally)"
+eq "tally: nothing -> nothing" "" "$(tally </dev/null)"
+eq "guest_os_family: lxc ostype as is, none -> unknown" "alpine|unknown" "$(printf 'ostype: alpine\n' | guest_os_family lxc)|$(printf 'cores: 1\n' | guest_os_family lxc)"
+eq "guest_os_family: VMs linux/windows/other/unknown" "linux windows windows other unknown" \
+   "$(for o in l26 win11 w2k8 solaris; do printf 'ostype: %s\n' "$o" | guest_os_family qemu | tr '\n' ' '; done; printf 'cores: 1\n' | guest_os_family qemu)"
+RP=$(mktemp -d); mkdir -p "$RP/lxc" "$RP/qemu-server" "$RP/conf/guests.d"
+printf 'hostname: secret-photos\nostype: debian\nrootfs: zfs1:subvol-102-disk-0\nnet0: ip=192.168.10.130/24\n' >"$RP/lxc/102.conf"
+printf 'hostname: secret-dns\nostype: debian\n' >"$RP/lxc/103.conf"
+printf 'hostname: secret-mon\nostype: alpine\n' >"$RP/lxc/105.conf"
+printf 'name: secret-vm\nostype: l26\n' >"$RP/qemu-server/900.conf"
+printf 'APPS=(compose:/opt/app)\nREHEARSE=1\n' >"$RP/conf/guests.d/102.conf"
+printf 'tags: web;patchpilot-notify\n' >>"$RP/lxc/105.conf"
+REP=$( unset OS_UPDATE REHEARSE MODE; PP_PVE_DIR=$RP PP_CONF_DIR=$RP/conf NTFY_URL=https://ntfy.sh/secret-topic PP_BIN=/bin/false
+       pvesh() { echo '[{"storage":"local","type":"dir"},{"storage":"local-lvm","type":"lvmthin"},{"storage":"zfs1","type":"zfspool"}]'; }
+       pveversion() { echo 'pve-manager/9.1.2/abcdef (running kernel: 6.17.2-1-pve)'; }
+       doctor_report 2>/dev/null )
+eq "report: guests counted by OS family" "containers: 3 (debian ×2, alpine ×1)|vms: 1 (linux ×1)" "$(grep -E '^(containers|vms):' <<<"$REP" | paste -sd'|')"
+eq "report: storage types, not names" "storage types: dir ×1, lvmthin ×1, zfspool ×1" "$(grep '^storage types:' <<<"$REP")"
+eq "report: proxmox version only" "pve-manager/9.1.2/abcdef" "$(sed -n 's/^proxmox: \([^ ]*\).*/\1/p' <<<"$REP")"
+eq "report: notify URL only as 'set'" "1|0" "$(grep -c 'ntfy=set' <<<"$REP")|$(grep -c 'secret-topic' <<<"$REP")"
+eq "report: no names, storage IDs, addresses or the host name" "0" "$(grep -ciE "secret|zfs1|local-lvm|192\.168|/opt/app|$(hostname)" <<<"$REP")"
+eq "report: per-guest settings counted (guests.d + tags), not named" "guest configs: 1 in guests.d; rehearse=1 security-only=0 notify-only=1 excluded=0" "$(grep '^guest configs:' <<<"$REP")"
+rm -rf "$RP"
 PP_STATE_DIR=$OLD_STATE; rm -rf "$DG"
 
 echo "== compose_update: old images (COMPOSE_REMOVE_OLD_IMAGES), nothing else pruned"
