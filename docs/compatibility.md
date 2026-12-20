@@ -25,10 +25,10 @@ What pve-patchpilot supports, what has been tested, and what it refuses or skips
 | | Snapshot + automatic rollback | Pool-full guard | Rehearsal (`REHEARSE=1`) |
 |---|---|---|---|
 | LVM-thin | ✅ tested | ✅ data + metadata | ✅ tested |
-| ZFS (zfspool) | 🟡 should work (PVE snapshots) | ✅ zpool capacity | ⛔ not yet |
-| Ceph RBD | 🟡 should work (PVE snapshots) | ⛔ no check | ⛔ |
-| qcow2 on directory / NFS / CIFS | 🟡 should work (PVE snapshots) | ⛔ no check | ⛔ |
-| Raw on directory, LVM (thick), other non-snapshot storage | ⚠️ vzdump backup to `VZDUMP_STORAGE` instead; rollback is manual (the restore command is reported) | | ⛔ |
+| ZFS (zfspool) | 🟡 should work (PVE snapshots); VMs: e2e `vm` passed on `local-zfs` (nested PVE 9.3.1) | ✅ zpool capacity | 🟡 `zfs clone` of the snapshot |
+| Ceph RBD | 🟡 should work (PVE snapshots) | 🟡 `pvesm status` usage (`STORAGE_MAX_PCT`) | ⛔ |
+| qcow2 on directory / NFS / CIFS | 🟡 should work (PVE snapshots) | 🟡 `pvesm status` usage (`STORAGE_MAX_PCT`) | ⛔ |
+| Raw on directory, LVM (thick), other non-snapshot storage | ⚠️ vzdump backup to `VZDUMP_STORAGE` instead (a Proxmox Backup Server storage works); rollback is manual (the restore command is reported) | 🟡 `pvesm status` usage (`STORAGE_MAX_PCT`) | ⛔ |
 
 `pve-patchpilot doctor` says per guest whether PVE can snapshot its storage.
 
