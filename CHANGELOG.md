@@ -6,10 +6,19 @@ First public cut of what ran privately as `autoupdate` since 2026-11-28. Develop
 unit tests (`make test`), release tests (`make release-test`) and end-to-end tests on real throwaway guests
 (`tests/e2e.sh`: Debian, AlmaLinux, Alpine, a VM, a non-snapshot storage, bisect, rehearsals, release upgrades).
 
+**Using it elsewhere**
+- `doctor --report`: a summary of the setup for bug reports (versions, boot type, root filesystem, storage types, guest
+  OS families, features on), with no host or guest names, IDs, addresses, storage names or URLs.
+- docs/compatibility.md: what is tested, what should work, what is refused or skipped. Issue templates. CI also runs
+  on Debian bookworm (PVE 8) and trixie (PVE 9).
+
 **Updating guests**
 - Podman: compose apps in guests with Podman (docker-compose as its compose provider, `podman.socket` on) are updated
   like Docker ones, through a `docker` shim in the guest's `/run`; with podman-compose or no socket, a notice says what
   to install and those apps are skipped. `discover` and `doctor` show it.
+- Storage: a space guard for every storage type, not only LVM-thin and ZFS (`STORAGE_MAX_PCT`/`STORAGE_WARN_PCT` on
+  `pvesm status` usage: directory/qcow2, NFS, CIFS, Ceph, ...); rehearsals also on ZFS (`zfs clone` of the snapshot);
+  the vzdump fallback to a Proxmox Backup Server storage skips `--compress`; `doctor` checks `VZDUMP_STORAGE` exists.
 - Guests it can't update are said so instead of counted as up to date: no apt, dnf/yum or apk -> `os=` on the result
   line, a notice and a `doctor` error (apps and health checks still run); Windows VMs are skipped with a notice.
 - Snapshot, update (apt, dnf/yum, apk; security-only mode), apps (Docker Compose, version pins with policy/cooldown/
