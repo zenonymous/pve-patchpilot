@@ -4,7 +4,7 @@
 the apps inside, health-check, and **roll back automatically** if anything broke. Then one notification with what happened.
 Major versions and distribution upgrades are never done automatically; you get told about them instead.
 
-> Status: **0.1.0**, the first release. Developed and run on a single Proxmox VE 9 node with LXC containers
+> Status: **0.2.0**, an early release. Developed and run on a single Proxmox VE 9 node with LXC containers
 > (Debian, Ubuntu, AlmaLinux, Alpine) and agent-enabled VMs. Expect rough edges; read the [safety model](docs/safety-model.md) first.
 
 ## What it does
@@ -71,14 +71,14 @@ The same public key is in this repository: [packaging/apt/pve-patchpilot.asc](pa
 
 Or from a release (verifies the SHA-256 before installing; take the hash from the release notes):
 ```bash
-curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.1.0/get.sh
+curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.2.0/get.sh
 less get.sh                       # it runs as root: read it
-bash get.sh 0.1.0 --sha256 <hash from the release notes>
+bash get.sh 0.2.0 --sha256 <hash from the release notes>
 ```
 Or as a Debian package from a release (`apt` handles upgrades and removal; check it against the release's `SHA256SUMS`):
 ```bash
-curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.1.0/pve-patchpilot_0.1.0_all.deb
-apt install ./pve-patchpilot_0.1.0_all.deb    # program to /usr, config to /etc/pve-patchpilot, timers NOT enabled
+curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.2.0/pve-patchpilot_0.2.0_all.deb
+apt install ./pve-patchpilot_0.2.0_all.deb    # program to /usr, config to /etc/pve-patchpilot, timers NOT enabled
 ```
 Or from a checkout:
 ```bash

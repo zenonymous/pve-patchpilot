@@ -9,9 +9,9 @@ Take the version and the tarball's SHA-256 from the [latest release](https://git
 notes, then:
 
 ```bash
-curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.1.0/pve-patchpilot_0.1.0_all.deb
-sha256sum pve-patchpilot_0.1.0_all.deb      # compare with SHA256SUMS on the release page
-apt install ./pve-patchpilot_0.1.0_all.deb
+curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.2.0/pve-patchpilot_0.2.0_all.deb
+sha256sum pve-patchpilot_0.2.0_all.deb      # compare with SHA256SUMS on the release page
+apt install ./pve-patchpilot_0.2.0_all.deb
 ```
 
 The package installs the program and the config in `/etc/pve-patchpilot/`; it does not enable any timer. Other ways to

@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-21)
+
+A signed apt repository, Podman fixes found by new real-host tests, a clear message for rolling back ZFS by hand,
+and a quickstart. Tested on nested Proxmox VE 9.3.1 hosts on ZFS (single disk and mirror) and ext4.
 
 **Rolling back by hand**
 - `rollback ID SNAPSHOT` on a guest with a disk on ZFS, to a snapshot that is not the newest, now says why that can't
