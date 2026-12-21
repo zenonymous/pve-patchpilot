@@ -65,7 +65,8 @@ if command -v apt-ftparchive >/dev/null && command -v gpg >/dev/null && command 
     DEBF=$(ls "$AD"/d/*.deb 2>/dev/null | head -n 1)
     GNUPGHOME=$AD/g gpg --batch --quiet --passphrase '' --quick-gen-key "pp release-test" ed25519 sign never >/dev/null 2>&1
     GNUPGHOME=$AD/g gpg --batch --armor --export >"$AD/pub.asc" 2>/dev/null
-    GNUPGHOME=$AD/g "$ROOT/tools/apt-repo.sh" "$AD/repo" --pubkey "$AD/pub.asc" "$DEBF" >"$AD/log" 2>&1; eq "repo built and signed" 0 $?
+    GNUPGHOME=$AD/g "$ROOT/tools/apt-repo.sh" "$AD/repo" --pubkey "$AD/pub.asc" "$DEBF" >"$AD/log" 2>&1; rc=$?
+    eq "repo built and signed" 0 $rc; [ $rc = 0 ] || { echo "     .deb: ${DEBF:-none built}"; sed 's/^/     | /' "$AD/log" | tail -n 15; }
     GNUPGHOME=$AD/g "$ROOT/tools/apt-repo.sh" "$AD/repo" --pubkey "$AD/pub.asc" "$DEBF" >>"$AD/log" 2>&1
     eq "same .deb again: skipped, still one version" "0|1" "$?|$(grep -c '^Package:' "$AD/repo/dists/stable/main/binary-amd64/Packages")"
     cp "$DEBF" "$AD/other.deb"; printf 'x' >>"$AD/other.deb"; mkdir -p "$AD/o"; cp "$AD/other.deb" "$AD/o/$(basename "$DEBF")"

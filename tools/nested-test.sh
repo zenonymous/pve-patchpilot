@@ -21,6 +21,8 @@
 #   NT_VMID (9001) NT_VMID_MIN (9000) NT_VMID_MAX (9099) NT_POOL (pp-ci) NT_NODE (this host's name)
 #   NT_STORAGE (local-lvm) NT_ISO_STORAGE (local) NT_BRIDGE (vmbr0) NT_TAGS (more tags, e.g. one that keeps
 #   an updater away) NT_CORES (4) NT_MEM (8192) NT_DISK_GB (64) NT_MIN_FREE_GB (150)
+#   NT_GUEST_NET (10.99.0)                the test guests' private /24 inside the test VM (bridge vmbr1, DHCP from
+#                                         dnsmasq, NAT out): they never take addresses on the outer network
 #   NT_ISO_URL NT_ISO_SHA256              the PVE installer ISO; without a checksum it is checked against the
 #                                         SHA256SUMS next to it on the download server
 #   NT_SSH_KEY (~/.ssh/id_ed25519)        private key; its .pub goes into the VM
@@ -41,6 +43,8 @@ if [ -r "$CONF" ]; then
 fi
 NT_VMID=${NT_VMID:-9001} NT_VMID_MIN=${NT_VMID_MIN:-9000} NT_VMID_MAX=${NT_VMID_MAX:-9099} NT_POOL=${NT_POOL:-pp-ci}
 NT_STORAGE=${NT_STORAGE:-local-lvm} NT_ISO_STORAGE=${NT_ISO_STORAGE:-local} NT_BRIDGE=${NT_BRIDGE:-vmbr0}
+NT_GUEST_NET=${NT_GUEST_NET:-10.99.0}
+[[ $NT_GUEST_NET =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || { echo "NT_GUEST_NET must be the first three octets, e.g. 10.99.0" >&2; exit 1; }
 NT_CORES=${NT_CORES:-4} NT_MEM=${NT_MEM:-8192} NT_DISK_GB=${NT_DISK_GB:-64} NT_MIN_FREE_GB=${NT_MIN_FREE_GB:-150}
 NT_ISO_URL=${NT_ISO_URL:-https://enterprise.proxmox.com/iso/proxmox-ve_9.3-1.iso}
 NT_ISO_SHA256=${NT_ISO_SHA256:-}
@@ -226,8 +230,10 @@ build() {
     api delete "/nodes/$NODE/storage/$NT_ISO_STORAGE/content/$NT_ISO_STORAGE:iso/$name" >/dev/null 2>&1 || true
 
     log "no-subscription repo, upgrade, tools"
-    on "LAYOUT=$layout bash -s" <<'EOS'
+    on "LAYOUT=$layout GN=$NT_GUEST_NET bash -s" <<'EOS'
 set -e
+# errors with a timestamp, like log lines: the workflow shows only those
+exec 2> >(while IFS= read -r l; do printf '%s %s\n' "$(date '+%F %T')" "$l" >&2; done)
 export DEBIAN_FRONTEND=noninteractive
 cd /etc/apt/sources.list.d
 for f in pve-enterprise.sources ceph.sources; do [ -e $f ] && ! grep -q '^Enabled: false' $f && echo 'Enabled: false' >>$f; done
@@ -236,6 +242,30 @@ printf 'Types: deb\nURIs: http://download.proxmox.com/debian/pve\nSuites: %s\nCo
 apt-get -q update >/dev/null
 apt-get -q -y -o Dpkg::Options::=--force-confold full-upgrade >/dev/null
 apt-get -q -y install git make shellcheck python3 bc curl efibootmgr jq rsync socat >/dev/null
+# the test guests' own network: vmbr1 with DHCP (dnsmasq, on vmbr1 only) and NAT out through vmbr0. On vmbr0 every
+# throwaway guest took a lease from the outer network's DHCP server, and a busy day of runs ran its pool dry.
+grep -q '^auto vmbr1' /etc/network/interfaces || cat >>/etc/network/interfaces <<NET
+
+auto vmbr1
+iface vmbr1 inet static
+	address $GN.1/24
+	bridge-ports none
+	bridge-stp off
+	bridge-fd 0
+	post-up sysctl -qw net.ipv4.ip_forward=1
+	post-up iptables -t nat -A POSTROUTING -s $GN.0/24 ! -o vmbr1 -j MASQUERADE
+	post-down iptables -t nat -D POSTROUTING -s $GN.0/24 ! -o vmbr1 -j MASQUERADE
+NET
+mkdir -p /etc/dnsmasq.d
+printf 'interface=vmbr1\nbind-interfaces\nexcept-interface=lo\ndhcp-range=%s.100,%s.250,2h\ndhcp-option=option:router,%s.1\ndhcp-option=option:dns-server,%s.1\n' \
+    "$GN" "$GN" "$GN" "$GN" >/etc/dnsmasq.d/pp-guests.conf
+ifreload -a
+# installed without starting (policy-rc.d): Debian's default instance would serve DNS on every interface first
+printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d; chmod 755 /usr/sbin/policy-rc.d
+apt-get -q -y install dnsmasq >/dev/null || { rm -f /usr/sbin/policy-rc.d; echo "dnsmasq install failed" >&2; exit 1; }
+rm -f /usr/sbin/policy-rc.d
+systemctl enable dnsmasq >/dev/null 2>&1
+systemctl restart dnsmasq || { echo "dnsmasq did not start:" >&2; journalctl -u dnsmasq -n 15 --no-pager >&2; ip -br addr >&2; exit 1; }
 if [ "${LAYOUT%-mirror}" = zfs ]; then
     grep -q console=ttyS0 /etc/kernel/cmdline || sed -i 's/$/ console=ttyS0,115200 console=tty0/' /etc/kernel/cmdline
     proxmox-boot-tool refresh >/dev/null 2>&1
@@ -281,8 +311,8 @@ pveam update >/dev/null
 T=$(pveam available --section system | awk '/debian-13-standard.*amd64/ {print $2}' | sort -V | tail -n 1)
 pveam list local | grep -q "$T" || pveam download local "$T" >/dev/null
 for id in 100 101; do pct status $id >/dev/null 2>&1 && pct destroy $id --purge --force >/dev/null; done
-pct create 100 "local:vztmpl/$T" --hostname ct-onboot --rootfs "$GST:2" --memory 256 --net0 name=eth0,bridge=vmbr0,ip=dhcp --onboot 1 --unprivileged 1 --features nesting=1 >/dev/null
-pct create 101 "local:vztmpl/$T" --hostname ct-noboot --rootfs "$GST:2" --memory 256 --net0 name=eth0,bridge=vmbr0,ip=dhcp --onboot 0 --unprivileged 1 --features nesting=1 >/dev/null
+pct create 100 "local:vztmpl/$T" --hostname ct-onboot --rootfs "$GST:2" --memory 256 --net0 name=eth0,bridge=vmbr1,ip=dhcp --onboot 1 --unprivileged 1 --features nesting=1 >/dev/null
+pct create 101 "local:vztmpl/$T" --hostname ct-noboot --rootfs "$GST:2" --memory 256 --net0 name=eth0,bridge=vmbr1,ip=dhcp --onboot 0 --unprivileged 1 --features nesting=1 >/dev/null
 pct start 100; pct start 101
 EOS
     snap prepared "checkout $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?') installed, CT100 + CT101"
@@ -355,7 +385,7 @@ run() {
             e2e:*)
                 local sc=${s#e2e:} gst lg fst=""; lg=$NT_OUT/e2e-${sc//,/-}.log; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
                 if [[ ,$sc, == *,qcow2,* ]]; then nfs_on && fst="dir $NFS_STORE" || { result "e2e $sc" "FAILED: NFS setup"; rc=1; continue; }; fi
-                if on "cd /root/pve-patchpilot && E2E_STORAGE=$gst E2E_FILE_STORAGES='$fst' tests/e2e.sh --only $sc" >"$lg" 2>&1; then
+                if on "cd /root/pve-patchpilot && E2E_STORAGE=$gst E2E_FILE_STORAGES='$fst' E2E_BRIDGE=vmbr1 tests/e2e.sh --only $sc" >"$lg" 2>&1; then
                     result "e2e $sc" "passed ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1))"
                 else result "e2e $sc" "FAILED ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1); log: $lg)"; rc=1; fi
                 [ -z "$fst" ] || nfs_off ;;
