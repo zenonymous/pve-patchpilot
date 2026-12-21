@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Rolling back by hand**
+- `rollback ID SNAPSHOT` on a guest with a disk on ZFS, to a snapshot that is not the newest, now says why that can't
+  work (Proxmox rolls ZFS back to the newest snapshot only), names the newer snapshots and the commands to delete them,
+  or the newest one to roll back to, instead of failing in `pct`/`qm` with a generic error.
+
 **Docs**
 - docs/quickstart.md: from install to nightly updates, one guest first. docs/notifications.md: every message, what it
   means and what to do.

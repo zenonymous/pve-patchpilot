@@ -391,6 +391,8 @@ eq "pve templates: admin edits kept" "custom" "$(cat "$PP_PVE_DIR/notification-t
 echo "== status / rollback subcommands"
 F=$HERE/fixtures/status
 SNAPJ=$(conf_snapshots <"$F/196.conf")
+eq "snaps_newer: the two after the first, oldest first" "patchpilot-20261130-1001 manual-keep" "$(snaps_newer patchpilot-20261130-1000 <<<"$SNAPJ" | paste -sd' ')"
+eq "snaps_newer: newest / unknown name / bad JSON -> nothing" "||" "$(snaps_newer manual-keep <<<"$SNAPJ")|$(snaps_newer nope <<<"$SNAPJ")|$(snaps_newer x <<<"garbage")"
 eq "conf_snapshots" '[{"name": "patchpilot-20261130-1000", "snaptime": 1796030562}, {"name": "patchpilot-20261130-1001", "snaptime": 1796030624}, {"name": "manual-keep", "snaptime": 1796030625}]' "$SNAPJ"
 BK='[{"volid":"local:backup/b-new","vmid":196,"content":"backup","notes":"pve-patchpilot rbtest","ctime":1796030800},
      {"volid":"local:backup/b-mine","vmid":196,"content":"backup","notes":"my own backup","ctime":1796030900},
@@ -582,6 +584,14 @@ km() { ( curl() { local a; for a in "$@"; do [[ $a == msg=* ]] && printf '%s' "$
 eq "kuma ping msg: first line only"  "title-line" "$(km "title-line"$'\n'"$(printf 'x%.0s' {1..20000})")"
 eq "kuma ping msg: max 200 chars"    "200" "$(km "$(printf 'y%.0s' {1..500})" | wc -c)"
 mkdir -p "$PP_PVE_DIR/lxc"; cp "$PP_FIXTURES/status/196.conf" "$PP_PVE_DIR/lxc/196.conf"
+# rollback on ZFS (CT 102 has a disk on zfs1) to an older snapshot: explained before PVE would fail; newest still works
+cp "$PP_FIXTURES/status/196.conf" "$PP_PVE_DIR/lxc/102.conf"
+ZR=$(cmd_rollback 102 patchpilot-20261130-1000 --dry-run 2>&1); zrc=$?
+eq "rollback ZFS older snapshot: refused, names the newer ones and the fix" "1|1|1" \
+   "$zrc|$(grep -c 'newer ones: patchpilot-20261130-1001 manual-keep' <<<"$ZR")|$(grep -c 'pct delsnapshot 102 patchpilot-20261130-1001; pct delsnapshot 102 manual-keep' <<<"$ZR")"
+eq "rollback ZFS newest snapshot: allowed" "0|1" "$(cmd_rollback 102 manual-keep --dry-run >/dev/null 2>&1; echo $?)|$(cmd_rollback 102 manual-keep --dry-run 2>&1 | grep -c 'dry-run: nothing done')"
+eq "rollback LVM-thin older snapshot: no ZFS refusal" "0" "$(cmd_rollback 196 patchpilot-20261130-1000 --dry-run 2>&1 | grep -c 'newest snapshot')"
+rm -f "$PP_PVE_DIR/lxc/102.conf"
 eq "snapshot names: exact list from the config" "patchpilot-20261130-1000 patchpilot-20261130-1001 manual-keep" "$(snapshot_names 196 | paste -sd' ')"
 eq "snapshot names: a word from a description is not a snapshot" "1" "$(snapshot_names 196 | grep -qFx -- snapshot; echo $?)"
 rm -f "$PP_PVE_DIR/lxc/196.conf"

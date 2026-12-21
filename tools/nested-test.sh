@@ -205,12 +205,17 @@ build() {
     log "uploading the auto-install ISO"; iso_upload "$w/$name" "$name"; rm -rf "$w"
 
     log "creating VM $VMID ($layout)"
-    task create "/nodes/$NODE/qemu" vmid="$VMID" name="pp-nested-$layout" pool="$NT_POOL" \
+    # first a bare VM in the pool (needs VM.Allocate on the pool only), then its config: once it is a member, the pool's
+    # rights cover /vms/$VMID too, so an API token needs no ACL on the VM itself (PVE deletes those with the VM)
+    task create "/nodes/$NODE/qemu" vmid="$VMID" pool="$NT_POOL" || die "could not create VM $VMID in pool $NT_POOL"
+    api set "$Q/config" tags="$(printf '%s' "$TAG;$NT_TAGS" | sed 's/;$//')" >/dev/null \
+        || { task delete "$Q" purge=1; die "could not tag VM $VMID (removed it again)"; }
+    task create "$Q/config" name="pp-nested-$layout" \
         tags="$(printf '%s' "$TAG;$NT_TAGS" | sed 's/;$//')" ostype=l26 machine=q35 bios=ovmf \
         efidisk0="$NT_STORAGE:1,efitype=4m,pre-enrolled-keys=0" cpu=host cores="$NT_CORES" memory="$NT_MEM" \
         scsihw=virtio-scsi-single scsi0="$NT_STORAGE:$NT_DISK_GB,discard=on" net0="virtio,bridge=$NT_BRIDGE" \
         serial0=socket ide2="$NT_ISO_STORAGE:iso/$name,media=cdrom" boot="order=scsi0;ide2" onboot=0 \
-        description="Throwaway nested PVE for pve-patchpilot tests (tools/nested-test.sh). Safe to destroy."
+        description="Throwaway nested PVE for pve-patchpilot tests (tools/nested-test.sh). Safe to destroy." || die "could not configure VM $VMID"
     rm -f "$KH"; vm_start; serial_start install
     log "installing (up to 30 min)"; wait_ssh 1800 || die "the installer did not finish within 30 minutes"
     serial_stop

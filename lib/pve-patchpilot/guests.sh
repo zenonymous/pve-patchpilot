@@ -1965,6 +1965,14 @@ for line in sys.stdin:
     if m and cur is not None: cur["snaptime"]=int(m.group(1))
 print(json.dumps(out))'
 }
+# snaps_newer NAME < conf_snapshots JSON -> snapshots taken after NAME, oldest first   (pure, unit-tested)
+snaps_newer() {
+    python3 -I -c 'import json,sys
+try: s=json.load(sys.stdin)
+except Exception: sys.exit()
+t=[x["snaptime"] for x in s if x.get("name")==sys.argv[1]]
+if t: print("\n".join(x["name"] for x in sorted(s, key=lambda x: x["snaptime"]) if x["snaptime"]>t[0] and x["name"]!=sys.argv[1]))' "$1"
+}
 restore_points() { # id [backup content JSON] -> rp_parse lines
     local snaps backups=${2:-} dir=lxc
     [ "$(g_kind "$1")" = qemu ] && dir=qemu-server
@@ -2091,6 +2099,20 @@ cmd_rollback() {
             elif snapshot_names "$id" | grep -qFx -- "$target"; then kind=snapshot
             else die "$target is not a snapshot or backup of $GL$id (see: pve-patchpilot status)"; fi
             log "note: $target was not made by pve-patchpilot"
+        fi
+    fi
+    if [ "$kind" = snapshot ]; then   # ZFS rolls a volume back to its newest snapshot only: say so before PVE fails
+        local s sk sn newer dir=lxc; [ "$GL" = VM ] && dir=qemu-server
+        newer=$(conf_snapshots <"$PP_PVE_DIR/$dir/$id.conf" 2>/dev/null | snaps_newer "$target")
+        if [ -n "$newer" ]; then
+            for s in $(guest_storages "$id"); do
+                read -r sk sn < <(storage_pool_spec "$s")
+                [ "$sk" = zfs ] || continue
+                die "$GL$id has a disk on ZFS storage $s ($sn), where Proxmox can only roll back to the newest snapshot.
+  $target has newer ones: $(paste -sd' ' <<<"$newer")
+  To go back to $target, delete those first (they are lost): $(sed "s|^|$(g_cli "$id") delsnapshot $id |" <<<"$newer" | paste -sd';' | sed 's/;/; /g')
+  or roll back to the newest one: pve-patchpilot rollback $id $(tail -n 1 <<<"$newer")"
+            done
         fi
     fi
     run=0; [ "$state" = running ] && run=1
