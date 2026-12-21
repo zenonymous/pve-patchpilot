@@ -58,5 +58,39 @@ refused "missing release" "$T/does-not-exist" "download failed"
 eq "no 'latest' or bare names" "1" "$(bash "$GET" latest --base-url "file://$T/d1" >/dev/null 2>&1; echo $?)"
 eq "placeholder repo needs --base-url" "1|1" "$(out=$(PP_REPO='<owner>/pve-patchpilot' bash "$GET" "$V" 2>&1); echo "$?|$(grep -c 'no repository set' <<<"$out")")"
 
+echo "== apt repository (tools/apt-repo.sh), checked with apt-get itself"
+if command -v apt-ftparchive >/dev/null && command -v gpg >/dev/null && command -v apt-get >/dev/null && command -v dpkg-deb >/dev/null; then
+    AV=0.1.0-apt; AD=$T/apt; mkdir -p "$AD/g" && chmod 700 "$AD/g"
+    "$ROOT/tools/release.sh" "$AV" --from-index --out "$AD/d" --skip-checks >/dev/null 2>&1 && "$ROOT/tools/build-deb.sh" "$AV" --dist "$AD/d" >/dev/null 2>&1
+    DEBF=$(ls "$AD"/d/*.deb 2>/dev/null | head -n 1)
+    GNUPGHOME=$AD/g gpg --batch --quiet --passphrase '' --quick-gen-key "pp release-test" ed25519 sign never >/dev/null 2>&1
+    GNUPGHOME=$AD/g gpg --batch --armor --export >"$AD/pub.asc" 2>/dev/null
+    GNUPGHOME=$AD/g "$ROOT/tools/apt-repo.sh" "$AD/repo" --pubkey "$AD/pub.asc" "$DEBF" >"$AD/log" 2>&1; eq "repo built and signed" 0 $?
+    GNUPGHOME=$AD/g "$ROOT/tools/apt-repo.sh" "$AD/repo" --pubkey "$AD/pub.asc" "$DEBF" >>"$AD/log" 2>&1
+    eq "same .deb again: skipped, still one version" "0|1" "$?|$(grep -c '^Package:' "$AD/repo/dists/stable/main/binary-amd64/Packages")"
+    cp "$DEBF" "$AD/other.deb"; printf 'x' >>"$AD/other.deb"; mkdir -p "$AD/o"; cp "$AD/other.deb" "$AD/o/$(basename "$DEBF")"
+    out=$(GNUPGHOME=$AD/g "$ROOT/tools/apt-repo.sh" "$AD/repo" --pubkey "$AD/pub.asc" "$AD/o/$(basename "$DEBF")" 2>&1)
+    eq "same version, other bytes: refused" "1|1" "$?|$(grep -c 'never replaced' <<<"$out")"
+    mkdir -p "$AD/g2" && chmod 700 "$AD/g2"
+    GNUPGHOME=$AD/g2 gpg --batch --quiet --passphrase '' --quick-gen-key "pp other key" ed25519 sign never >/dev/null 2>&1
+    out=$(GNUPGHOME=$AD/g2 "$ROOT/tools/apt-repo.sh" "$AD/repo" --pubkey "$AD/pub.asc" "$DEBF" 2>&1)
+    eq "secret key not matching the published key: refused" "1|1" "$?|$(grep -c 'secret key for .* is not in GNUPGHOME' <<<"$out")"
+    # apt-get in its own directories (no root, nothing of the system's apt state touched)
+    A=$AD/aptroot; mkdir -p "$A/etc/sources.list.d" "$A/etc/preferences.d" "$A/etc/apt.conf.d" "$A/lists/partial" "$A/cache/archives/partial" "$A/dl"
+    printf 'Types: deb\nURIs: file://%s\nSuites: stable\nComponents: main\nSigned-By: %s\n' "$AD/repo" "$AD/repo/pve-patchpilot.gpg" >"$A/etc/sources.list.d/pp.sources"
+    AO=(-o Dir::Etc="$A/etc" -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$A/etc/sources.list.d" -o Dir::Etc::Parts="$A/etc/apt.conf.d"
+        -o Dir::Etc::PreferencesParts="$A/etc/preferences.d" -o Dir::State::Lists="$A/lists" -o Dir::State::status=/dev/null -o Dir::Cache="$A/cache"
+        -o Debug::NoLocking=1 -o APT::Architecture=amd64 -o APT::Sandbox::User="$(id -un)")
+    apt-get "${AO[@]}" -q update >"$AD/apt.log" 2>&1; eq "apt-get update: signature and index accepted" "0|0" "$?|$(grep -ciE '^(W|E):' "$AD/apt.log")"
+    eq "apt sees the version" "${AV/-/\~}" "$(apt-cache "${AO[@]}" policy pve-patchpilot 2>/dev/null | sed -n 's/^ *Candidate: //p')"
+    (cd "$A/dl" && apt-get "${AO[@]}" -q download pve-patchpilot >/dev/null 2>&1)
+    eq "apt-get download: the same bytes" "$(sha256sum <"$DEBF")" "$(sha256sum <"$A/dl/$(basename "$DEBF")" 2>/dev/null)"
+    printf 'tampered\n' >>"$AD/repo/dists/stable/main/binary-amd64/Packages"; rm -rf "$A/lists"; mkdir -p "$A/lists/partial"
+    apt-get "${AO[@]}" -q update >"$AD/apt2.log" 2>&1
+    eq "apt-get update: a changed index is rejected" "1" "$([ "$(grep -ciE 'hash sum mismatch|^E:|^W:' "$AD/apt2.log")" -gt 0 ] && echo 1 || echo 0)"
+else
+    echo "  (apt-ftparchive, gpg, apt-get or dpkg-deb missing: apt repository tests skipped)"
+fi
+
 echo; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
