@@ -30,7 +30,8 @@
 #   qcow2  : VM with a qcow2 disk on file storage (E2E_FILE_STORAGES, default `dir` = a temporary dir storage; e.g.
 #            "dir nfs1" for an NFS storage too): PVE (qcow2-internal) snapshot, forced rollback, real update, `rollback`
 #   podman : Podman (rootful, podman.socket, docker-compose as the compose provider) in a Debian container with a
-#            private registry: a new image is pulled and started; an image that exits at start is rolled back
+#            private registry: discover asks for podman-restart.service; a new image is pulled and started; an image
+#            that exits at start is rolled back and the app (restart: unless-stopped) is back after the rollback
 #   vendor : vendor repo packages stay on their major (newest same-major version installed, the major held with a notice,
 #            pin gone afterwards, PKG_ALLOW_MAJOR lets it through, stopped-guest flow); a service whose binary the update
 #            replaced is restarted (RESTART_OUTDATED)
@@ -812,8 +813,8 @@ if want qcow2; then
         ok  "$ftype: marker gone after rollback"     "" "$(vmx "$Q" 'cat /root/e2e-marker 2>/dev/null')"
         run "$Q"; run "$Q"
         ok  "$ftype: retention: at most KEEP_SNAPSHOTS=2" "2" "$(qm listsnapshot "$Q" | grep -oE 'patchpilot-[0-9]{8}-[0-9]{4}(-[0-9]+)?' | sort -u | wc -l)"
-        qm stop "$Q" >/dev/null 2>&1; qm destroy "$Q" --purge --destroy-unreferenced-disks 1 >/dev/null 2>&1
-        ok  "$ftype: VM and its qcow2 removed"       "0" "$(pvesm list "$fs" --vmid "$Q" 2>/dev/null | awk 'NR > 1' | wc -l)"
+        qm stop "$Q" >/dev/null 2>&1; out=$(qm destroy "$Q" --purge --destroy-unreferenced-disks 1 2>&1) || info "qm destroy $Q: $out"
+        ok  "$ftype: VM and its volumes removed"     "" "$(pvesm list "$fs" --vmid "$Q" 2>/dev/null | awk 'NR > 1 {print $1}' | paste -sd' ')"
     done
 fi
 
@@ -844,6 +845,10 @@ if want podman; then
     disc=$(pp discover --guest "$P" 2>&1)
     okm "discover sees the compose app"        'compose:/srv/app' "$disc"
     okm "discover names the engine"            'containers: Podman' "$disc"
+    okm "discover: podman-restart.service is not enabled" 'systemctl enable podman-restart.service' "$disc"
+    # a reboot (to load updated code, or a rollback's restart) brings the containers back only with podman-restart
+    pct exec "$P" -- systemctl enable podman-restart.service >/dev/null 2>&1
+    ok  "discover: no hint once it is enabled"  "0" "$(pp discover --guest "$P" 2>&1 | grep -c 'enable podman-restart.service')"
     printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\n' >"$W/conf/guests.d/$P.conf"
     pct exec "$P" -- sh -c 'podman tag localhost:5000/ppapp:v2 localhost:5000/ppapp:latest && podman push -q localhost:5000/ppapp:latest'
     run "$P"

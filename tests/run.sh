@@ -761,6 +761,18 @@ eq "auto: dbus, but a container without restart policy -> no reboot, units only,
    "$(ro auto "$SD" '281\tdbus-daemon\tdbus.service\t/usr/lib/libexpat.so.1 \n@@systemd\n' 'container web (no restart policy)\n')"
 eq "auto: still old code after restart, but a hand-started service -> no reboot" "restart webapp.service|webapp.service; still old code: webapp.service" \
    "$(ro auto "$SV" "$SV" 'service foo.service (started by hand)\n')"
+# REBOOT_LOSES_SH itself, against a stub docker (Docker or Podman) and systemctl
+rl() { # ENGINE PODMAN-RESTART(enabled|disabled) -> what a reboot would lose
+    local d; d=$(mktemp -d)
+    printf '#!/bin/sh\ncase $1 in --version) [ "%s" = podman ] && echo "podman version 5.4.2" || echo "Docker version 27.5.1" ;;\n ps) printf "c1\\nc2\\n" ;;\n inspect) [ "$4" = c1 ] && echo "/web always" || echo "/job no" ;;\nesac\n' "$1" >"$d/docker"
+    printf '#!/bin/sh\ncase $1 in is-enabled) [ "$2" = podman-restart.service ] && [ "%s" = enabled ] && exit 0; exit 1 ;; esac\nexit 0\n' "$2" >"$d/systemctl"
+    chmod +x "$d/docker" "$d/systemctl"
+    PATH=$d:$PATH bash -c "$REBOOT_LOSES_SH" | grep container | paste -sd'|'; rm -rf "$d"
+}
+eq "reboot loses: Docker -> only the container without a restart policy" "container job (no restart policy)" "$(rl docker disabled)"
+eq "reboot loses: Podman without podman-restart.service -> every container" \
+   "container web (Podman without podman-restart.service enabled)|container job (no restart policy)" "$(rl podman disabled)"
+eq "reboot loses: Podman with podman-restart.service -> like Docker" "container job (no restart policy)" "$(rl podman enabled)"
 eq "config: RESTART_OUTDATED per guest, values checked" "RESTART_OUTDATED=units|L1: RESTART_OUTDATED must be one of auto|units|off, got 'sometimes'" \
    "$(cf guest 'RESTART_OUTDATED=units')|$(cf guest 'RESTART_OUTDATED=sometimes')"
 
