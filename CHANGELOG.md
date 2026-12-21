@@ -21,6 +21,11 @@
   qcow2 VM on a directory and on an NFS storage, and for a Podman compose app. The weekly run covers all three host
   layouts.
 
+**apt repository**
+- Releases are published to a signed apt repository on GitHub Pages
+  (`https://zenonymous.github.io/pve-patchpilot/apt`, suite `stable`); the README shows how to add it. Signing key
+  fingerprint `0280 27B4 42BE 5032 09B5  2A68 E531 3254 E343 43FF`, public key in `packaging/apt/pve-patchpilot.asc`.
+
 **Docs**
 - docs/quickstart.md: from install to nightly updates, one guest first. docs/notifications.md: every message, what it
   means and what to do.

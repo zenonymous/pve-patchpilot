@@ -51,3 +51,16 @@ runs on pull requests. The runner lives in a container on a PVE host with an API
 The harness creates a bare VM in the pool first and configures it afterwards, so no ACL on `/vms/<id>` is needed
 (PVE deletes such ACLs together with the VM). With `--privsep 1` the token's rights are the intersection of its own ACLs and its user's, so both get these.
 Set the repo's fork pull request approval to "all external contributors" as well.
+
+## The apt repository
+
+Publishing a release (not a pre-release) starts the `apt` workflow: it downloads the release's `.deb`, checks it
+against the release's `SHA256SUMS`, adds it to the repository on the `gh-pages` branch (`/apt`, served by GitHub
+Pages) with `tools/apt-repo.sh`, signs `Release`/`InRelease`, pushes, and then installs the published repository in a
+Debian 13 container to check it. `Actions → apt → Run workflow` with a tag (re)publishes an earlier release. Every
+version stays in the pool; a version is never replaced by other bytes.
+
+The signing key (ed25519, no expiry) exists only as the `APT_SIGNING_KEY` repository secret; its public half is
+`packaging/apt/pve-patchpilot.asc`, and the script refuses to sign with a key that doesn't match it. There is no other
+copy. If the secret is lost or the key must be replaced: generate a new key, set the secret, commit the new public
+key, republish, and tell users to fetch the new key (the old one stops verifying the repository).

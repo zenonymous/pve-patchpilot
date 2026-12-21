@@ -1,0 +1,81 @@
+name: apt
+# Publishing a release (not a draft, not a pre-release) adds its .deb to the signed apt repository on GitHub Pages
+# (gh-pages branch, /apt). Run by hand with a tag to (re)publish an earlier release; a version already in the repository
+# with the same bytes is skipped, one with other bytes is refused. The signing key is the APT_SIGNING_KEY secret; its
+# public half is packaging/apt/pve-patchpilot.asc, and tools/apt-repo.sh refuses a secret key that doesn't match it.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "release tag to publish, e.g. v0.1.0"
+        required: true
+permissions:
+  contents: write
+concurrency:
+  group: apt
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'zenonymous/pve-patchpilot' && !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq apt-utils gnupg
+      - name: Download the release's .deb and check it against its SHA256SUMS
+        run: |
+          set -euo pipefail
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG"; exit 1; }
+          mkdir dl && gh release download "$TAG" -p '*.deb' -p SHA256SUMS -D dl
+          deb=$(cd dl && ls *.deb); grep -q "  $deb\$" dl/SHA256SUMS || { echo "$deb is not in SHA256SUMS"; exit 1; }
+          (cd dl && grep "  $deb\$" SHA256SUMS | sha256sum -c)
+      - name: Check out gh-pages
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null; then
+            git fetch -q --depth 1 origin gh-pages && git worktree add site FETCH_HEAD -B gh-pages
+          else
+            git worktree add --orphan -b gh-pages site
+          fi
+          touch site/.nojekyll
+      - name: Add to the repository and sign
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$APT_SIGNING_KEY" ] || { echo "the APT_SIGNING_KEY secret is not set"; exit 1; }
+          export GNUPGHOME=$(mktemp -d); trap 'rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --quiet --import
+          tools/apt-repo.sh site/apt --pubkey packaging/apt/pve-patchpilot.asc dl/*.deb
+      - name: Publish (push gh-pages)
+        run: |
+          set -euo pipefail
+          cd site
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
+          git commit -q -m "apt: $TAG"
+          git push -q origin gh-pages
+      - name: Check the published repository with apt (Debian 13)
+        run: |
+          set -euo pipefail
+          url="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/apt"
+          for _ in $(seq 1 40); do   # GitHub Pages takes a minute or two to deploy
+            if curl -fsS "$url/dists/stable/InRelease" 2>/dev/null | cmp -s - site/apt/dists/stable/InRelease; then break; fi
+            sleep 15
+          done
+          docker run --rm -e URL="$url" -v "$PWD/packaging/apt/pve-patchpilot.asc:/key.asc:ro" debian:trixie bash -c '
+            set -e; apt-get -qq update >/dev/null; apt-get -qq install -y ca-certificates gpg >/dev/null
+            gpg --dearmor </key.asc >/usr/share/keyrings/pve-patchpilot.gpg
+            printf "Types: deb\nURIs: %s\nSuites: stable\nComponents: main\nSigned-By: /usr/share/keyrings/pve-patchpilot.gpg\n" "$URL" >/etc/apt/sources.list.d/pve-patchpilot.sources
+            apt-get -q update
+            c=$(apt-cache policy pve-patchpilot | sed -n "s/^ *Candidate: //p"); echo "candidate: $c"
+            [ -n "$c" ] && [ "$c" != "(none)" ]
+            apt-get -q download pve-patchpilot && ls -l ./*.deb'

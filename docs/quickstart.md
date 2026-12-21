@@ -15,7 +15,8 @@ apt install ./pve-patchpilot_0.1.0_all.deb
 ```
 
 The package installs the program and the config in `/etc/pve-patchpilot/`; it does not enable any timer. Other ways to
-install (the verifying `get.sh`, a git checkout): [README](../README.md#install).
+install: the signed apt repository (new releases come with `apt upgrade`), the verifying `get.sh`, a git checkout:
+[README](../README.md#install).
 
 ## 2. Say where notifications go
 
