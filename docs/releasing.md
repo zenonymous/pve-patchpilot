@@ -44,10 +44,10 @@ runs on pull requests. The runner lives in a container on a PVE host with an API
 | Path | Role | Privileges |
 |---|---|---|
 | `/pool/pp-ci` | PPCIVM | VM.Allocate, VM.Audit, VM.Config.{CDROM,CPU,Disk,HWType,Memory,Network,Options}, VM.PowerMgmt, VM.Snapshot, VM.Snapshot.Rollback, Pool.Audit |
-| `/vms/<NT_VMID>` (creating a VM checks its config rights here, before it is in the pool; the harness destroys without `purge`, which would delete this ACL) | PPCIVM | as above |
 | `/storage/<guest storage>` | PPCIDisk | Datastore.AllocateSpace, Datastore.Audit |
 | `/storage/pp-ci-iso` (a dir storage for ISOs only) | PPCIIso | Datastore.Allocate, Datastore.AllocateSpace, Datastore.AllocateTemplate, Datastore.Audit |
 | `/sdn/zones/localnetwork/<bridge>` | PVESDNUser | SDN.Use |
 
-With `--privsep 1` the token's rights are the intersection of its own ACLs and its user's, so both get these.
+The harness creates a bare VM in the pool first and configures it afterwards, so no ACL on `/vms/<id>` is needed
+(PVE deletes such ACLs together with the VM). With `--privsep 1` the token's rights are the intersection of its own ACLs and its user's, so both get these.
 Set the repo's fork pull request approval to "all external contributors" as well.
