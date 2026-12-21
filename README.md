@@ -54,13 +54,28 @@ The full list of what is tested, what should work and what is skipped: [docs/com
 - `python3`, `curl`, `bash` (all present on PVE).
 
 ## Install
-From a release (verifies the SHA-256 before installing; take the hash from the release notes):
+From the apt repository (signed; `apt upgrade` then brings new releases like any other package):
+```bash
+curl -fsSL https://zenonymous.github.io/pve-patchpilot/apt/pve-patchpilot.gpg -o /usr/share/keyrings/pve-patchpilot.gpg
+gpg --show-keys /usr/share/keyrings/pve-patchpilot.gpg   # must be 0280 27B4 42BE 5032 09B5  2A68 E531 3254 E343 43FF
+cat >/etc/apt/sources.list.d/pve-patchpilot.sources <<'EOF'
+Types: deb
+URIs: https://zenonymous.github.io/pve-patchpilot/apt
+Suites: stable
+Components: main
+Signed-By: /usr/share/keyrings/pve-patchpilot.gpg
+EOF
+apt update && apt install pve-patchpilot      # program to /usr, config to /etc/pve-patchpilot, timers NOT enabled
+```
+The same public key is in this repository: [packaging/apt/pve-patchpilot.asc](packaging/apt/pve-patchpilot.asc).
+
+Or from a release (verifies the SHA-256 before installing; take the hash from the release notes):
 ```bash
 curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.1.0/get.sh
 less get.sh                       # it runs as root: read it
 bash get.sh 0.1.0 --sha256 <hash from the release notes>
 ```
-Or as a Debian package from the same release (`apt` handles upgrades and removal; check it against the release's `SHA256SUMS`):
+Or as a Debian package from a release (`apt` handles upgrades and removal; check it against the release's `SHA256SUMS`):
 ```bash
 curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.1.0/pve-patchpilot_0.1.0_all.deb
 apt install ./pve-patchpilot_0.1.0_all.deb    # program to /usr, config to /etc/pve-patchpilot, timers NOT enabled
