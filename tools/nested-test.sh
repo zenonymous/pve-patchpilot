@@ -232,6 +232,8 @@ build() {
     log "no-subscription repo, upgrade, tools"
     on "LAYOUT=$layout GN=$NT_GUEST_NET bash -s" <<'EOS'
 set -e
+# errors with a timestamp, like log lines: the workflow shows only those
+exec 2> >(while IFS= read -r l; do printf '%s %s\n' "$(date '+%F %T')" "$l" >&2; done)
 export DEBIAN_FRONTEND=noninteractive
 cd /etc/apt/sources.list.d
 for f in pve-enterprise.sources ceph.sources; do [ -e $f ] && ! grep -q '^Enabled: false' $f && echo 'Enabled: false' >>$f; done
@@ -258,8 +260,12 @@ mkdir -p /etc/dnsmasq.d
 printf 'interface=vmbr1\nbind-interfaces\nexcept-interface=lo\ndhcp-range=%s.100,%s.250,2h\ndhcp-option=option:router,%s.1\ndhcp-option=option:dns-server,%s.1\n' \
     "$GN" "$GN" "$GN" "$GN" >/etc/dnsmasq.d/pp-guests.conf
 ifreload -a
-apt-get -q -y install dnsmasq >/dev/null
-systemctl enable --now dnsmasq >/dev/null 2>&1; systemctl restart dnsmasq
+# installed without starting (policy-rc.d): Debian's default instance would serve DNS on every interface first
+printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d; chmod 755 /usr/sbin/policy-rc.d
+apt-get -q -y install dnsmasq >/dev/null || { rm -f /usr/sbin/policy-rc.d; echo "dnsmasq install failed" >&2; exit 1; }
+rm -f /usr/sbin/policy-rc.d
+systemctl enable dnsmasq >/dev/null 2>&1
+systemctl restart dnsmasq || { echo "dnsmasq did not start:" >&2; journalctl -u dnsmasq -n 15 --no-pager >&2; ip -br addr >&2; exit 1; }
 if [ "${LAYOUT%-mirror}" = zfs ]; then
     grep -q console=ttyS0 /etc/kernel/cmdline || sed -i 's/$/ console=ttyS0,115200 console=tty0/' /etc/kernel/cmdline
     proxmox-boot-tool refresh >/dev/null 2>&1
