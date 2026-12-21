@@ -839,7 +839,7 @@ if want podman; then
         mkdir -p /srv/app; printf "services:\n  app:\n    image: localhost:5000/ppapp:latest\n    restart: always\n" >/srv/app/compose.yaml   # podman-restart starts only restart: always at boot
         cd /srv/app && DOCKER_HOST=unix:///run/podman/podman.sock docker-compose up -d 2>&1 | tail -n 3' || info "podman setup failed"
     sleep 10
-    pimg() { pct exec "$P" -- sh -c 'podman ps -a --filter label=com.docker.compose.service=app --format "{{.Image}} {{.State}}" | head -n 1 |
+    pimg() { pct exec "$P" -- sh -c 'podman ps -a --filter label=com.docker.compose.service=app --format "{{.ImageID}} {{.State}}" | head -n 1 |
         { read -r i s; echo "$(podman image inspect -f "{{index .Config.Labels \"v\"}}" "$i" 2>/dev/null) $s"; }'; }
     ok  "setup: app v1 running under Podman"    "1 running" "$(pimg)"
     disc=$(pp discover --guest "$P" 2>&1)
