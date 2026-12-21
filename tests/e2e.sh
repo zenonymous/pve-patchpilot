@@ -31,7 +31,7 @@
 #            "dir nfs1" for an NFS storage too): PVE (qcow2-internal) snapshot, forced rollback, real update, `rollback`
 #   podman : Podman (rootful, podman.socket, docker-compose as the compose provider) in a Debian container with a
 #            private registry: discover asks for podman-restart.service; a new image is pulled and started; an image
-#            that exits at start is rolled back and the app (restart: unless-stopped) is back after the rollback
+#            that exits at start is rolled back and the app (restart: always) is back after the rollback
 #   vendor : vendor repo packages stay on their major (newest same-major version installed, the major held with a notice,
 #            pin gone afterwards, PKG_ALLOW_MAJOR lets it through, stopped-guest flow); a service whose binary the update
 #            replaced is restarted (RESTART_OUTDATED)
@@ -814,7 +814,7 @@ if want qcow2; then
         run "$Q"; run "$Q"
         ok  "$ftype: retention: at most KEEP_SNAPSHOTS=2" "2" "$(qm listsnapshot "$Q" | grep -oE 'patchpilot-[0-9]{8}-[0-9]{4}(-[0-9]+)?' | sort -u | wc -l)"
         qm stop "$Q" >/dev/null 2>&1; out=$(qm destroy "$Q" --purge --destroy-unreferenced-disks 1 2>&1) || info "qm destroy $Q: $out"
-        ok  "$ftype: VM and its volumes removed"     "" "$(pvesm list "$fs" --vmid "$Q" 2>/dev/null | awk 'NR > 1 {print $1}' | paste -sd' ')"
+        ok  "$ftype: VM and its volumes removed"     "" "$(pvesm list "$fs" --vmid "$Q" --content images 2>/dev/null | awk 'NR > 1 {print $1}' | paste -sd' ')"
     done
 fi
 
@@ -836,7 +836,7 @@ if want podman; then
         mkdir -p /srv/b3; printf "FROM docker.io/library/busybox:1.36\nLABEL v=3\nCMD [\"false\"]\n" >/srv/b3/Dockerfile   # exits at start
         podman build -q -t localhost:5000/ppapp:v3 /srv/b3 >/dev/null
         podman tag localhost:5000/ppapp:v1 localhost:5000/ppapp:latest; podman push -q localhost:5000/ppapp:latest
-        mkdir -p /srv/app; printf "services:\n  app:\n    image: localhost:5000/ppapp:latest\n    restart: unless-stopped\n" >/srv/app/compose.yaml
+        mkdir -p /srv/app; printf "services:\n  app:\n    image: localhost:5000/ppapp:latest\n    restart: always\n" >/srv/app/compose.yaml   # podman-restart starts only restart: always at boot
         cd /srv/app && DOCKER_HOST=unix:///run/podman/podman.sock docker-compose up -d 2>&1 | tail -n 3' || info "podman setup failed"
     sleep 10
     pimg() { pct exec "$P" -- sh -c 'podman ps -a --filter label=com.docker.compose.service=app --format "{{.Image}} {{.State}}" | head -n 1 |

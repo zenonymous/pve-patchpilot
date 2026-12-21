@@ -10,8 +10,8 @@
 **Podman**
 - Fixed: a reboot to load updated code (`RESTART_OUTDATED=auto`) left every Podman container stopped, so the update
   was rolled back and the rollback's restart left them stopped too. Podman starts containers with a restart policy at
-  boot only through `podman-restart.service`; without it enabled, services are now restarted and the reboot is only
-  reported, and `discover` says to enable it.
+  boot only through `podman-restart.service`, and only those with `restart: always`: when a running container would not
+  come back, services are now restarted and the reboot is only reported, and `discover` says to enable the service.
 
 **Testing**
 - The nested-VM harness also builds a ZFS mirror host (two disks, two EFI partitions), and has e2e scenarios for a
