@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (2026-12-20)
+## 0.1.0 (2026-12-21)
 
 First public cut of what ran privately as `autoupdate` since 2026-11-28. Developed and tested on a Proxmox VE 9 host:
 unit tests (`make test`), release tests (`make release-test`) and end-to-end tests on real throwaway guests
