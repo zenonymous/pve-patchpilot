@@ -335,6 +335,14 @@ echo "DPkg::Post-Invoke {\"systemctl disable --now pp-e2e-sleep.service pp-e2e.s
     ok  "running after rollback"                   "running" "$(status_of "$D")"
     run "$D"; run "$D"
     ok  "retention: at most KEEP_SNAPSHOTS=2"      "2" "$(snaps "$D")"
+    if [ "$STYPE" = zfspool ]; then   # ZFS rolls back to the newest snapshot only: an older one is explained, not tried
+        old=$(pvesh get "/nodes/$(hostname)/lxc/$D/snapshot" --output-format json | python3 -I -c 'import json,sys
+s=sorted((x for x in json.load(sys.stdin) if x.get("name","").startswith("patchpilot-")), key=lambda x: x.get("snaptime",0))
+print(s[0]["name"] if s else "")')
+        out=$(pp rollback "$D" "$old" --yes 2>&1); rc=$?
+        ok  "ZFS: rollback to an older snapshot refused, says why" "1|1" "$rc|$(grep -c 'can only roll back to the newest snapshot' <<<"$out")"
+        ok  "ZFS: the refusal changed nothing"     "2|running" "$(snaps "$D")|$(status_of "$D")"
+    fi
     okm "status lists the guest"                   "CT$D +pp-e2e-debian +running" "$(pp status | grep "CT$D")"
 fi
 

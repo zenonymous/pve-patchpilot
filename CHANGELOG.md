@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**Rolling back by hand**
+- `rollback ID SNAPSHOT` on a guest with a disk on ZFS, to a snapshot that is not the newest, now says why that can't
+  work (Proxmox rolls ZFS back to the newest snapshot only), names the newer snapshots and the commands to delete them,
+  or the newest one to roll back to, instead of failing in `pct`/`qm` with a generic error.
+
 ## 0.1.0 (2026-12-21)
 
 First public cut of what ran privately as `autoupdate` since 2026-11-28. Developed and tested on a Proxmox VE 9 host:
