@@ -116,6 +116,8 @@ Notifications: set `NTFY_URL` (ntfy) and/or `WEBHOOK_URL`; with neither, message
 `match-field exact:type=pve-patchpilot`; failed or rolled-back runs have severity `error`.
 
 ## Docs
+- [Quickstart](docs/quickstart.md): install, first dry run, one real run, timers on.
+- [Notifications](docs/notifications.md): what each message means and what to do about it.
 - [Safety model](docs/safety-model.md): exactly when it snapshots, rolls back, reboots, and what a rollback loses.
 - [How it works](docs/how-it-works.md): the guest and host pipelines step by step, and the config reference.
 - [Operations](docs/operations.md): day-to-day commands, logs, rolling back, troubleshooting.
