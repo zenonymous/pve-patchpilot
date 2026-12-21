@@ -44,7 +44,7 @@ runs on pull requests. The runner lives in a container on a PVE host with an API
 | Path | Role | Privileges |
 |---|---|---|
 | `/pool/pp-ci` | PPCIVM | VM.Allocate, VM.Audit, VM.Config.{CDROM,CPU,Disk,HWType,Memory,Network,Options}, VM.PowerMgmt, VM.Snapshot, VM.Snapshot.Rollback, Pool.Audit |
-| `/vms/<NT_VMID>` (creating a VM checks its config rights here, before it is in the pool) | PPCIVM | as above |
+| `/vms/<NT_VMID>` (creating a VM checks its config rights here, before it is in the pool; the harness destroys without `purge`, which would delete this ACL) | PPCIVM | as above |
 | `/storage/<guest storage>` | PPCIDisk | Datastore.AllocateSpace, Datastore.Audit |
 | `/storage/pp-ci-iso` (a dir storage for ISOs only) | PPCIIso | Datastore.Allocate, Datastore.AllocateSpace, Datastore.AllocateTemplate, Datastore.Audit |
 | `/sdn/zones/localnetwork/<bridge>` | PVESDNUser | SDN.Use |

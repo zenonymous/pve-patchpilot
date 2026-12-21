@@ -339,7 +339,8 @@ run() {
 destroy() {
     vm_exists || { log "VM $VMID does not exist"; return 0; }
     vm_ours || die "VM $VMID is not a test VM: refusing to destroy it"
-    vm_stop || true; task delete "$Q" purge=1 destroy-unreferenced-disks=1; rm -f "$KH"; log "VM $VMID destroyed"
+    vm_stop || true; task delete "$Q" destroy-unreferenced-disks=1;   # no purge: it would also drop the ACL on /vms/ID the runner needs to create the next one
+    rm -f "$KH"; log "VM $VMID destroyed"
 }
 
 case ${1:-} in
