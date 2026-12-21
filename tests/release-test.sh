@@ -85,7 +85,8 @@ if command -v apt-ftparchive >/dev/null && command -v gpg >/dev/null && command 
     eq "apt sees the version" "${AV/-/\~}" "$(apt-cache "${AO[@]}" policy pve-patchpilot 2>/dev/null | sed -n 's/^ *Candidate: //p')"
     (cd "$A/dl" && apt-get "${AO[@]}" -q download pve-patchpilot >/dev/null 2>&1)
     eq "apt-get download: the same bytes" "$(sha256sum <"$DEBF")" "$(sha256sum <"$A/dl/$(basename "$DEBF")" 2>/dev/null)"
-    printf 'tampered\n' >>"$AD/repo/dists/stable/main/binary-amd64/Packages"; rm -rf "$A/lists"; mkdir -p "$A/lists/partial"
+    PK=$AD/repo/dists/stable/main/binary-amd64/Packages   # both forms: apt fetches whichever it prefers
+    printf 'tampered\n' >>"$PK"; gzip -9nc "$PK" >"$PK.gz"; rm -rf "$A/lists"; mkdir -p "$A/lists/partial"
     apt-get "${AO[@]}" -q update >"$AD/apt2.log" 2>&1
     eq "apt-get update: a changed index is rejected" "1" "$([ "$(grep -ciE 'hash sum mismatch|^E:|^W:' "$AD/apt2.log")" -gt 0 ] && echo 1 || echo 0)"
 else
