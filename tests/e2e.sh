@@ -853,6 +853,9 @@ if want podman; then
     pct exec "$P" -- sh -c 'podman tag localhost:5000/ppapp:v2 localhost:5000/ppapp:latest && podman push -q localhost:5000/ppapp:latest'
     run "$P"
     ok  "new image -> updated"                  "updated" "$(field "$RES" status)"
+    [ "$(field "$RES" status)" = updated ] || pct exec "$P" -- sh -c 'podman ps -a --format "{{.Names}} {{.State}} {{.Status}} project={{index .Labels \"com.docker.compose.project\"}} wd={{index .Labels \"com.docker.compose.project.working_dir\"}} {{.Image}}"
+        for c in $(podman ps -a --filter status=exited --format "{{.Names}}"); do echo "-- logs $c"; podman logs --tail 5 "$c" 2>&1; done
+        systemctl is-enabled podman-restart.service; uptime' 2>&1 | sed 's/^/   | /'
     okm "apps: one container on a new image"    'compose /srv/app: 1 container\(s\) on new image' "$(field "$RES" apps)"
     ok  "app on v2, running"                    "2 running" "$(sleep 5; pimg)"
     pct exec "$P" -- sh -c 'podman tag localhost:5000/ppapp:v3 localhost:5000/ppapp:latest && podman push -q localhost:5000/ppapp:latest'
