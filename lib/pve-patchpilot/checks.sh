@@ -1,0 +1,241 @@
+# shellcheck shell=bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# checks.sh -- functions only, sourced by guests.sh: health checks, data canaries and the zero-config fingerprint.
+
+# ---------- health ----------
+check_spec() { # id ip spec
+    local id=$1 ip=$2 spec=${3//\{ip\}/$2} url want out code hp srv name
+    case $spec in
+        http://*|https://*)
+            url=${spec%%|*}; want=""; [[ $spec == *"|"* ]] && want=${spec#*|}
+            out=$(curl -ks -m 10 -w '\n%{http_code}' "$url") || return 1
+            code=${out##*$'\n'}; out=${out%$'\n'*}
+            [[ $code =~ ^[23] ]] || return 1
+            [ -z "$want" ] || grep -qF -- "$want" <<<"$out" ;;
+        tcp:*) hp=${spec#tcp:}; nc -z -w 5 "${hp%:*}" "${hp##*:}" ;;
+        dns:*) srv=${spec#dns:}; name=${srv#*:}; srv=${srv%%:*}
+               [ -n "$(dig +short +time=3 +tries=1 @"$srv" "$name" A 2>/dev/null)" ] ;;
+        guest:*) gsh "$id" "${spec#guest:}" >/dev/null 2>&1 ;;
+        *) log "  unknown check spec: $spec"; return 1 ;;
+    esac
+}
+compose_health() { # id dir -> prints bad containers, rc 1 if any
+    gsh "$1" 'cd "$1" || exit 1; ids=$(docker compose ps -aq) && [ -n "$ids" ] || exit 1
+              docker inspect -f "{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.ExitCode}}" $ids' "$2" |
+        compose_health_filter
+}
+# compose_health_filter < "/name status health exitcode" lines -> "name=status/health " for bad containers, rc 1 if any.
+# Bad = not running, or running but not healthy. A container that exited with code 0 is a finished one-shot job
+# (init/migration), not a failure. DOCKER_HEALTH_IGNORE names are skipped.   (pure, unit-tested)
+compose_health_filter() {
+    awk -v ign=" ${DOCKER_HEALTH_IGNORE:-} " '{n=substr($1,2); if (index(ign," " n " ")) next
+         if ($2=="exited" && $4=="0") next
+         if ($2!="running" || ($3!="healthy" && $3!="none")) {printf "%s=%s/%s ", n, $2, $3; bad=1}} END{exit bad}'
+}
+# app_dir SPEC -> compose dir for compose:/immich:/pin: specs (empty otherwise)
+app_dir() {
+    case $1 in
+        compose:*|immich:*) printf '%s' "${1#*:}" ;;
+        pin:*) local r=${1#pin:}; printf '%s' "${r%%:*}" ;;
+    esac
+}
+# ---------- data canaries: counts that must not drop during an update ----------
+# CANARIES=(...) entries: "SPEC" or "NAME|SPEC" or "NAME|SPEC|MAX-DROP-%" (default CANARY_MAX_DROP_PCT). SPEC:
+#   immich:DIR      assets in Immich's database (compose project DIR, credentials from its .env)
+#   files:PATH      regular files below PATH (one filesystem)
+#   cmd:COMMAND     a shell command in the guest printing a number (its last number counts)
+#   preset:pihole   enabled blocklists (no drop allowed) + blocklist domains (50%: lists change legitimately)
+#   preset:jellyfin library items in Jellyfin's database (needs sqlite3 in the guest)
+# canary_list -> "name<TAB>spec<TAB>max-drop" per canary   (pure apart from CANARIES, unit-tested)
+canary_list() {
+    local c n s t
+    for c in "${CANARIES[@]}"; do
+        case $c in
+            preset:pihole)
+                printf '%s\t%s\t%s\n' pihole-lists 'cmd:pihole-FTL sqlite3 /etc/pihole/gravity.db "select count(*) from adlist where enabled=1"' 0 \
+                    pihole-domains 'cmd:pihole-FTL sqlite3 /etc/pihole/gravity.db "select count(*) from gravity"' 50; continue ;;
+            preset:jellyfin)
+                printf '%s\t%s\t%s\n' jellyfin-items 'cmd:for f in /var/lib/jellyfin/data/jellyfin.db:BaseItems /var/lib/jellyfin/data/library.db:TypedBaseItems; do d=${f%%:*}; t=${f#*:}; [ -f "$d" ] && [ -n "$(sqlite3 "$d" "pragma table_info($t)" 2>/dev/null)" ] && exec sqlite3 "$d" "select count(*) from $t"; done; echo "no Jellyfin library table found"; exit 1' "$CANARY_MAX_DROP_PCT"; continue ;;
+        esac
+        # "|" splits only around the spec: a cmd: spec may contain shell pipes. NAME has no ":", MAX is digits.
+        n=""; t=""; s=$c
+        if [[ $s =~ ^([^:|]+)\|(.*)$ ]]; then n=${BASH_REMATCH[1]}; s=${BASH_REMATCH[2]}; fi
+        if [[ $s =~ ^(.*[^|])\|\ *([0-9]+)\ *$ ]]; then s=${BASH_REMATCH[1]}; t=${BASH_REMATCH[2]}; fi
+        [ -n "$n" ] || n=${s%%:*}-$(tr -c 'A-Za-z0-9\n' '-' <<<"${s#*:}" | sed 's/^-*//; s/-*$//' | cut -c1-30)
+        printf '%s\t%s\t%s\n' "$n" "$s" "${t:-$CANARY_MAX_DROP_PCT}"
+    done
+}
+canary_measure() { # id spec -> a number (rc 1 + message when it can't be measured)
+    local out
+    case $2 in
+        immich:*) out=$(GSH_SHELL=bash gsh "$1" 'cd "$1" || exit 1; v() { sed -n "s/^$1=//p" .env 2>/dev/null | tr -d "\"'"'"'" | tail -n 1; }
+                    u=$(v DB_USERNAME); d=$(v DB_DATABASE_NAME)
+                    docker compose exec -T database psql -U "${u:-postgres}" -d "${d:-immich}" -tAc "select count(*) from asset"' "${2#immich:}" 2>&1) ;;
+        files:*)  out=$(gsh "$1" 'find "$1" -xdev -type f 2>/dev/null | wc -l' "${2#files:}" 2>&1) ;;
+        cmd:*)    out=$(gsh "$1" "${2#cmd:}" 2>&1) ;;
+        *) echo "unknown kind"; return 1 ;;
+    esac || { out=$(tail -n 1 <<<"$out" | cut -c1-120); echo "${out:-command failed}"; return 1; }
+    out=$(grep -oE '[0-9]+' <<<"$out" | tail -n 1)
+    [ -n "$out" ] || { echo "no number in the output"; return 1; }
+    echo "$out"
+}
+canary_take() { # id -> "name<TAB>value" or "name<TAB>ERR reason" lines
+    local n s t v
+    while IFS=$'\t' read -r n s t; do
+        if v=$(GUEST_CMD_TIMEOUT=300 canary_measure "$1" "$s"); then printf '%s\t%s\n' "$n" "$v"
+        else printf '%s\tERR %s\n' "$n" "$v"; fi
+    done < <(canary_list)
+}
+# canary_compare BEFORE AFTER < canary_list -> one line per canary that dropped too far or stopped answering
+# (a canary that couldn't be measured before is ignored)   (pure, unit-tested)
+canary_compare() {
+    awk -F'\t' -v B="$1" -v A="$2" '
+        BEGIN { while ((getline l < B) > 0) { split(l, f, "\t"); b[f[1]] = f[2] }
+                while ((getline l < A) > 0) { split(l, f, "\t"); a[f[1]] = f[2] } }
+        { n = $1; t = $3 + 0; if (!(n in b) || b[n] !~ /^[0-9]+$/) next
+          if (!(n in a) || a[n] !~ /^[0-9]+$/) { printf "data check %s could not be measured (was %s): %s\n", n, b[n], substr(a[n], 5); next }
+          if (b[n] > 0 && (a[n] == 0 || a[n] < b[n] * (1 - t / 100)))
+              printf "data check %s dropped %s -> %s (-%.1f%%, at most %s%% allowed)\n", n, b[n], a[n], (b[n] - a[n]) * 100 / b[n], t }'
+}
+
+health_once() { # id baseline_file -> sets HEALTH_MSG
+    local id=$1 base=$2 ip spec now new a d out bad=""
+    [ "$SIM_FAIL" = 1 ] && { HEALTH_MSG="simulated failure (--simulate-health-failure)"; return 1; }
+    [ "$(g_status "$id")" = running ] || { HEALTH_MSG="guest not running"; return 1; }
+    now=$(g_failed_units "$id")
+    new=$(comm -13 "$base" <(printf '%s\n' "$now" | sed '/^$/d'))
+    [ -n "$new" ] && bad+="new failed units: $(paste -sd' ' <<<"$new"); "
+    ip=$(g_ip "$id")
+    for spec in "${CHECKS[@]}"; do
+        check_spec "$id" "$ip" "$spec" || bad+="check failed: ${spec//\{ip\}/$ip}; "
+    done
+    for a in "${APPS[@]}"; do
+        d=$(app_dir "$a"); [ -z "$d" ] && continue
+        out=$(compose_health "$id" "$d") || bad+="compose $d: ${out:-no containers}; "
+    done
+    if [ "$FINGERPRINT" = 1 ] && [ -s "$RUN_DIR/fp.$id" ]; then
+        fp_take "$id" "$ip" "$(fp_ok_web_ports "$RUN_DIR/fp.$id")" >"$RUN_DIR/fpafter.$id"
+        if ! fp_diff "$RUN_DIR/fp.$id" "$RUN_DIR/fpafter.$id" >"$RUN_DIR/fpdiff.$id"; then
+            bad+="lost: $(paste -sd',' "$RUN_DIR/fpdiff.$id" | sed 's/,/, /g'); "
+            fp_new "$RUN_DIR/fp.$id" "$RUN_DIR/fpafter.$id" >"$RUN_DIR/fpnew.$id"
+            [ -s "$RUN_DIR/fpnew.$id" ] && bad+="new: $(head -n 5 "$RUN_DIR/fpnew.$id" | paste -sd',' | sed 's/,/, /g'); "
+        fi
+    fi
+    # data canaries last (they may be slow): only once everything else is fine
+    if [ -z "$bad" ] && [ ${#CANARIES[@]} -gt 0 ] && [ -s "$RUN_DIR/canary.$id" ]; then
+        canary_take "$id" >"$RUN_DIR/canaryafter.$id"
+        out=$(canary_list | canary_compare "$RUN_DIR/canary.$id" "$RUN_DIR/canaryafter.$id")
+        [ -n "$out" ] && bad+="$(paste -sd';' <<<"$out" | sed 's/;/; /g'); "
+    fi
+    bad=${bad%; }
+    HEALTH_MSG=${bad:-ok}
+    [ -z "$bad" ]
+}
+health_wait() { # id baseline -> poll until HEALTH_TIMEOUT, then one retry after RETRY_WAIT
+    local id=$1 base=$2 t=0
+    while :; do
+        health_once "$id" "$base" && return 0
+        [ "$SIM_FAIL" = 1 ] && break
+        [ $t -ge "$HEALTH_TIMEOUT" ] && break
+        sleep 10; t=$((t + 10))
+    done
+    log "  health not OK after ${t}s ($HEALTH_MSG); retrying in ${RETRY_WAIT}s"
+    sleep "$RETRY_WAIT"
+    health_once "$id" "$base"
+}
+
+# ---------- fingerprint: zero-config health ("nothing that worked before the update may stop working") ----------
+# Runs inside the guest (POSIX sh). One line per item: "port PORT PROCESS any|lo", "svc NAME", "ctr NAME".
+# Ports: TCP listeners below the ephemeral range. Services: running, enabled at boot, not started by a timer (so
+# services that are started on demand -- by a timer, a socket or D-Bus (BusName=) -- don't count: they come and go,
+# and if one of them breaks it shows up as a failed unit, which is checked anyway). Containers: running docker containers.
+GUEST_FP_SH=$(cat <<'EOS'
+lo=$(cut -f1 /proc/sys/net/ipv4/ip_local_port_range 2>/dev/null); [ -n "$lo" ] || lo=32768
+fp_ports() {
+    awk -v lo="$lo" -v mode="$1" '
+        { if (mode == "ss") { a = $4; p = "-"; if (match($0, /users:\(\("[^"]+"/)) p = substr($0, RSTART + 9, RLENGTH - 10) }
+          else { if ($6 != "LISTEN") next; a = $4; p = $7; sub(/^[0-9]+\//, "", p); if (p == "" || p == "-") p = "-" }
+          port = a; sub(/.*:/, "", port); addr = a; sub(/:[^:]*$/, "", addr)
+          if (port !~ /^[0-9]+$/ || port + 0 >= lo + 0) next
+          sc = (addr ~ /^(127\.|\[::1\]|::1$)/ || addr ~ /%lo$/) ? "lo" : "any"
+          if (!(port in P)) { P[port] = p; S[port] = sc } else if (sc == "any") S[port] = "any" }
+        END { for (k in P) print "port " k " " P[k] " " S[k] }'
+}
+if command -v ss >/dev/null 2>&1; then ss -Htlnp 2>/dev/null | fp_ports ss
+elif command -v netstat >/dev/null 2>&1; then netstat -tlnp 2>/dev/null | fp_ports netstat; fi
+if command -v systemctl >/dev/null 2>&1 && [ -d "${FP_SYSTEMD_DIR:-/run/systemd/system}" ]; then
+    u=$(systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}')
+    [ -n "$u" ] && systemctl show -p Id -p UnitFileState -p TriggeredBy -p BusName $u 2>/dev/null | awk 'BEGIN { RS = "" }
+        { id = ""; st = ""; t = 0; n = split($0, L, "\n")
+          for (i = 1; i <= n; i++) { if (L[i] ~ /^Id=/) id = substr(L[i], 4); else if (L[i] ~ /^UnitFileState=/) st = substr(L[i], 15)
+                                     else if (L[i] ~ /^(TriggeredBy|BusName)=./) t = 1 }
+          if (id != "" && (st == "enabled" || st == "enabled-runtime") && !t) print "svc " id }'
+elif command -v rc-status >/dev/null 2>&1; then
+    rc-status -C default 2>/dev/null | awk '$2 == "[" && $3 == "started" { print "svc " $1 }'
+fi
+command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | sed 's/^/ctr /'
+exit 0
+EOS
+)
+# fp_http_class IP PORT -> ok (answers < 500) | 5xx | none (no HTTP answer)
+fp_http_class() {
+    local c
+    c=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://$1:$2/" 2>/dev/null) || true
+    [ "${c:-000}" = 000 ] && { c=$(curl -ks -o /dev/null -m 3 -w '%{http_code}' "https://$1:$2/" 2>/dev/null) || true; }
+    case ${c:-000} in 000) echo none ;; 5??) echo 5xx ;; *) echo ok ;; esac
+}
+# fp_take ID IP [PORTS] -> fingerprint lines, sorted. Web probes (from the host) for reachable ports: all of them, or
+# only PORTS (the ones that answered before, when re-checking).
+fp_take() {
+    local id=$1 ip=$2 only=${3-all} out port n=0 _p _proc scope
+    out=$(gsh "$id" "$GUEST_FP_SH" 2>/dev/null)
+    {
+        printf '%s\n' "$out" | grep -E '^(port|svc|ctr) '
+        if [ -n "$ip" ]; then
+            while read -r _p port _proc scope; do
+                [ "$scope" = any ] || continue
+                if [ "$only" != all ]; then [[ " $only " == *" $port "* ]] || continue; fi
+                n=$((n + 1)); [ "$n" -gt 10 ] && break
+                printf 'http %s %s\n' "$port" "$(fp_http_class "$ip" "$port")"
+            done < <(printf '%s\n' "$out" | grep '^port ' | sort -k2,2n)
+        fi
+    } | sort -u
+}
+fp_summary() { awk '{n[$1]++} END{printf "%d ports, %d services, %d containers, %d web", n["port"], n["svc"], n["ctr"], n["http"]}' "$1"; }
+# fp_diff BEFORE AFTER -> one line per thing that worked before and doesn't now (FINGERPRINT_IGNORE: space-separated
+# kind:name patterns, e.g. "port:8080 svc:foo* ctr:bar"); rc 1 if any   (pure, unit-tested)
+fp_diff() {
+    python3 -I -c 'import fnmatch, sys
+def load(p):
+    d = {"port": {}, "svc": set(), "ctr": set(), "http": {}}
+    for l in open(p):
+        f = l.split()
+        if len(f) < 2: continue
+        if f[0] == "port": d["port"][f[1]] = f[2] if len(f) > 2 else "-"
+        elif f[0] in ("svc", "ctr"): d[f[0]].add(f[1])
+        elif f[0] == "http" and len(f) > 2: d["http"][f[1]] = f[2]
+    return d
+b, a = load(sys.argv[1]), load(sys.argv[2])
+ign = sys.argv[3].split()
+skip = lambda k, n: any(fnmatch.fnmatchcase(k + ":" + n, g) for g in ign)
+lost = []
+for p in sorted(b["port"], key=int):
+    if p not in a["port"] and not skip("port", p): lost.append("port %s (%s) no longer listening" % (p, b["port"][p]))
+for s in sorted(b["svc"] - a["svc"]):
+    if not skip("svc", s): lost.append("service %s no longer running" % s)
+for c in sorted(b["ctr"] - a["ctr"]):
+    if not skip("ctr", c): lost.append("container %s no longer running" % c)
+for p in sorted(b["http"], key=int):
+    if b["http"][p] == "ok" and p in a["port"] and a["http"].get(p, "ok") != "ok" and not skip("port", p):
+        lost.append("web on port %s answered before, now %s" % (p, "no answer" if a["http"][p] == "none" else "HTTP 5xx"))
+print("\n".join(lost))
+sys.exit(1 if lost else 0)' "$1" "$2" "${FINGERPRINT_IGNORE:-}"
+}
+# fp_new BEFORE AFTER -> what listens/runs now that didn't before (context for a failure: a port that moved)   (pure, unit-tested)
+fp_new() {
+    awk 'NR==FNR { if ($1=="port"||$1=="svc"||$1=="ctr") b[$1 " " $2]=1; next }
+         ($1=="port"||$1=="svc"||$1=="ctr") && !(($1 " " $2) in b) {
+             if ($1=="port") printf "port %s (%s)\n", $2, ($3=="" ? "-" : $3)
+             else printf "%s %s\n", ($1=="svc" ? "service" : "container"), $2 }' "$1" "$2"
+}
+fp_ok_web_ports() { awk '$1=="http" && $3=="ok"{print $2}' "$1" | paste -sd' '; }

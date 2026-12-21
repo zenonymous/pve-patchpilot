@@ -1,0 +1,420 @@
+# shellcheck shell=bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# updates.sh -- functions only, sourced by guests.sh: OS package updates, application updates and the helper-script review.
+
+# ---------- OS updates ----------
+pending_pkgs() { # id pm [SIM-FILE] -> "name newversion" for each pending update (indexes already refreshed by os_pending)
+    case $2 in   # apt: the simulation is kept in SIM-FILE for security_pkgs
+        apt-get) gsh "$1" 'apt-get -s full-upgrade 2>/dev/null' | tee "${3:-/dev/null}" | apt_sim_pkgs ;;
+        dnf|yum) gsh "$1" "$2 -q check-update 2>/dev/null" | dnf_check_pkgs ;;
+    esac
+}
+security_pkgs() { # id pm [SIM-FILE] -> names of the pending security updates (the ones OS_UPDATE=security installs)
+    case $2 in
+        apt-get) if [ -n "${3:-}" ] && [ -s "$3" ]; then apt_sim_security_pkgs <"$3"
+                 else gsh "$1" 'apt-get -s full-upgrade 2>/dev/null' | apt_sim_security_pkgs; fi ;;
+        dnf|yum) gsh "$1" "$2 -q check-update --security 2>/dev/null" | dnf_check_pkgs | awk '{print $1}' ;;
+    esac
+}
+APT_OPTS='-q -y -o Dpkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold'
+detect_pm() { gsh "$1" 'for p in apt-get dnf yum apk; do command -v $p >/dev/null 2>&1 && { echo $p; exit 0; }; done; echo none'; }
+# os_name ID -> the guest's PRETTY_NAME (for messages about guests it can't update)
+os_name() { gsh "$1" '. /etc/os-release 2>/dev/null || . /usr/lib/os-release 2>/dev/null; echo "${PRETTY_NAME:-${ID:-an unknown OS}}"' 2>/dev/null | head -n 1 | tr -d '"\\'; }
+# is_windows < guest config -> rc 0 for a Windows VM (PVE ostype win*, w2k*, wxp, wvista): its updates are Windows
+# Update's job, and the guest agent can't run the sh scripts everything here is made of   (pure, unit-tested)
+is_windows() { grep -qE '^ostype: (win|w2k|wxp|wvista)'; }
+
+# apt_sim_count < "apt-get -s full-upgrade" output -> "TOTAL SECURITY"   (pure, unit-tested)
+apt_sim_count() { awk "$AWK_APT_COUNT"; }
+# apt_sim_security_pkgs < sim output -> package names whose candidate comes from a *-security origin
+apt_sim_security_pkgs() { awk "$AWK_APT_SECPKGS"; }
+
+os_pending() { # id pm [norefresh] -> "TOTAL SECURITY" (refreshes indexes and drops a major-version pin left by a crashed run)
+    case $2 in
+        apt-get) if [ "${3:-}" = norefresh ]; then gsh "$1" 'apt-get -s full-upgrade 2>/dev/null' | apt_sim_count
+                 else gsh "$1" 'rm -f "$1"; apt-get -qq update >/dev/null 2>&1; apt-get -s full-upgrade 2>/dev/null' "$MAJOR_PIN_FILE" | apt_sim_count; fi ;;
+        dnf|yum) gsh "$1" "t=\$($2 -q check-update 2>/dev/null | grep -cE '^[[:alnum:]]'); s=\$($2 -q check-update --security 2>/dev/null | grep -cE '^[[:alnum:]]'); echo \$t \$s" ;;
+        apk)     gsh "$1" 'apk update -q >/dev/null 2>&1; echo "$(apk version -l "<" 2>/dev/null | tail -n +2 | wc -l) 0"' ;;
+        *) echo "0 0" ;;
+    esac
+}
+os_update() { # id pm mode(1|security) [names to hold back, space-separated (apt/dnf)]
+    local ex=${4:-} x xs="" upd="apt-get -q update &&" ao=$APT_OPTS rf=--refresh tg=""
+    for x in $ex ${MAJOR_EXCLUDE:-}; do xs+=" --exclude=$x"; done   # (dnf) quarantined + vendor majors (majors.sh)
+    # OS_OFFLINE=1 (rehearsal clone, which has no network): no index refresh, so apt installs what was downloaded
+    # before the snapshot. No --no-download: apt can't fetch anything anyway, and that flag breaks local file: repos.
+    [ "${OS_OFFLINE:-0}" = 1 ] && { upd=""; rf=-C; }
+    [ -n "${MAJOR_TARGETS:-}" ] && tg="$2 -y upgrade $rf ${MAJOR_TARGETS} && "   # (dnf) newest same-major version of held majors
+    if [ "$3" = security ]; then
+        case $2 in
+            apt-get) gsh "$1" "awkp=\$1; $APT_HOLD_SH $upd pk=\$(apt-get -s full-upgrade 2>/dev/null | awk \"\$awkp\") &&
+                     for p in \"\$@\"; do pk=\$(printf '%s\\n' \$pk | grep -vxF \"\$p\" || true); done &&
+                     { [ -z \"\$pk\" ] || apt-get $ao install --only-upgrade \$pk; }; rc=\$?; unhold_ours; exit \$rc" "$AWK_APT_SECPKGS" $ex ;;
+            dnf|yum) gsh "$1" "$2 -y upgrade --security $rf$xs" ;;
+            *) log "  security-only not supported for $2; doing a full upgrade"; os_update "$1" "$2" 1 "$ex" ;;
+        esac
+        return
+    fi
+    case $2 in
+        apt-get) if [ -n "$ex" ]; then
+                     gsh "$1" "$APT_HOLD_SH $upd apt-get $ao full-upgrade && apt-get $ao autoremove; rc=\$?; unhold_ours; exit \$rc" _ $ex
+                 else gsh "$1" "$upd apt-get $ao full-upgrade && apt-get $ao autoremove"; fi ;;
+        dnf|yum) gsh "$1" "$tg$2 -y upgrade $rf$xs" ;;
+        apk)     gsh "$1" 'apk update && apk upgrade' ;;
+        *) return 0 ;;
+    esac
+}
+# Prefix for apt scripts run with the names to hold back as "$@" (after a placeholder $1): holds them for this run
+# only (apt-mark hold), then unhold_ours releases exactly the ones that were not already held by the admin.
+APT_HOLD_SH='shift; pre=$(apt-mark showhold 2>/dev/null); ours=""
+for p in "$@"; do printf "%s\n" "$pre" | grep -qxF "$p" || { apt-mark hold "$p" >/dev/null 2>&1 && ours="$ours $p"; }; done
+unhold_ours() { for p in $ours; do apt-mark unhold "$p" >/dev/null 2>&1; done; }
+'
+# os_apply_subset id pm "name version" lines on stdin -> install exactly those updates (bisect round). The package
+# lists are refreshed first: bisect resets to the snapshot, which (stopped guests) can be older than the last refresh.
+os_apply_subset() {
+    local list
+    list=$(cat)
+    case $2 in
+        apt-get) gsh "$1" "apt-get -q update >/dev/null && apt-get $APT_OPTS install \$(printf '%s\n' \"\$1\" | awk '{print \$1\"=\"\$2}')" "$list" ;;
+        dnf|yum) gsh "$1" "$2 -y upgrade --refresh \$(printf '%s\n' \"\$1\" | awk '{print \$1}')" "$list" ;;
+        *) return 1 ;;
+    esac
+}
+
+DEBIAN_STABLE=""
+release_check() { # id name -> notify-only on new distro release
+    local id=$1 name=$2 os ver out rel
+    os=$(gsh "$id" '. /etc/os-release; echo "$ID $VERSION_ID"')
+    case $os in
+        ubuntu*)
+            if out=$(gsh "$id" 'command -v do-release-upgrade >/dev/null && do-release-upgrade -c 2>&1'); then
+                rel=$(grep -o "New release '[^']*'" <<<"$out" | head -n1)
+                notice "release:$id:$rel" "$GL$id $name: Ubuntu ${os#* } -> ${rel:-new release} available (notify-only; do-release-upgrade)"
+            fi ;;
+        debian*)
+            [ -z "$DEBIAN_STABLE" ] && DEBIAN_STABLE=$(curl -fsS -m 15 http://deb.debian.org/debian/dists/stable/Release | awk '/^Version:/{print int($2); exit}')
+            ver=${os#* }; ver=${ver%%.*}
+            if [ -n "$DEBIAN_STABLE" ] && [ -n "$ver" ] && [ "$ver" -lt "$DEBIAN_STABLE" ]; then
+                notice "release:$id:debian$DEBIAN_STABLE" "$GL$id $name: Debian $ver -> $DEBIAN_STABLE available (notify-only)"
+            fi ;;
+    esac
+}
+
+# ---------- applications ----------
+# compose_update id dir -> prints "N container(s) on new image[, R old image(s) removed]"
+# Old images (none used by any container, running or stopped, afterwards; removed by ID, they remain inside the
+# pre-update snapshot for rollback). The project's untagged images are the ones pulled from one of its services' image
+# repositories whose tag moved on (Docker keeps the repository in RepoDigests): from this pull, a rehearsal's prefetch,
+# or an earlier night (a service held by the preflight). COMPOSE_REMOVE_OLD_IMAGES=1: those plus whatever this project's
+# containers ran before. 0: the images this update replaced stay (for a quick `docker run` of the previous version),
+# only older untagged ones of the project go. Images of other projects in the guest are never touched.
+# With COMPOSE_PREFLIGHT=1 each new image is checked first (preflight): a service whose new image doesn't fit its compose
+# file keeps its current container ("kept on current image: svc" in the output) and gets a notice.
+# WHOLE=1 (pinned projects, whose services belong to one release): any hold keeps the whole project as it is, rc 3.
+compose_update() {
+    local id=$1 dir=$2 whole=${3:-0}
+    PF_HELD=""
+    gsh "$id" 'cd "$1" && docker compose pull -q' "$dir" >/dev/null || return 1
+    [ "${COMPOSE_PREFLIGHT:-1}" = 1 ] && preflight "$id" "$dir" >&2   # stdout is this function's result
+    if [ "$whole" = 1 ] && [ -n "$PF_HELD" ]; then echo "0 container(s) on new image, preflight held: $PF_HELD"; return 3; fi
+    GSH_SHELL=bash gsh "$id" 'set -o pipefail; cd "$1" || exit 1
+        held=" $3 "
+        snap() { docker compose ps -q | xargs -r docker inspect -f "{{.Name}} {{.Image}}" | sort; }
+        before=$(snap); before_imgs=$(awk "{print \$2}" <<<"$before" | sort -u)
+        if [ "$held" = "  " ]; then docker compose up -d 2>&1 | tail -n 5 >&2 || exit 1
+        else   # update everything except the held services (their containers keep running unchanged)
+            svcs=$(docker compose config --services | while read -r s; do [[ $held == *" $s "* ]] || echo "$s"; done)
+            if [ -n "$svcs" ]; then docker compose up -d --no-deps $svcs 2>&1 | tail -n 5 >&2 || exit 1; fi
+        fi
+        after=$(snap)
+        msg="$(comm -13 <(echo "$before") <(echo "$after") | grep -c .) container(s) on new image"
+        [ -n "$3" ] && msg+=", kept on current image: $3"
+        norm() { sed -E "s#@.*##; s#^docker\.io/##; s#^library/##"; }
+        repos=$(docker compose config --images 2>/dev/null | sed -E "s#:[^:/@]*(@.*)?\$##" | norm | sort -u)
+        mine=""
+        [ -n "$repos" ] && mine=$(docker images -q --no-trunc -f dangling=true 2>/dev/null | sort -u | while read -r i; do
+                docker image inspect -f "{{range .RepoDigests}}{{println .}}{{end}}" "$i" 2>/dev/null | norm | grep -qxF -f <(echo "$repos") && echo "$i"
+            done)
+        if [ "$2" = 1 ]; then old=$(printf "%s\n%s\n" "$before_imgs" "$mine" | sed "/^\$/d" | sort -u)
+        else old=$(comm -23 <(echo "$mine" | sed "/^\$/d" | sort -u) <(echo "$before_imgs")); fi
+        used=$(docker ps -aq | xargs -r docker inspect -f "{{.Image}}" | sort -u); r=0
+        for i in $(comm -23 <(echo "$old") <(echo "$used")); do docker image rm "$i" >/dev/null 2>&1 && r=$((r+1)); done
+        [ "$r" -gt 0 ] && msg+=", $r old image(s) removed"
+        echo "$msg"' "$dir" "${COMPOSE_REMOVE_OLD_IMAGES:-1}" "$PF_HELD"
+}
+
+# preflight ID DIR -- after pull, before up: compare each service's new image with the one its container runs
+# (imgcheck.py decides). Sets PF_HELD ("svc ...": keep on the current image); a held service gets a notice.
+# Any error in the preflight itself is logged and the update goes ahead as without it.
+preflight() {
+    local id=$1 dir=$2 w args=() l svc tok why
+    w=$(mktemp -d "${RUN_DIR:-/tmp}/pf.XXXXXX")
+    if ! gsh "$id" 'cd "$1" && docker compose config --format json' "$dir" >"$w/config.json" 2>/dev/null ||
+       ! gsh "$id" 'cd "$1" && docker compose ps -aq | xargs -r docker inspect -f "{{index .Config.Labels \"com.docker.compose.service\"}} {{.Image}}"' \
+             "$dir" >"$w/containers" 2>/dev/null; then
+        log "  preflight $dir: could not read the compose project; skipped"; rm -rf "$w"; return 0
+    fi
+    while read -r svc l tok; do args+=("new:$svc=$l" "old:$svc=$tok"); done < <(python3 -I "$PP_LIB_DIR/imgcheck.py" refs "$w")
+    [ ${#args[@]} -gt 0 ] || { rm -rf "$w"; return 0; }
+    gsh "$id" 'for a in "$@"; do k=${a%%:*}; a=${a#*:}; s=${a%%=*}; r=${a#*=}
+            i=$(docker image inspect -f "{{.Id}}" "$r" 2>/dev/null); echo "@@$k $s $i"
+            [ -n "$i" ] && docker image inspect -f "{{json .Config}}" "$i"; done; exit 0' "${args[@]}" >"$w/images" 2>/dev/null
+    mapfile -t args < <(python3 -I "$PP_LIB_DIR/imgcheck.py" plan "$w" | sed 's/ /|/')
+    if [ ${#args[@]} -gt 0 ]; then
+        # a created (never started) container per image: docker cp -L tells whether a path exists in it
+        GSH_SHELL=bash gsh "$id" 'declare -A c; for a in "$@"; do i=${a%%|*}; p=${a#*|}
+                [ -n "${c[$i]:-}" ] || c[$i]=$(docker create --entrypoint /pp-preflight "$i" 2>/dev/null) || continue
+                if [ "$p" = @os ]; then echo "@@os $i"
+                    { docker cp -L "${c[$i]}:/etc/os-release" - 2>/dev/null || docker cp -L "${c[$i]}:/usr/lib/os-release" - 2>/dev/null; } |
+                        tar -xO 2>/dev/null | grep -E "^(ID|VERSION_ID)="
+                elif docker cp -L "${c[$i]}:$p" - >/dev/null 2>&1; then echo "Y $i $p"; else echo "N $i $p"; fi
+            done; for x in "${c[@]}"; do docker rm -f -v "$x" >/dev/null 2>&1; done; exit 0' "${args[@]}" >"$w/files" 2>/dev/null
+    fi
+    while read -r l svc tok why; do
+        case $l in
+            HOLD) [[ " $PF_HELD " == *" $svc "* ]] || PF_HELD+="${PF_HELD:+ }$svc"
+                  log "  preflight: HOLD $svc: $why"
+                  hold preflight "$id" "$tok" "preflight:$id:$tok" "$GL$id ${name:-}: compose $dir: kept $svc on its current image: $why. Fix the compose file, or accept the new image: COMPOSE_PREFLIGHT_ACK=\"$tok\" in guests.d/$id.conf" ;;
+            INFO) log "  preflight: $svc: $tok $why" ;;
+        esac
+    done < <(python3 -I "$PP_LIB_DIR/imgcheck.py" verdict "$w" "${COMPOSE_PREFLIGHT_ACK:-} $(approved preflight "$id" | paste -sd' ')")
+    rm -rf "$w"
+    return 0
+}
+
+# normalise_app SPEC -> canonical spec (immich:<dir> -> pin:<dir>:IMMICH_VERSION:immich-app/immich:minor)
+normalise_app() {
+    case $1 in
+        immich:*) printf 'pin:%s:IMMICH_VERSION:immich-app/immich:minor' "${1#immich:}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# helper_cooldown_urls -> "SCRIPTS_URL CORE_URL" pinned to commits older than HELPER_COOLDOWN_DAYS (cached per run)
+helper_cooldown_urls() {
+    local c="$RUN_DIR/helper-urls" a b
+    if [ ! -s "$c" ]; then
+        a=$(gh_commit_before community-scripts/ProxmoxVE "$HELPER_COOLDOWN_DAYS") || return 1
+        b=$(gh_commit_before community-scripts/core "$HELPER_COOLDOWN_DAYS") || return 1
+        echo "https://raw.githubusercontent.com/community-scripts/ProxmoxVE/$a https://raw.githubusercontent.com/community-scripts/core/$b" >"$c"
+    fi
+    cat "$c"
+}
+
+# pihole_state < "pihole -v" output -> current | outdated | unknown   (pure, unit-tested)
+# Lines look like "Core version is v6.6 (Latest: v6.6)". unknown = no such line, or a Latest that is empty/N/A/null
+# (pihole missing, GitHub check failed). Any component behind wins over unknown, because pihole -up can still fix it.
+pihole_state() {
+    awk '/ version is .*Latest:/{gsub(/[()]/,""); n++; if ($6=="" || $6=="N/A" || $6=="null") u=1; else if ($4!=$6) d=1}
+         END{print d ? "outdated" : (n==0 || u) ? "unknown" : "current"}'
+}
+
+# app_step id name app phase(plan|apply) -> appends to APP_LOG; rc 1 = failure, rc 2 = notify-only/skip
+APP_LOG=""; APP_CHANGED=0
+app_step() {
+    local id=$1 name=$2 app phase=$4 dir var repo policy cur plan action arg info latest inst out rc now target ack pre_changed
+    app=$(normalise_app "$3")
+    case $app in compose:*|pin:*)   # Docker, or Podman with a compatible compose provider
+        if ! compose_check "$id"; then
+            notice "compose-engine:$GL$id" "$GL$id $name: its compose apps are not updated: $COMPOSE_WHY"
+            APP_LOG+="${app%%:*} ${app#*:}: skipped ($COMPOSE_ENGINE); "; return 2
+        fi ;;
+    esac
+    case $app in
+    pin:*)
+        IFS=: read -r _ dir var repo policy <<<"$app"; policy=${policy:-minor}
+        if [ -z "$dir" ] || [ -z "$var" ] || [ -z "$repo" ]; then APP_LOG+="bad pin spec '$3'; "; return 2; fi
+        cur=$(gsh "$id" 'sed -n "s/^$2=//p" "$1/.env" | tr -d "\"'"'"' "' "$dir" "$var")
+        local ackvar="PIN_ACK_$var"; ack=${!ackvar:-}; [ "$var" = IMMICH_VERSION ] && [ -z "$ack" ] && ack=$IMMICH_ACK
+        local minage=$PIN_MIN_AGE_DAYS
+        if [ "${SECURITY_RADAR:-1}" = 1 ] && [ -n "$cur" ] && radar_severe "$repo" "$cur"; then
+            minage=0; log "  $var $cur has a high/critical security advisory: a fixing release doesn't wait PIN_MIN_AGE_DAYS"
+        fi
+        # approvals (pve-patchpilot approve): release notes reviewed up to a version; a version beyond the policy
+        ack+=" $(approved pin-notes "$id" | sed -n "s/^$var=//p" | paste -sd' ')"
+        plan=$(gh_api "repos/$repo/releases?per_page=50" |
+               python3 -I "$PP_LIB_DIR/pinplan.py" --current "${cur:-none}" --policy "$policy" \
+                   --min-age "$minage" --ack "$ack" --allow "$(approved pin-major "$id" | sed -n "s/^$var=//p" | paste -sd' ')") ||
+            { APP_LOG+="$var: GitHub API error; "; return 2; }
+        target=""
+        while IFS=$'\t' read -r action arg info; do
+            case $action in
+                beyond)  hold pin-major "$id" "$var=$arg" "pin:$var:$arg" "$GL$id $name: $repo $arg (new $info, policy=$policy) available, $var=$cur (notify-only)" ;;
+                waiting) log "  $var: $arg published $info, younger than ${PIN_MIN_AGE_DAYS}d; waiting" ;;
+                notes)   hold pin-notes "$id" "$var=$arg" "pin:notes:$var:$arg" "$GL$id $name: $repo $arg release notes mention: $info -- not bumping. Review, then set PIN_ACK_$var=$arg in pve-patchpilot.conf" ;;
+                bump)    target=$arg ;;
+                current) log "  $var: $arg is the latest release" ;;
+                error)   notice "pin:error:$id:$var" "$GL$id $name: $var: $arg"; APP_LOG+="$var: not pinned; "; return 2 ;;
+            esac
+        done <<<"$plan"
+        if [ -n "$target" ]; then
+            if [ "$phase" = plan ]; then APP_LOG+="$var $cur -> $target (would bump .env); "
+            else
+                gsh "$id" 'sed -i "s/^$2=.*/$2=$3/" "$1/.env"' "$dir" "$var" "$target" || return 1
+                APP_LOG+="$var $cur -> $target; "; pre_changed=$APP_CHANGED; APP_CHANGED=1
+            fi
+        fi
+        if [ "$phase" = apply ]; then
+            # one release: a preflight hold on any service keeps the whole stack (and the .env) on the current version
+            out=$(compose_update "$id" "$dir" "$([ -n "$target" ] && echo 1)"); rc=$?
+            if [ "$rc" = 3 ]; then
+                gsh "$id" 'sed -i "s/^$2=.*/$2=$3/" "$1/.env"' "$dir" "$var" "$cur" || return 1
+                APP_LOG+="$var stays $cur ($out); "; APP_CHANGED=${pre_changed:-0}; return 0
+            fi
+            [ "$rc" = 0 ] || { APP_LOG+="compose $dir FAILED; "; return 1; }
+            APP_LOG+="compose $dir: $out; "; [[ $out == 0\ * ]] || APP_CHANGED=1
+        else
+            APP_LOG+="compose $dir: would pull+up; "
+        fi ;;
+    compose:*)
+        dir=${app#compose:}
+        if [ "$phase" = plan ]; then APP_LOG+="compose $dir: would pull+up; "
+        else out=$(compose_update "$id" "$dir") || { APP_LOG+="compose $dir FAILED; "; return 1; }
+             APP_LOG+="compose $dir: $out; "; [[ $out == 0\ * ]] || APP_CHANGED=1; fi ;;
+    helper)
+        inst=$(helper_version "$id")
+        if [ -z "$inst" ]; then
+            notice "helper-nover:$id" "$GL$id $name: installed version unknown (no $HELPER_VERSION_FILE or /root/.${HELPER_REPO##*/}); helper update skipped, set HELPER_VERSION_FILE"
+            APP_LOG+="helper: installed version unknown, skipped; "; return 0
+        fi
+        latest=$(gh_latest_tag "$HELPER_REPO") || { APP_LOG+="helper: GitHub API error; "; return 2; }
+        if [ "${inst#v}" = "${latest#v}" ]; then APP_LOG+="helper: ${inst:-?} current; "; return 0; fi
+        if [ "$APP_MAJOR_GUARD" = 1 ] && [ "$(semver_major "$latest")" != "$(semver_major "$inst")" ] && ! is_approved helper-major "$id" "$latest"; then
+            hold helper-major "$id" "$latest" "helper:$id:$latest" "$GL$id $name: $HELPER_REPO $latest (new major) available, installed $inst (notify-only, APP_MAJOR_GUARD)"
+            APP_LOG+="helper: $inst -> $latest blocked (major); "; return 0
+        fi
+        local ctscript urls=""
+        ctscript=$(gsh "$id" 'cat /usr/bin/update 2>/dev/null' | parse_update_entrypoint)
+        if [ "$HELPER_SOURCE" = cooldown ]; then
+            [ -n "$ctscript" ] || { APP_LOG+="helper: cannot find ct/<app>.sh in /usr/bin/update; "; return 2; }
+            urls=$(helper_cooldown_urls) || { APP_LOG+="helper: cannot resolve cooldown commits; "; return 2; }
+        fi
+        if [ "$phase" = plan ]; then
+            local sha=${urls%% *}; sha=${sha##*/}
+            APP_LOG+="helper: $inst -> $latest (would run ${ctscript:-update} via ${HELPER_SOURCE}${urls:+ @${sha:0:12}}); "
+            return 0
+        fi
+        if [ "$HELPER_SOURCE" = cooldown ] && ! helper_review "$id" "$ctscript" "$urls"; then
+            hold helper-review "$id" "$(helper_review_ack)" "helper-review:$id:$(helper_review_ack | tr ' ' '-')" "$GL$id $name: the community scripts changed in a way that needs a look before $HELPER_REPO $latest is installed:"$'\n'"$HR_SUMMARY""Not run. To allow it: HELPER_ACK=\"$(helper_review_ack)\" in guests.d/$id.conf"
+            APP_LOG+="helper: $inst -> $latest held for review (script changes); "; return 0
+        fi
+        [ -n "$HR_INFO" ] && notice "helper-info:$id:$(md5sum <<<"$HR_INFO" | cut -c1-10)" "$GL$id $name: for information, the community scripts used for this update now also download from:"$'\n'"$HR_INFO"
+        if [ "$HELPER_SOURCE" = cooldown ]; then
+            log "  helper: running $ctscript at ${urls%% *} (core ${urls##* })"
+            out=$(GSH_SHELL=bash gsh "$id" '
+                [ -f /etc/profile.d/90-http-proxy.sh ] && { set -a; . /etc/profile.d/90-http-proxy.sh; set +a; }
+                export COMMUNITY_SCRIPTS_URL="$1" COMMUNITY_SCRIPTS_CORE_URL="$2"
+                s=$(curl -fsSL "$1/$3") || { echo "download of $1/$3 failed"; exit 90; }
+                bash -c "$s"' "${urls%% *}" "${urls##* }" "$ctscript" 2>&1); rc=$?
+        else
+            out=$(gsh "$id" 'bash /usr/bin/update' 2>&1); rc=$?
+        fi
+        printf '%s\n' "$out" | tail -n 15 | sed "s/^/  [$GL$id update] /"
+        now=$(helper_version "$id")
+        if [ $rc -ne 0 ] || [ "$now" = "$inst" ]; then APP_LOG+="helper update FAILED (rc=$rc, version ${now:-?}); "; return 1; fi
+        if [ -z "$now" ]; then
+            notice "helper-nover:$id" "$GL$id $name: helper update ran (rc=0) but no version file found afterwards; set HELPER_VERSION_FILE"
+            now="? (version file not found)"
+        fi
+        if [ "$HELPER_SOURCE" = cooldown ] && [ "$DRY_RUN" != 1 ]; then
+            mkdir -p "$PP_STATE_DIR/helper"; echo "$HR_NEW" >"$PP_STATE_DIR/helper/$id.sha"   # the reviewed baseline for next time
+        fi
+        APP_LOG+="helper: $inst -> $now; "; APP_CHANGED=1 ;;
+    pihole)
+        out=$(gsh "$id" 'pihole -v' 2>&1); rc=$?
+        case $( [ $rc -eq 0 ] && pihole_state <<<"$out" || echo unknown ) in
+        current) APP_LOG+="pihole current; "; return 0 ;;
+        unknown) APP_LOG+="pihole: version check failed (rc=$rc); "
+                 notice "pihole-nover:$id" "$GL$id $name: 'pihole -v' failed or showed no Latest versions (rc=$rc: $(head -n 2 <<<"$out" | tr '\n' ' ')); Pi-hole not updated"
+                 return 2 ;;
+        esac
+        if [ "$phase" = plan ]; then APP_LOG+="pihole: $(tr '\n' ' ' <<<"$out")(would run pihole -up); "; return 0; fi
+        gsh "$id" 'pihole -up' 2>&1 | tail -n 8 | sed "s/^/  [$GL$id pihole] /"
+        [ "${PIPESTATUS[0]}" = 0 ] || { APP_LOG+="pihole -up FAILED; "; return 1; }
+        APP_LOG+="pihole: $(gsh "$id" 'pihole -v' | awk '/version is/{printf "%s=%s ", $1, $4}'); "; APP_CHANGED=1 ;;
+    *) APP_LOG+="unknown app spec '$app'; "; return 2 ;;
+    esac
+    return 0
+}
+
+# ---------- helper-script review: what changed in the community scripts since this guest's last successful run ----------
+# helper_review ID CTSCRIPT URLS -> rc 0 = may run; rc 1 = held (HR_SUMMARY says why). Sets HR_NEW ("pvesha coresha"),
+# HR_INFO (info-only findings). State: PP_STATE_DIR/helper/<id>.sha = the commits of the last successful run.
+helper_review() {
+    local id=$1 ct=$2 urls=$3 st new_p new_c old_p old_c app out acks ok=1 r f d tok
+    new_p=${urls%% *}; new_p=${new_p##*/}; new_c=${urls##* }; new_c=${new_c##*/}
+    HR_NEW="$new_p $new_c"; HR_INFO=""; HR_SUMMARY=""; HR_ACK=""
+    [ "$HELPER_REVIEW" = 1 ] || return 0
+    st="$PP_STATE_DIR/helper/$id.sha"
+    [ -s "$st" ] || { log "  helper review: first run on $GL$id, recording the commits as the baseline"; return 0; }
+    read -r old_p old_c <"$st"
+    app=${ct#ct/}; app=${app%.sh}
+    acks=" ${HELPER_ACK:-} $(approved helper-review "$id" | paste -sd' ') "
+    for r in "ProxmoxVE $old_p $new_p ct/$app.sh,install/$app-install.sh misc/" "core $old_c $new_c '' lib/,misc/,core/,api/"; do
+        eval "set -- $r"
+        [ "$2" = "$3" ] && continue
+        d=$(mktemp -d "$RUN_DIR/hr.XXXXXX")
+        gh_api "repos/community-scripts/$1/compare/$2...$3" >"$d/cmp.json" 2>/dev/null || echo '{}' >"$d/cmp.json"
+        for f in $(python3 -I -c 'import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: sys.exit()
+ps=[p for p in (sys.argv[2]+","+sys.argv[3]).split(",") if p]
+for x in d.get("files") or []:
+    if any(x["filename"].startswith(p) for p in ps): print(x["filename"])' "$d/cmp.json" "$4" "$5" | head -n 40); do
+            mkdir -p "$d/old/$(dirname "$f")"
+            curl -fsSL -m 20 "https://raw.githubusercontent.com/community-scripts/$1/$2/$f" -o "$d/old/$f" 2>/dev/null || true
+        done
+        out=$(python3 -I "$PP_LIB_DIR/scriptdiff.py" "$4" "$5" "$d/old" <"$d/cmp.json")
+        read -r risk n_hold n_info < <(python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["risk"], len(d["hold"]), len(d["info"]))' <<<"$out")
+        HR_INFO+=$(python3 -I -c 'import json,sys; [print("  - " + x) for x in json.load(sys.stdin)["info"]]' <<<"$out")
+        if [ "$risk" = hold ]; then
+            # the ack names the findings, not the commit: the cooldown commit moves on nearly every night, the
+            # findings stay the same until something new turns up (an old-style commit ack still counts)
+            tok=$(python3 -I -c 'import hashlib,json,sys; d=json.load(sys.stdin); print(sys.argv[1][:3].lower() + hashlib.sha1("\n".join(sorted(d["hold"])).encode()).hexdigest()[:10])' "$1" <<<"$out")
+            HR_ACK+="$tok "
+            if [[ $acks == *" $tok "* || $acks == *" ${3:0:12} "* ]]; then log "  helper review: $1 ${3:0:12} has findings, acknowledged (HELPER_ACK)"
+            else ok=0; HR_SUMMARY+="$1 ${2:0:12}..${3:0:12}:"$'\n'"$(python3 -I -c 'import json,sys; [print("  - " + x) for x in json.load(sys.stdin)["hold"]]' <<<"$out")"$'\n'; fi
+        fi
+        log "  helper review: $1 ${2:0:12}..${3:0:12}: $risk ($n_hold to hold, $n_info info)"
+    done
+    [ "$ok" = 1 ]
+}
+helper_review_ack() { printf '%s' "${HR_ACK% }"; }   # one token per repository with held findings
+
+# parse_update_entrypoint < /usr/bin/update -> "ct/<name>.sh". Handles both community-scripts formats:
+#   legacy:  bash -c "$(curl -fsSL .../ProxmoxVE/main/ct/uptimekuma.sh)"
+#   2026+:   export UPDATE_SCRIPT_NAME="homarr" / export SCRIPT_SLUG="homarr" (then core misc/update.sh)
+parse_update_entrypoint() {
+    awk '
+        match($0, /^export UPDATE_SCRIPT_NAME="[A-Za-z0-9._-]+"/) { n = substr($0, 28, RLENGTH - 28) }
+        match($0, /^export SCRIPT_SLUG="[A-Za-z0-9._-]+"/)        { s = substr($0, 21, RLENGTH - 21) }
+        !l && match($0, /ct\/[A-Za-z0-9._-]+\.sh/)              { l = substr($0, RSTART, RLENGTH) }
+        END { if (n != "") print "ct/" n ".sh"; else if (s != "") print "ct/" s ".sh"; else if (l != "") print l }'
+}
+
+# helper_version ID -> installed version of a community-helper app. Reads HELPER_VERSION_FILE; falls back to the
+# framework's newer /root/.<repo-name> location (e.g. Homarr 2.x moved /opt/Homarr_version.txt -> /root/.homarr).
+helper_version() {
+    gsh "$1" 'for f in "$1" "$2"; do [ -n "$f" ] && [ -s "$f" ] && { tr -d " \n" <"$f"; exit 0; }; done' \
+        "$HELPER_VERSION_FILE" "/root/.${HELPER_REPO##*/}"
+}
+
+detect_unconfigured() { # id -> warn about app installs not covered by APPS
+    local id=$1 d a known=""
+    for a in "${APPS[@]}"; do known+=" $(app_dir "$(normalise_app "$a")") "; done
+    while read -r d; do
+        [ -z "$d" ] && continue
+        [[ $known == *" $d "* ]] || log "  note: compose project $d not configured (not updated)"
+    done < <(gsh "$id" 'command -v docker >/dev/null && docker compose ls -a --format json 2>/dev/null | python3 -c "import json,sys,os
+for p in json.load(sys.stdin):
+    print(os.path.dirname(p[\"ConfigFiles\"].split(\",\")[0]))" 2>/dev/null')
+    gsh "$id" '[ -x /usr/bin/update ]' && ! printf '%s\n' "${APPS[@]}" | grep -qx helper &&
+        log "  note: helper-script /usr/bin/update present but 'helper' not configured"
+    return 0
+}
+
+rollback() { # id snap start(0|1)
+    log "  ROLLBACK $(g_label "$1")$1 -> $2"
+    lvm_quiet "$(g_cli "$1")" rollback "$1" "$2" --start "$3" 9>&-
+}
