@@ -12,6 +12,9 @@
   was rolled back and the rollback's restart left them stopped too. Podman starts containers with a restart policy at
   boot only through `podman-restart.service`, and only those with `restart: always`: when a running container would not
   come back, services are now restarted and the reboot is only reported, and `discover` says to enable the service.
+- Fixed: the after-update check counted Podman's network helpers (`aardvark-dns`'s port 53,
+  `netavark-firewalld-reload.service`) as lost when they stopped with the containers that use them, which rolled
+  good updates back. Container names in the compose health message are no longer cut short under Podman.
 
 **Testing**
 - The nested-VM harness also builds a ZFS mirror host (two disks, two EFI partitions), and has e2e scenarios for a
