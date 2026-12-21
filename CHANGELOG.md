@@ -7,6 +7,20 @@
   work (Proxmox rolls ZFS back to the newest snapshot only), names the newer snapshots and the commands to delete them,
   or the newest one to roll back to, instead of failing in `pct`/`qm` with a generic error.
 
+**Podman**
+- Fixed: a reboot to load updated code (`RESTART_OUTDATED=auto`) left every Podman container stopped, so the update
+  was rolled back and the rollback's restart left them stopped too. Podman starts containers with a restart policy at
+  boot only through `podman-restart.service`, and only those with `restart: always`: when a running container would not
+  come back, services are now restarted and the reboot is only reported, and `discover` says to enable the service.
+- Fixed: the after-update check counted Podman's network helpers (`aardvark-dns`'s port 53,
+  `netavark-firewalld-reload.service`) as lost when they stopped with the containers that use them, which rolled
+  good updates back. Container names in the compose health message are no longer cut short under Podman.
+
+**Testing**
+- The nested-VM harness also builds a ZFS mirror host (two disks, two EFI partitions), and has e2e scenarios for a
+  qcow2 VM on a directory and on an NFS storage, and for a Podman compose app. The weekly run covers all three host
+  layouts.
+
 **Docs**
 - docs/quickstart.md: from install to nightly updates, one guest first. docs/notifications.md: every message, what it
   means and what to do.

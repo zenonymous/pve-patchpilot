@@ -28,10 +28,25 @@ exit 0'
 
 # in the guest: what runs now but would not come back after a reboot (then no reboot: the health check would miss it
 # and roll the update back every night): containers without a restart policy, services started by hand
+# Podman starts containers at boot only through podman-restart.service, and only those whose restart policy its
+# unit names (Podman 5.4: always; unless-stopped and on-failure stay down): those count as lost
 REBOOT_LOSES_SH='if command -v docker >/dev/null 2>&1; then
+    pm=""; if docker --version 2>/dev/null | grep -qi podman; then pm=none
+        systemctl is-enabled podman-restart.service >/dev/null 2>&1 &&
+            pm=" $(systemctl cat podman-restart.service 2>/dev/null | grep -o "restart-policy=[a-z-]*" | cut -d= -f2 | sort -u | tr "\n" " ")"
+        [ "$pm" = " " ] && pm=" always "
+    fi
     docker ps -q 2>/dev/null | while read -r c; do
         set -- $(docker inspect -f "{{.Name}} {{.HostConfig.RestartPolicy.Name}}" "$c" 2>/dev/null)
-        case ${2:-no} in no|"") echo "container ${1#/} (no restart policy)" ;; esac
+        case ${2:-no} in
+            no|"") echo "container ${1#/} (no restart policy)" ;;
+            *) case $pm in
+                   "") ;;
+                   none) echo "container ${1#/} (Podman without podman-restart.service enabled)" ;;
+                   *" $2 "*) ;;
+                   *) echo "container ${1#/} (restart: $2; podman-restart.service starts only: $(echo $pm))" ;;
+               esac ;;
+        esac
     done
 fi
 if [ -d /run/systemd/system ]; then

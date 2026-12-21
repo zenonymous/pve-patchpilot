@@ -26,9 +26,10 @@ compose_health() { # id dir -> prints bad containers, rc 1 if any
 }
 # compose_health_filter < "/name status health exitcode" lines -> "name=status/health " for bad containers, rc 1 if any.
 # Bad = not running, or running but not healthy. A container that exited with code 0 is a finished one-shot job
-# (init/migration), not a failure. DOCKER_HEALTH_IGNORE names are skipped.   (pure, unit-tested)
+# (init/migration), not a failure. DOCKER_HEALTH_IGNORE names are skipped. Docker names start with "/", Podman's
+# don't.   (pure, unit-tested)
 compose_health_filter() {
-    awk -v ign=" ${DOCKER_HEALTH_IGNORE:-} " '{n=substr($1,2); if (index(ign," " n " ")) next
+    awk -v ign=" ${DOCKER_HEALTH_IGNORE:-} " '{n=$1; sub(/^\//, "", n); if (index(ign," " n " ")) next
          if ($2=="exited" && $4=="0") next
          if ($2!="running" || ($3!="healthy" && $3!="none")) {printf "%s=%s/%s ", n, $2, $3; bad=1}} END{exit bad}'
 }
@@ -203,7 +204,9 @@ fp_take() {
 }
 fp_summary() { awk '{n[$1]++} END{printf "%d ports, %d services, %d containers, %d web", n["port"], n["svc"], n["ctr"], n["http"]}' "$1"; }
 # fp_diff BEFORE AFTER -> one line per thing that worked before and doesn't now (FINGERPRINT_IGNORE: space-separated
-# kind:name patterns, e.g. "port:8080 svc:foo* ctr:bar"); rc 1 if any   (pure, unit-tested)
+# kind:name patterns, e.g. "port:8080 svc:foo* ctr:bar"); rc 1 if any. Never counted: Podman's network helpers, which
+# come and go with the containers that use them (aardvark-dns's port, netavark-firewalld-reload.service): a container
+# that stopped is reported as such.   (pure, unit-tested)
 fp_diff() {
     python3 -I -c 'import fnmatch, sys
 def load(p):
@@ -216,7 +219,8 @@ def load(p):
         elif f[0] == "http" and len(f) > 2: d["http"][f[1]] = f[2]
     return d
 b, a = load(sys.argv[1]), load(sys.argv[2])
-ign = sys.argv[3].split()
+ign = sys.argv[3].split() + ["svc:netavark-firewalld-reload.service"]
+b["port"] = {p: n for p, n in b["port"].items() if n != "aardvark-dns"}
 skip = lambda k, n: any(fnmatch.fnmatchcase(k + ":" + n, g) for g in ign)
 lost = []
 for p in sorted(b["port"], key=int):
