@@ -1,0 +1,20 @@
+Architectures: amd64
+Codename: stable
+Components: main
+Date: Mon, 21 Dec 2026 16:30:31 +0000
+Description: pve-patchpilot: safety-first unattended updates for Proxmox VE
+Label: pve-patchpilot
+Origin: pve-patchpilot
+Suite: stable
+MD5Sum:
+ 31927ae05dc7589c7599bb8688f7360c             1247 main/binary-amd64/Packages
+ 07550f7555b2ada60ab28f17498e6f14              781 main/binary-amd64/Packages.gz
+SHA1:
+ 35ac8fd41eb9dca3bcc04dedd6fd00253b86c93a             1247 main/binary-amd64/Packages
+ 2fffde15c6e8db15dfa392907ffc0916b04df32d              781 main/binary-amd64/Packages.gz
+SHA256:
+ d58ecf39c5be7a5e154042c94a6493192d5c7a004e0f2640fa59c86f00e727de             1247 main/binary-amd64/Packages
+ 2ce74ae57a95660bc74bde658d114ae28af47f3503cb58b76644374daa924348              781 main/binary-amd64/Packages.gz
+SHA512:
+ 111b63292c983eda0ccb876776e2240288003cea6f3819497adf08b6f85a98d82131a21e8bc329b69e9e09c697f01e6b47ce4d60ebbafe88ce4ae1f812ac3930             1247 main/binary-amd64/Packages
+ ddb36e641fcb678e65815a2254bae9c5beb3ae5a174a98a34b11e0ef3174904e0b5e6e83186e37d78e6624f933c034adcba579fcbfbb436f587ddbfe3d5d6af8              781 main/binary-amd64/Packages.gz
