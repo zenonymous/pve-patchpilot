@@ -27,6 +27,10 @@
 #            live guest has -> PARTIAL, a damaged backup -> FAIL; `backups` lists it
 #   docker : Docker image preflight with a private registry in the guest: a new image without the program its
 #            healthcheck runs is held (the other service is updated); accepted -> unhealthy -> rolled back; fixed -> updated
+#   qcow2  : VM with a qcow2 disk on file storage (E2E_FILE_STORAGES, default `dir` = a temporary dir storage; e.g.
+#            "dir nfs1" for an NFS storage too): PVE (qcow2-internal) snapshot, forced rollback, real update, `rollback`
+#   podman : Podman (rootful, podman.socket, docker-compose as the compose provider) in a Debian container with a
+#            private registry: a new image is pulled and started; an image that exits at start is rolled back
 #   vendor : vendor repo packages stay on their major (newest same-major version installed, the major held with a notice,
 #            pin gone afterwards, PKG_ALLOW_MAJOR lets it through, stopped-guest flow); a service whose binary the update
 #            replaced is restarted (RESTART_OUTDATED)
@@ -54,7 +58,7 @@ IMGDIR=${E2E_IMAGE_DIR:-/var/lib/vz/pp-e2e-img}
 IMGURL=${E2E_VM_IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/latest}
 IMGNAME=debian-13-genericcloud-amd64.qcow2
 NOTES="pve-patchpilot "
-KEEP=0 KEEP_TMPL=0 ONLY="debian,bisect,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor"
+KEEP=0 KEEP_TMPL=0 ONLY="debian,bisect,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman"
 while [ $# -gt 0 ]; do
     case $1 in
         --keep) KEEP=1 ;;
@@ -766,6 +770,90 @@ EOS
     okm "=0: nothing removed this time" '^compose /srv/gc: 1 container\(s\) on new image; $' "$(field "$RES" apps)"
     pct exec "$K" -- /usr/local/bin/ppgc-push ppgc 4; run "$K"
     ok  "=0, next update: one generation kept (3), the older one (2) removed" "4|3 4 o0 o1" "$(gcrun)|$(gcimg)"
+fi
+
+if want qcow2; then
+    Q=$((BASE + 11))
+    for fs in ${E2E_FILE_STORAGES:-dir}; do
+        ensure_dirstore   # snippets (cloud-init) live there in any case
+        [ "$fs" = dir ] && fs=$DIRSTORE
+        ftype=$(pvesm status --storage "$fs" 2>/dev/null | awk 'NR == 2 {print $2}')
+        [[ $ftype =~ ^(dir|nfs|cifs)$ ]] || { echo "E2E_FILE_STORAGES: $fs is not a dir/nfs/cifs storage ($ftype)" >&2; exit 1; }
+        say "qcow2 on $ftype storage $fs: VM $Q"
+        qm config "$Q" >/dev/null 2>&1 || pct config "$Q" >/dev/null 2>&1 && { echo "guest $Q already exists; refusing" >&2; exit 1; }
+        mkdir -p "$DIRPATH/snippets"
+        printf '%s\n' '#cloud-config' 'package_update: true' 'packages: [qemu-guest-agent]' \
+            'runcmd: [[systemctl, enable, --now, qemu-guest-agent]]' >"$DIRPATH/snippets/pp-e2e-ci.yaml"
+        [ -e "$IMGDIR" ] || IMG_DOWNLOADED=1
+        img=$(vm_image) || exit 1
+        qm create "$Q" --name pp-e2e-qcow2 --memory 2048 --cores 2 --ostype l26 --scsihw virtio-scsi-single \
+            --scsi0 "$fs:0,import-from=$img,format=qcow2" --ide2 "$fs:cloudinit,format=qcow2" --boot order=scsi0 \
+            --serial0 socket --vga serial0 --agent enabled=1 --net0 "virtio,bridge=$BRIDGE" --ipconfig0 ip=dhcp \
+            --cicustom "user=$DIRSTORE:snippets/pp-e2e-ci.yaml" --tags "patchpilot-e2e${EXTRA_TAGS:+;$EXTRA_TAGS}" >/dev/null 2>&1 ||
+            { echo "qm create $Q on $fs failed" >&2; exit 1; }
+        CREATED+=("$Q")
+        okm "disk is qcow2 on $fs"                   "^scsi0: $fs:$Q/vm-$Q-disk-[0-9]+\.qcow2" "$(qm config "$Q" | grep '^scsi0:')"
+        qm disk resize "$Q" scsi0 8G >/dev/null 2>&1
+        qm start "$Q" || exit 1
+        info "waiting for cloud-init to install the guest agent (up to 7.5 min)"
+        wait_agent "$Q" 90 || { echo "guest agent never came up in VM $Q" >&2; exit 1; }
+        for _ in $(seq 1 30); do [ "$(vmx "$Q" 'cloud-init status 2>/dev/null | grep -c done')" = 1 ] && break; sleep 5; done
+        pre=$(vm_pkgsum "$Q")
+        run "$Q" --simulate-health-failure
+        ok  "$ftype: forced failure -> rolled-back (PVE snapshot, no vzdump)" "rolled-back|" "$(field "$RES" status)|$(field "$RES" snap | grep -o ':backup/')"
+        wait_agent "$Q" 24
+        ok  "$ftype: package set identical after rollback" "$pre" "$(vm_pkgsum "$Q")"
+        run "$Q"
+        okm "$ftype: real update -> updated|ok"      '^(updated|ok)$' "$(field "$RES" status)"
+        vmx "$Q" 'echo after-update > /root/e2e-marker; sync' >/dev/null
+        pp rollback "$Q" --yes >"$W/rollback-qcow2.log" 2>&1; rc=$?
+        ok  "$ftype: rollback command rc 0"          "0" "$rc"
+        wait_agent "$Q" 24
+        ok  "$ftype: marker gone after rollback"     "" "$(vmx "$Q" 'cat /root/e2e-marker 2>/dev/null')"
+        run "$Q"; run "$Q"
+        ok  "$ftype: retention: at most KEEP_SNAPSHOTS=2" "2" "$(qm listsnapshot "$Q" | grep -oE 'patchpilot-[0-9]{8}-[0-9]{4}(-[0-9]+)?' | sort -u | wc -l)"
+        qm stop "$Q" >/dev/null 2>&1; qm destroy "$Q" --purge --destroy-unreferenced-disks 1 >/dev/null 2>&1
+        ok  "$ftype: VM and its qcow2 removed"       "0" "$(pvesm list "$fs" --vmid "$Q" 2>/dev/null | awk 'NR > 1' | wc -l)"
+    done
+fi
+
+if want podman; then
+    P=$((BASE + 12))
+    say "podman compose app: CT $P"
+    mkct "$P" 'debian-13-standard' pp-e2e-podman "$STORAGE" 8
+    pct set "$P" --features nesting=1,keyctl=1 >/dev/null && pct reboot "$P" >/dev/null 2>&1; sleep 8
+    pct exec "$P" -- sh -c 'DEBIAN_FRONTEND=noninteractive apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq install -y podman docker-compose >/dev/null 2>&1' ||
+        info "podman install failed"
+    # Podman's Docker API on the usual socket; a registry inside the guest (insecure, local only); two app images
+    pct exec "$P" -- bash -c '
+        set -e; systemctl enable --now podman.socket >/dev/null 2>&1
+        printf "[[registry]]\nlocation = \"localhost:5000\"\ninsecure = true\n" >/etc/containers/registries.conf.d/pp-e2e.conf
+        podman run -d --restart=always -p 127.0.0.1:5000:5000 --name reg docker.io/library/registry:2 >/dev/null
+        for v in 1 2; do mkdir -p /srv/b$v
+            printf "FROM docker.io/library/busybox:1.36\nLABEL v=$v\nCMD [\"httpd\",\"-f\",\"-p\",\"3000\"]\n" >/srv/b$v/Dockerfile
+            podman build -q -t localhost:5000/ppapp:v$v /srv/b$v >/dev/null; done
+        mkdir -p /srv/b3; printf "FROM docker.io/library/busybox:1.36\nLABEL v=3\nCMD [\"false\"]\n" >/srv/b3/Dockerfile   # exits at start
+        podman build -q -t localhost:5000/ppapp:v3 /srv/b3 >/dev/null
+        podman tag localhost:5000/ppapp:v1 localhost:5000/ppapp:latest; podman push -q localhost:5000/ppapp:latest
+        mkdir -p /srv/app; printf "services:\n  app:\n    image: localhost:5000/ppapp:latest\n    restart: unless-stopped\n" >/srv/app/compose.yaml
+        cd /srv/app && DOCKER_HOST=unix:///run/podman/podman.sock docker-compose up -d 2>&1 | tail -n 3' || info "podman setup failed"
+    sleep 10
+    pimg() { pct exec "$P" -- sh -c 'podman ps -a --filter label=com.docker.compose.service=app --format "{{.Image}} {{.State}}" | head -n 1 |
+        { read -r i s; echo "$(podman image inspect -f "{{index .Config.Labels \"v\"}}" "$i" 2>/dev/null) $s"; }'; }
+    ok  "setup: app v1 running under Podman"    "1 running" "$(pimg)"
+    disc=$(pp discover --guest "$P" 2>&1)
+    okm "discover sees the compose app"        'compose:/srv/app' "$disc"
+    okm "discover names the engine"            'containers: Podman' "$disc"
+    printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\n' >"$W/conf/guests.d/$P.conf"
+    pct exec "$P" -- sh -c 'podman tag localhost:5000/ppapp:v2 localhost:5000/ppapp:latest && podman push -q localhost:5000/ppapp:latest'
+    run "$P"
+    ok  "new image -> updated"                  "updated" "$(field "$RES" status)"
+    okm "apps: one container on a new image"    'compose /srv/app: 1 container\(s\) on new image' "$(field "$RES" apps)"
+    ok  "app on v2, running"                    "2 running" "$(sleep 5; pimg)"
+    pct exec "$P" -- sh -c 'podman tag localhost:5000/ppapp:v3 localhost:5000/ppapp:latest && podman push -q localhost:5000/ppapp:latest'
+    run "$P"
+    ok  "image that exits at start -> rolled back" "rolled-back" "$(field "$RES" status)"
+    ok  "after rollback: app on v2, running"    "2 running" "$(sleep 10; pimg)"
 fi
 
 if want vendor; then

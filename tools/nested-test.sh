@@ -1,10 +1,11 @@
 #!/bin/bash
 # tools/nested-test.sh -- real-host tests in a throwaway nested Proxmox VE VM.
 #
-#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | ext4) into a new test VM from an auto-install ISO,
+#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | zfs-mirror | ext4) into a new test VM from an auto-install ISO,
 #                                    switch it to the no-subscription repo, upgrade, snapshot `clean-install`
 #   nested-test.sh prepare           copy THIS checkout into it, install, add test guests, snapshot `prepared`
-#   nested-test.sh run SUITE...      unit | host | e2e:SCENARIOS (e.g. e2e:debian,rehearse); reports in NT_OUT
+#   nested-test.sh run SUITE...      unit | host | e2e:SCENARIOS (e.g. e2e:debian,rehearse); reports in NT_OUT.
+#                                    e2e:...qcow2... also runs on a loopback NFS storage, added for the run only
 #   nested-test.sh ssh [CMD]         a shell (or CMD) in the test VM
 #   nested-test.sh status | destroy
 #
@@ -141,7 +142,7 @@ trap serial_stop EXIT
 
 # ---------- build ----------
 answer() { # LAYOUT PASSWORD PUBKEY -> answer.toml for the automated installer
-    local fs=$1
+    local fs=${1%-mirror} disks='"sda"'; [ "$1" = zfs-mirror ] && disks='"sda", "sdb"' 
     cat <<EOF
 [global]
 keyboard = "en-us"
@@ -162,9 +163,10 @@ filter.ID_NET_NAME = "en*"
 
 [disk-setup]
 filesystem = "$fs"
-disk-list = ["sda"]
+disk-list = [$disks]
 EOF
-    [ "$fs" = zfs ] && echo 'zfs.raid = "raid0"'
+    [ "$1" = zfs ] && echo 'zfs.raid = "raid0"'
+    [ "$1" = zfs-mirror ] && echo 'zfs.raid = "raid1"'      # two ESPs kept in sync by proxmox-boot-tool
     [ "$fs" = ext4 ] && echo 'lvm.minfree = 16'      # free space in the VG: the host root snapshot needs it
     return 0
 }
@@ -180,7 +182,8 @@ iso_upload() { # LOCAL-FILE NAME
 iso_present() { api get "/nodes/$NODE/storage/$NT_ISO_STORAGE/content" content=iso | grep -q "\"$NT_ISO_STORAGE:iso/$1\""; }
 
 build() {
-    local layout=$1; [[ $layout =~ ^(zfs|ext4)$ ]] || die "LAYOUT is zfs or ext4"
+    local layout=$1 disk2=(); [[ $layout =~ ^(zfs|zfs-mirror|ext4)$ ]] || die "LAYOUT is zfs, zfs-mirror or ext4"
+    [ "$layout" = zfs-mirror ] && disk2=(scsi1="$NT_STORAGE:$NT_DISK_GB,discard=on")
     need proxmox-auto-install-assistant curl ssh python3
     [ -n "${NT_IP:-}" ] && [ -n "${NT_GW:-}" ] && [ -n "${NT_DNS:-}" ] || die "NT_IP, NT_GW and NT_DNS must be set (see $CONF)"
     [ -r "$NT_SSH_KEY.pub" ] || die "no public key $NT_SSH_KEY.pub"
@@ -213,7 +216,7 @@ build() {
     task create "$Q/config" name="pp-nested-$layout" \
         tags="$(printf '%s' "$TAG;$NT_TAGS" | sed 's/;$//')" ostype=l26 machine=q35 bios=ovmf \
         efidisk0="$NT_STORAGE:1,efitype=4m,pre-enrolled-keys=0" cpu=host cores="$NT_CORES" memory="$NT_MEM" \
-        scsihw=virtio-scsi-single scsi0="$NT_STORAGE:$NT_DISK_GB,discard=on" net0="virtio,bridge=$NT_BRIDGE" \
+        scsihw=virtio-scsi-single scsi0="$NT_STORAGE:$NT_DISK_GB,discard=on" "${disk2[@]}" net0="virtio,bridge=$NT_BRIDGE" \
         serial0=socket ide2="$NT_ISO_STORAGE:iso/$name,media=cdrom" boot="order=scsi0;ide2" onboot=0 \
         description="Throwaway nested PVE for pve-patchpilot tests (tools/nested-test.sh). Safe to destroy." || die "could not configure VM $VMID"
     rm -f "$KH"; vm_start; serial_start install
@@ -233,7 +236,7 @@ printf 'Types: deb\nURIs: http://download.proxmox.com/debian/pve\nSuites: %s\nCo
 apt-get -q update >/dev/null
 apt-get -q -y -o Dpkg::Options::=--force-confold full-upgrade >/dev/null
 apt-get -q -y install git make shellcheck python3 bc curl efibootmgr jq rsync socat >/dev/null
-if [ "$LAYOUT" = zfs ]; then
+if [ "${LAYOUT%-mirror}" = zfs ]; then
     grep -q console=ttyS0 /etc/kernel/cmdline || sed -i 's/$/ console=ttyS0,115200 console=tty0/' /etc/kernel/cmdline
     proxmox-boot-tool refresh >/dev/null 2>&1
 else
@@ -286,6 +289,28 @@ EOS
     log "prepared: $(on 'cd /root/pve-patchpilot && git log --oneline -1')"
 }
 
+# ---------- NFS for the qcow2 scenario: a loopback export, only while e2e runs (a hard NFS mount whose server stops
+# first can hang a reboot, so it never stays for the host tests) ----------
+NFS_STORE=pp-nfs
+nfs_on() {
+    on "S=$NFS_STORE bash -s" <<'EOS'
+set -e
+command -v exportfs >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get -q -y install nfs-kernel-server >/dev/null
+mkdir -p /srv/pp-nfs
+grep -q '^/srv/pp-nfs ' /etc/exports 2>/dev/null || echo '/srv/pp-nfs 127.0.0.1(rw,sync,no_root_squash,no_subtree_check)' >>/etc/exports
+systemctl enable --now nfs-server >/dev/null 2>&1; exportfs -ra
+pvesm status --storage "$S" >/dev/null 2>&1 || pvesm add nfs "$S" --server 127.0.0.1 --export /srv/pp-nfs --content images,rootdir --options vers=4.2
+for _ in $(seq 1 30); do pvesm status --storage "$S" 2>/dev/null | awk 'NR == 2 {print $3}' | grep -qx active && exit 0; sleep 2; done
+echo "storage $S not active" >&2; exit 1
+EOS
+}
+nfs_off() {
+    on "S=$NFS_STORE bash -s" <<'EOS' || true
+pvesm remove "$S" 2>/dev/null; umount -f -l "/mnt/pve/$S" 2>/dev/null
+sed -i '\#^/srv/pp-nfs #d' /etc/exports; exportfs -ra; systemctl disable --now nfs-server >/dev/null 2>&1; rm -rf /srv/pp-nfs
+EOS
+}
+
 # ---------- run ----------
 RESULTS=()
 result() { RESULTS+=("$1 $2"); log "$1: $2"; }
@@ -328,10 +353,12 @@ run() {
                     host_test kernel-trial "pve-patchpilot host --test-kernel-trial" /var/lib/pve-patchpilot/kernel-test-report.txt || rc=1
                 else result kernel-trial "skipped: only one kernel installed"; fi ;;
             e2e:*)
-                local sc=${s#e2e:} gst lg; lg=$NT_OUT/e2e-${sc//,/-}.log; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
-                if on "cd /root/pve-patchpilot && E2E_STORAGE=$gst tests/e2e.sh --only $sc" >"$lg" 2>&1; then
+                local sc=${s#e2e:} gst lg fst=""; lg=$NT_OUT/e2e-${sc//,/-}.log; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
+                if [[ ,$sc, == *,qcow2,* ]]; then nfs_on && fst="dir $NFS_STORE" || { result "e2e $sc" "FAILED: NFS setup"; rc=1; continue; }; fi
+                if on "cd /root/pve-patchpilot && E2E_STORAGE=$gst E2E_FILE_STORAGES='$fst' tests/e2e.sh --only $sc" >"$lg" 2>&1; then
                     result "e2e $sc" "passed ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1))"
-                else result "e2e $sc" "FAILED ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1); log: $lg)"; rc=1; fi ;;
+                else result "e2e $sc" "FAILED ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1); log: $lg)"; rc=1; fi
+                [ -z "$fst" ] || nfs_off ;;
             *) die "unknown suite: $s" ;;
         esac
     done
