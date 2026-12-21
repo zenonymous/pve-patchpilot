@@ -95,6 +95,8 @@ discover_guest() { # id -> draft on stdout
     if gsh "$id" 'command -v docker >/dev/null 2>&1'; then
         COMPOSE_ENGINE_ID=""
         if compose_check "$id"; then [[ $COMPOSE_ENGINE == podman* ]] && notes+=("containers: Podman (compose provider docker-compose via podman.socket)")
+            [[ $COMPOSE_ENGINE == podman* ]] && ! gsh "$id" 'systemctl is-enabled podman-restart.service' >/dev/null 2>&1 &&
+                notes+=("Podman starts containers after a reboot only with podman-restart.service, and only those with restart: always: systemctl enable podman-restart.service (until then, a reboot to load updated code is skipped)")
         else notes+=("compose apps can't be updated here: $COMPOSE_WHY"); fi
         while IFS=$'\t' read -r pname pfile pstatus; do
             [ -z "$pname" ] && continue

@@ -3,8 +3,11 @@
 Reference for the guest and host pipelines and every setting. For the guarantees and limits in plain words see
 [safety-model.md](safety-model.md).
 
-Code: `bin/pve-patchpilot` (dispatcher) runs `lib/pve-patchpilot/guests.sh` (guests, status, rollback), `host.sh` and
-`discover.sh`; all source `common.sh` (defaults, config loading, notifications, locking, pool guards). `pinplan.py` decides
+Code: `bin/pve-patchpilot` (dispatcher) runs `lib/pve-patchpilot/guests.sh` (the run: `process_guest` and `main`),
+`host.sh` and `discover.sh`; all source `common.sh` (defaults, config loading, notifications, locking, pool guards).
+`guests.sh` sources one file per part of a guest run: `gexec.sh` (commands in guests, the Podman shim), `checks.sh`
+(health, data canaries, fingerprint), `evidence.sh` (evidence, Notes status), `updates.sh` (OS and app updates),
+`vzdump.sh`, `bisect.sh`, `rehearse.sh`, and `commands.sh` (status, rollback, inspect, quarantine). `pinplan.py` decides
 version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for `discover`.
 
 ## Guest pipeline (`process_guest`, runs in a subshell per guest)

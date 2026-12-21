@@ -391,6 +391,8 @@ eq "pve templates: admin edits kept" "custom" "$(cat "$PP_PVE_DIR/notification-t
 echo "== status / rollback subcommands"
 F=$HERE/fixtures/status
 SNAPJ=$(conf_snapshots <"$F/196.conf")
+eq "snaps_newer: the two after the first, oldest first" "patchpilot-20261130-1001 manual-keep" "$(snaps_newer patchpilot-20261130-1000 <<<"$SNAPJ" | paste -sd' ')"
+eq "snaps_newer: newest / unknown name / bad JSON -> nothing" "||" "$(snaps_newer manual-keep <<<"$SNAPJ")|$(snaps_newer nope <<<"$SNAPJ")|$(snaps_newer x <<<"garbage")"
 eq "conf_snapshots" '[{"name": "patchpilot-20261130-1000", "snaptime": 1796030562}, {"name": "patchpilot-20261130-1001", "snaptime": 1796030624}, {"name": "manual-keep", "snaptime": 1796030625}]' "$SNAPJ"
 BK='[{"volid":"local:backup/b-new","vmid":196,"content":"backup","notes":"pve-patchpilot rbtest","ctime":1796030800},
      {"volid":"local:backup/b-mine","vmid":196,"content":"backup","notes":"my own backup","ctime":1796030900},
@@ -518,6 +520,11 @@ sed -i 's/^http 8096 5xx/http 8096 none/' "$FA"
 eq "fp_diff: web answered before, no answer now" "web on port 8096 answered before, now no answer" "$(fp_diff "$FB" "$FA")"
 printf 'port 22 sshd any\n' >"$FA"
 eq "fp_diff: FINGERPRINT_IGNORE patterns" "0|" "$(o=$(FINGERPRINT_IGNORE='port:8096 port:5432 svc:* ctr:ap?' fp_diff "$FB" "$FA"); echo "$?|$o")"
+printf 'port 22 sshd any\nport 53 aardvark-dns any\nport 5000 conmon any\nsvc netavark-firewalld-reload.service\nctr reg\n' >"$FB"
+printf 'port 22 sshd any\n' >"$FA"
+eq "fp_diff: Podman's network helpers are not counted, the container and its port are" \
+   "port 5000 (conmon) no longer listening;container reg no longer running" "$(fp_diff "$FB" "$FA" | paste -sd';')"
+printf 'port 22 sshd any\nport 8096 webapp any\nport 5432 postgres lo\nsvc ssh.service\nsvc webapp.service\nctr app\nhttp 8096 ok\nhttp 22 none\n' >"$FB"
 eq "fp_summary" "3 ports, 2 services, 1 containers, 2 web" "$(fp_summary "$FB")"
 eq "fp_ok_web_ports" "8096" "$(fp_ok_web_ports "$FB")"
 rm -f "$FB" "$FA"
@@ -566,6 +573,7 @@ eq "compose: exited with an error is bad"         "migrate=exited/none |1" "$(ch
 eq "compose: running but unhealthy is bad"        "web=running/unhealthy |1" "$(chf '/web running unhealthy 0\n')"
 eq "compose: restarting is bad"                   "web=restarting/none |1" "$(chf '/web restarting none 137\n')"
 eq "compose: ignored names skipped"               "|0" "$(chf '/dash running unhealthy 0\n' dash)"
+eq "compose: Podman names (no leading /) kept whole" "app-app-1=exited/none |1" "$(chf 'app-app-1 exited none 1\n')"
 eq "pinned kernel: none"            "" "$(printf 'Manually selected kernels:\nNone.\n\nAutomatically selected kernels:\n6.17.13-21-pve\n7.0.14-31-pve\n' | pinned_kernel)"
 eq "pinned kernel: on the next line" "6.8.12-4-pve" "$(printf 'Manually selected kernels:\nNone.\n\nAutomatically selected kernels:\n6.8.12-4-pve\n6.11.0-1-pve\n\nPinned kernel:\n6.8.12-4-pve\n' | pinned_kernel)"
 eq "pinned kernel: on the same line" "6.8.12-4-pve" "$(printf 'Pinned kernel: 6.8.12-4-pve\n' | pinned_kernel)"
@@ -582,6 +590,14 @@ km() { ( curl() { local a; for a in "$@"; do [[ $a == msg=* ]] && printf '%s' "$
 eq "kuma ping msg: first line only"  "title-line" "$(km "title-line"$'\n'"$(printf 'x%.0s' {1..20000})")"
 eq "kuma ping msg: max 200 chars"    "200" "$(km "$(printf 'y%.0s' {1..500})" | wc -c)"
 mkdir -p "$PP_PVE_DIR/lxc"; cp "$PP_FIXTURES/status/196.conf" "$PP_PVE_DIR/lxc/196.conf"
+# rollback on ZFS (CT 102 has a disk on zfs1) to an older snapshot: explained before PVE would fail; newest still works
+cp "$PP_FIXTURES/status/196.conf" "$PP_PVE_DIR/lxc/102.conf"
+ZR=$(cmd_rollback 102 patchpilot-20261130-1000 --dry-run 2>&1); zrc=$?
+eq "rollback ZFS older snapshot: refused, names the newer ones and the fix" "1|1|1" \
+   "$zrc|$(grep -c 'newer ones: patchpilot-20261130-1001 manual-keep' <<<"$ZR")|$(grep -c 'pct delsnapshot 102 patchpilot-20261130-1001; pct delsnapshot 102 manual-keep' <<<"$ZR")"
+eq "rollback ZFS newest snapshot: allowed" "0|1" "$(cmd_rollback 102 manual-keep --dry-run >/dev/null 2>&1; echo $?)|$(cmd_rollback 102 manual-keep --dry-run 2>&1 | grep -c 'dry-run: nothing done')"
+eq "rollback LVM-thin older snapshot: no ZFS refusal" "0" "$(cmd_rollback 196 patchpilot-20261130-1000 --dry-run 2>&1 | grep -c 'newest snapshot')"
+rm -f "$PP_PVE_DIR/lxc/102.conf"
 eq "snapshot names: exact list from the config" "patchpilot-20261130-1000 patchpilot-20261130-1001 manual-keep" "$(snapshot_names 196 | paste -sd' ')"
 eq "snapshot names: a word from a description is not a snapshot" "1" "$(snapshot_names 196 | grep -qFx -- snapshot; echo $?)"
 rm -f "$PP_PVE_DIR/lxc/196.conf"
@@ -751,6 +767,19 @@ eq "auto: dbus, but a container without restart policy -> no reboot, units only,
    "$(ro auto "$SD" '281\tdbus-daemon\tdbus.service\t/usr/lib/libexpat.so.1 \n@@systemd\n' 'container web (no restart policy)\n')"
 eq "auto: still old code after restart, but a hand-started service -> no reboot" "restart webapp.service|webapp.service; still old code: webapp.service" \
    "$(ro auto "$SV" "$SV" 'service foo.service (started by hand)\n')"
+# REBOOT_LOSES_SH itself, against a stub docker (Docker or Podman) and systemctl
+rl() { # ENGINE PODMAN-RESTART(enabled|disabled) -> what a reboot would lose
+    local d; d=$(mktemp -d)
+    printf '#!/bin/sh\ncase $1 in --version) [ "%s" = podman ] && echo "podman version 5.4.2" || echo "Docker version 27.5.1" ;;\n ps) printf "c1\\nc2\\nc3\\n" ;;\n inspect) case $4 in c1) echo "/web always" ;; c2) echo "/job no" ;; *) echo "/app unless-stopped" ;; esac ;;\nesac\n' "$1" >"$d/docker"
+    printf '#!/bin/sh\ncase $1 in is-enabled) [ "$2" = podman-restart.service ] && [ "%s" = enabled ] && exit 0; exit 1 ;;\n cat) printf "[Service]\\nExecStart=/usr/bin/podman $LOGGING start --all --filter restart-policy=always\\n" ;; esac\nexit 0\n' "$2" >"$d/systemctl"
+    chmod +x "$d/docker" "$d/systemctl"
+    PATH=$d:$PATH bash -c "$REBOOT_LOSES_SH" | grep container | paste -sd'|'; rm -rf "$d"
+}
+eq "reboot loses: Docker -> only the container without a restart policy" "container job (no restart policy)" "$(rl docker disabled)"
+eq "reboot loses: Podman without podman-restart.service -> every container" \
+   "container web (Podman without podman-restart.service enabled)|container job (no restart policy)|container app (Podman without podman-restart.service enabled)" "$(rl podman disabled)"
+eq "reboot loses: Podman with podman-restart.service (always only) -> unless-stopped is lost too" \
+   "container job (no restart policy)|container app (restart: unless-stopped; podman-restart.service starts only: always)" "$(rl podman enabled)"
 eq "config: RESTART_OUTDATED per guest, values checked" "RESTART_OUTDATED=units|L1: RESTART_OUTDATED must be one of auto|units|off, got 'sometimes'" \
    "$(cf guest 'RESTART_OUTDATED=units')|$(cf guest 'RESTART_OUTDATED=sometimes')"
 

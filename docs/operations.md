@@ -144,7 +144,14 @@ Podman's API socket. That needs **docker-compose as Podman's compose provider** 
 # in the guest (Fedora/Alma/Rocky: dnf; Debian/Ubuntu: apt install docker-compose or the docker-compose-plugin)
 dnf install docker-compose
 systemctl enable --now podman.socket
+systemctl enable podman-restart.service     # containers come back after a reboot (and after a rollback)
 ```
+
+Unlike Docker, Podman has no daemon that restarts containers at boot: only `podman-restart.service` does, and only
+those with `restart: always` (Podman 5.4; `unless-stopped` and `on-failure` containers stay down). A rollback restarts
+the guest, and so may an update that leaves old code running (`RESTART_OUTDATED=auto`): pve-patchpilot skips that
+reboot (restarts services instead, and reports it) when a running container would not come back, and `discover`
+says when `podman-restart.service` is off. Use `restart: always` for apps that must survive a reboot.
 
 `podman-compose` is not enough: it lacks `compose ls`, `ps -a`, `pull -q` and `config --format json`, which project
 discovery, the image preflight and old-image cleanup rely on. A guest using it gets a notice and its compose apps are
