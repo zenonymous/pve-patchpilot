@@ -17,8 +17,8 @@ What pve-patchpilot supports, what has been tested, and what it refuses or skips
 | Single node | ✅ tested | |
 | Cluster node | 🟡 per-node mode, opt-in (`ALLOW_CLUSTER=1` / `--allow-cluster`) | each node updates itself and its own guests; HA-managed guests are skipped; a reboot needs quorum without the node and a cluster-wide lock, so nodes reboot one at a time. No real-cluster run yet. See [cluster.md](cluster.md) |
 | Weekly host `full-upgrade` | ✅ tested | never a PVE major (that is detected and reported) |
-| Host root snapshot + automatic rollback | ✅ root on LVM, ext4 install (nested PVE 9.3.1, 2026-12-20); 🟡 xfs install; ✅ ZFS root with systemd-boot via `proxmox-boot-tool` (nested PVE 9.3.1, ZFS RAID0, one EFI partition, 2026-12-20); self-test: `host --test-root-snapshot all` | LVM: needs free space in the volume group and no separate `/boot`. ZFS: the root dataset only (guest disks and `/var/lib/vz` are untouched), pool below 90 % full; refused with GRUB under `proxmox-boot-tool` (Secure Boot, legacy BIOS), an encrypted root or child datasets under the root. Btrfs root: no snapshot (the upgrade still runs, with the post-boot check, but without automatic rollback) |
-| Kernel trial (new kernel booted once first) | ✅ UEFI + GRUB (ext4 install, nested PVE 9.3.1, 2026-12-20); ✅ systemd-boot via `proxmox-boot-tool` (ZFS-root install, nested PVE 9.3.1, 2026-12-20); self-test: `host --test-kernel-trial` | one-time setup: `host --setup-kernel-trial` (with `proxmox-boot-tool` it adds `panic=30` to `/etc/kernel/cmdline`). GRUB under `proxmox-boot-tool`, legacy BIOS: not available |
+| Host root snapshot + automatic rollback | ✅ root on LVM, ext4 install (nested PVE 9.3.1, 2026-12-20); 🟡 xfs install; ✅ ZFS root with systemd-boot via `proxmox-boot-tool` (nested PVE 9.3.1, ZFS RAID0, one EFI partition, 2026-12-20; ZFS mirror, two EFI partitions, 2026-12-21); self-test: `host --test-root-snapshot all` | LVM: needs free space in the volume group and no separate `/boot`. ZFS: the root dataset only (guest disks and `/var/lib/vz` are untouched), pool below 90 % full; refused with GRUB under `proxmox-boot-tool` (Secure Boot, legacy BIOS), an encrypted root or child datasets under the root. Btrfs root: no snapshot (the upgrade still runs, with the post-boot check, but without automatic rollback) |
+| Kernel trial (new kernel booted once first) | ✅ UEFI + GRUB (ext4 install, nested PVE 9.3.1, 2026-12-20); ✅ systemd-boot via `proxmox-boot-tool` (ZFS-root install, nested PVE 9.3.1, 2026-12-20; ZFS mirror: the one-time entry on both EFI partitions, 2026-12-21); self-test: `host --test-kernel-trial` | one-time setup: `host --setup-kernel-trial` (with `proxmox-boot-tool` it adds `panic=30` to `/etc/kernel/cmdline`). GRUB under `proxmox-boot-tool`, legacy BIOS: not available |
 
 ## Guest storage
 
@@ -27,7 +27,7 @@ What pve-patchpilot supports, what has been tested, and what it refuses or skips
 | LVM-thin | ✅ tested | ✅ data + metadata | ✅ tested |
 | ZFS (zfspool) | ✅ containers and VMs: e2e on `local-zfs` (nested PVE 9.3.1, 2026-12-20); rollback to the newest restore point only (a PVE limit) | ✅ zpool capacity | ✅ `zfs clone` of the snapshot (e2e `rehearse`) |
 | Ceph RBD | 🟡 should work (PVE snapshots) | 🟡 `pvesm status` usage (`STORAGE_MAX_PCT`) | ⛔ |
-| qcow2 on directory / NFS / CIFS | 🟡 should work (PVE snapshots) | 🟡 `pvesm status` usage (`STORAGE_MAX_PCT`) | ⛔ |
+| qcow2 on directory / NFS / CIFS | ✅ VMs on directory and NFS 4.2: e2e `qcow2` (nested PVE 9.3.1, 2026-12-21); 🟡 CIFS; containers can't snapshot there (vzdump instead) | 🟡 `pvesm status` usage (`STORAGE_MAX_PCT`) | ⛔ |
 | Raw on directory, LVM (thick), other non-snapshot storage | ⚠️ vzdump backup to `VZDUMP_STORAGE` instead (a Proxmox Backup Server storage works); rollback is manual (the restore command is reported) | 🟡 `pvesm status` usage (`STORAGE_MAX_PCT`) | ⛔ |
 
 `pve-patchpilot doctor` says per guest whether PVE can snapshot its storage.
@@ -53,7 +53,7 @@ What pve-patchpilot supports, what has been tested, and what it refuses or skips
 | Version pins in a compose `.env` (`pin:...`, Immich preset) | 🟡 unit-tested |
 | community-scripts helper apps (`helper`) | 🟡 unit-tested against real script formats |
 | Pi-hole (`pihole`) | 🟡 unit-tested |
-| Podman (rootful) with docker-compose as its compose provider and `podman.socket` on | 🟡 checked against real Podman 6.2 in a container; no e2e yet |
+| Podman (rootful) with docker-compose as its compose provider and `podman.socket` on | ✅ e2e `podman`: Podman 5.4 in a Debian 13 container (nested PVE 9.3.1, 2026-12-21): discover, update, rollback of an image that exits. Enable `podman-restart.service` and use `restart: always`, or containers stay down after a reboot or rollback |
 | podman-compose, Quadlet, `podman auto-update` | ⛔ podman-compose: a notice, compose apps skipped; Quadlet / auto-update units: health-checked, not updated |
 | Docker without Compose, Snap, Flatpak | ⛔ not handled (OS packages around them are) |
 
