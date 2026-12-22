@@ -218,6 +218,7 @@ a good backup updates it. `BACKUP_GATE_VERIFIED=1` also requires that backup to 
 only a Proxmox Backup Server does (set up a verify job there). `doctor` lists the guests the gate would stop tonight;
 `pve-patchpilot backups` marks verified backups and warns about failed ones. Notify-only guests are not gated (they
 aren't changed). Typical: nightly backups at 01:00, updates at 03:00, `BACKUP_GATE_DAYS=1`.
+Tested against a real Backup Server (4.2, nested): no backup, not verified yet, verified, and damaged backups.
 
 ## Away mode
 `pve-patchpilot away 2026-12-20..2027-01-04` (or `away until 2027-01-04`; the second date is the day you're back):
