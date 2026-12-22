@@ -1138,6 +1138,14 @@ eq "guest_locked_keys: only volumes whose key is unavailable, with their encrypt
        zfs() { case "$5 $6" in "keystatus tank/enc/"*) echo unavailable ;; "keystatus rpool/plain/"*) echo - ;; "keystatus rpool/data/"*) echo unavailable ;;
                "encryptionroot tank/"*) echo tank/enc ;; "encryptionroot rpool/"*) echo rpool/data ;; esac; }
        l=$(guest_locked_keys 100); printf '%s|%s|%s' "$(head -n 1 <<<"$l")" "$(head -n 1 <<<"$l" | key_roots)" "$(paste -sd, <<<"$l")" )"
+eq "guest_locked_keys: linked clone, bind mount and directory storage on a locked dataset; a loaded child dataset is fine" \
+   "tank/enc/vm-101-disk-0 (key of tank/enc not loaded),tank/nas/media (key of tank/nas not loaded),tank/vms (key of tank/vms not loaded)" \
+   "$( g_cfg() { printf 'scsi0: enc:base-100-disk-0/vm-101-disk-0,size=8G\nmp0: /tank/nas/media/films,mp=/m\nmp1: /tank/nas/open/x,mp=/o\nmp2: /tank/nasty,mp=/n\nscsi1: vms:101/vm-101-disk-1.qcow2,size=1G\nscsi2: lvm:vm-101-disk-2\n'; }
+       zfs_storage_dataset() { [ "$1" = enc ] && echo tank/enc; }; storage_dir() { [ "$1" = vms ] && echo /tank/vms; }
+       zfs() { case $1 in list) printf '%s\t%s\t%s\t%s\n' tank /tank - - tank/nas /tank/nas unavailable tank/nas tank/nas/media /tank/nas/media unavailable tank/nas \
+                                    tank/nas/open /tank/nas/open available tank/nas/open tank/vms /tank/vms unavailable tank/vms ;;
+               *) case "$5 $6" in "keystatus tank/enc/vm-101-disk-0") echo unavailable ;; "encryptionroot tank/enc/vm-101-disk-0") echo tank/enc ;; esac ;; esac; }
+       guest_locked_keys 101 | paste -sd, )"
 eq "key_roots: unique, space-separated" "a/b c/d" "$(printf 'x (key of c/d not loaded)\ny (key of a/b not loaded)\nz (key of c/d not loaded)\n' | key_roots)"
 eq "cmdline_panic keeps a panic="  "root=x panic=10" "$(echo 'root=x panic=10' | cmdline_panic)"
 eq "sdboot entry" "title    T|version  7.0.1-1-pve|options  root=x|linux    /a|initrd   /b" "$(sdboot_entry T 7.0.1-1-pve root=x /a /b | paste -sd'|')"

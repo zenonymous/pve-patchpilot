@@ -847,10 +847,11 @@ elif [ "$npk" -gt 0 ]; then title="pve host: $npk package(s) $([ "$DRY_RUN" = 1 
 do_reboot=0
 if [ "$need_reboot" = 1 ]; then
     if [ "$rc" -ne 0 ]; then body+="reboot needed ($why) but SKIPPED because the update failed"$'\n'
-    elif [ "$HOST_REBOOT" != 1 ]; then body+="reboot needed ($why); HOST_REBOOT=0, reboot manually"$'\n'
+    elif [ "$HOST_REBOOT" != 1 ]; then body+="reboot needed ($why); HOST_REBOOT=0, reboot manually"$'\n'; by_hand=1
     elif root_unlock_prompt; then
         body+="reboot needed ($why), NOT done: $UNLOCK_WHY, so an automatic reboot would wait there. Reboot by hand when you can type it (ROOT_UNLOCK_UNATTENDED=1 if it unlocks by itself)"$'\n'
-        [ "$prio" = low ] && prio=default
+        [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback"$'\n'
+        [ "$prio" = low ] && prio=default; by_hand=1
     elif ! busy_wait; then
         body+="reboot needed ($why) but a vzdump backup was still running after ${REBOOT_BUSY_WAIT_MIN:-60} min; deferred to next run"$'\n'
         [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback (the kernel trial still applies)"$'\n'
@@ -882,6 +883,11 @@ ping_send "$PING_URL_HOST" "$([ $rc -eq 0 ] && echo success || echo fail)" "$tit
 
 # the root snapshot is only kept across a reboot we check afterwards; otherwise it would just slow down writes
 if [ "${snapped:-0}" = 1 ] && [ "${upgraded:-0}" = 1 ] && [ "$do_reboot" != 1 ]; then host_snap_drop "no reboot to check"; fi
+# a reboot by hand has no trial boot: with the trial's setup the old kernel is the saved default and would boot again
+if [ "${by_hand:-0}" = 1 ] && [ "$DRY_RUN" != 1 ] && [ "$target_k" != "$running_k" ] && { [ -e "$KT_DROPIN" ] || [ -n "$(kt_get OWN_PIN)" ]; }; then
+    if kt_set_default "$target_k"; then log "reboot by hand: $target_k is now the default kernel (no trial boot)"
+    else log "WARN: could not make $target_k the default; a reboot by hand would boot $running_k again"; fi
+fi
 if [ "$do_reboot" = 1 ]; then
     if [ "$DRY_RUN" = 1 ]; then log "DRY-RUN: would reboot now ($why)"; exit 0; fi
     trial=""
