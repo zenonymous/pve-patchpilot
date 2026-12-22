@@ -597,9 +597,14 @@ EOF
         if [ "$(snap_kind)" = zfs ]; then
             zfs list -H -t snapshot -o name,used,refer "$(snap_label)" 2>/dev/null | sed 's/^/  /'
             k=$(uname -r)
-            if [ -r "/.zfs/snapshot/$HOST_ZFS_SNAP/boot/initrd.img-$k" ] &&
-                opts=$(zfs_rollback_cmdline "$(root_zfs)" "$HOST_ZFS_SNAP" <"/.zfs/snapshot/$HOST_ZFS_SNAP/etc/kernel/cmdline"); then
-                echo "  rollback boot: kernel $k from the snapshot, one-shot systemd-boot entry on $(grep -c . "$PBT_UUIDS") EFI partition(s):"
+            # the options as zfs_rb_write takes them: GRUB: the kernel's own entry in the ESP's grub.cfg; else /etc/kernel/cmdline
+            esp_opts() { grub_linux_opts "$k" <"$ESP/grub/grub.cfg" | zfs_rollback_cmdline "$(root_zfs)" "$HOST_ZFS_SNAP" >"$RB_OPTS"; }
+            RB_OPTS=$(mktemp); how="one-shot systemd-boot entry"
+            if [ "$PBT_MODE" = grub ]; then how="one-time GRUB entry (next_entry)"; esp_each esp_opts
+            else zfs_rollback_cmdline "$(root_zfs)" "$HOST_ZFS_SNAP" <"/.zfs/snapshot/$HOST_ZFS_SNAP/etc/kernel/cmdline" >"$RB_OPTS"; fi; ok=$?
+            opts=$(cat "$RB_OPTS"); rm -f "$RB_OPTS"
+            if [ -r "/.zfs/snapshot/$HOST_ZFS_SNAP/boot/initrd.img-$k" ] && [ "$ok" = 0 ] && [ -n "$opts" ]; then
+                echo "  rollback boot: kernel $k from the snapshot, $how on $(grep -c . "$PBT_UUIDS") EFI partition(s):"
                 echo "    options $opts"
             else echo "  rollback boot: NOT possible (kernel $k or root=ZFS= not found in the snapshot)"; host_snap_drop "check only"; exit 1; fi
         else
