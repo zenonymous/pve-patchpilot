@@ -9,8 +9,8 @@ on:
   workflow_dispatch:
     inputs:
       layouts:
-        description: "host layouts to test (JSON list: zfs, zfs-mirror, ext4)"
-        default: '["zfs", "zfs-mirror", "ext4"]'
+        description: "host layouts to test (JSON list: zfs, zfs-mirror, zfs-bios, ext4)"
+        default: '["zfs", "zfs-mirror", "zfs-bios", "ext4"]'
       suites:
         description: "suites (unit host e2e:SCENARIOS)"
         default: "unit host e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman,quadlet,pbs"
@@ -29,7 +29,7 @@ jobs:
       fail-fast: false
       max-parallel: 1             # one test VM at a time
       matrix:
-        layout: ${{ fromJSON(github.event.inputs.layouts || '["zfs", "zfs-mirror", "ext4"]') }}
+        layout: ${{ fromJSON(github.event.inputs.layouts || '["zfs", "zfs-mirror", "zfs-bios", "ext4"]') }}
     env:
       NT_OUT: ${{ github.workspace }}/../../nested-out/${{ github.run_id }}-${{ matrix.layout }}
       SUITES: ${{ github.event.inputs.suites || 'unit host e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman,quadlet,pbs' }}
