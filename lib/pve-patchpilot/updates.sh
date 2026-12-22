@@ -101,6 +101,19 @@ release_check() { # id name -> notify-only on new distro release
     esac
 }
 
+# compose_pull ID DIR -- docker compose pull, three tries: registries answer "toomanyrequests" or time out now and then
+# (messages to stderr: compose_update's stdout is its result)
+compose_pull() {
+    local w
+    for w in 10 30 0; do
+        gsh "$1" 'cd "$1" && docker compose pull -q' "$2" >/dev/null && return 0
+        [ "$w" = 0 ] || { log "  compose $2: image download failed; trying again in ${w}s" >&2; sleep "$w"; }
+    done
+    return 1
+}
+# the notice for a compose project whose images could not be downloaded (id name dir)
+compose_nopull() { notice "compose-pull:$1:$3" "$GL$1 $2: compose $3: the new images could not be downloaded (registry error, rate limit or network). Nothing was changed; the next run tries again. Look: docker compose pull in $3"; }
+
 # ---------- applications ----------
 # compose_update id dir -> prints "N container(s) on new image[, R old image(s) removed]"
 # Old images (none used by any container, running or stopped, afterwards; removed by ID, they remain inside the
@@ -112,10 +125,11 @@ release_check() { # id name -> notify-only on new distro release
 # With COMPOSE_PREFLIGHT=1 each new image is checked first (preflight): a service whose new image doesn't fit its compose
 # file keeps its current container ("kept on current image: svc" in the output) and gets a notice.
 # WHOLE=1 (pinned projects, whose services belong to one release): any hold keeps the whole project as it is, rc 3.
+# (rc 4: the images could not be downloaded; the containers were not touched)
 compose_update() {
     local id=$1 dir=$2 whole=${3:-0}
     PF_HELD=""
-    gsh "$id" 'cd "$1" && docker compose pull -q' "$dir" >/dev/null || return 1
+    compose_pull "$id" "$dir" || return 4   # nothing has changed yet: no reason to roll the guest back
     [ "${COMPOSE_PREFLIGHT:-1}" = 1 ] && preflight "$id" "$dir" >&2   # stdout is this function's result
     if [ "$whole" = 1 ] && [ -n "$PF_HELD" ]; then echo "0 container(s) on new image, preflight held: $PF_HELD"; return 3; fi
     GSH_SHELL=bash gsh "$id" 'set -o pipefail; cd "$1" || exit 1
@@ -262,6 +276,12 @@ app_step() {
                 gsh "$id" 'sed -i "s/^$2=.*/$2=$3/" "$1/.env"' "$dir" "$var" "$cur" || return 1
                 APP_LOG+="$var stays $cur ($out); "; APP_CHANGED=${pre_changed:-0}; return 0
             fi
+            if [ "$rc" = 4 ]; then
+                [ -z "$target" ] || gsh "$id" 'sed -i "s/^$2=.*/$2=$3/" "$1/.env"' "$dir" "$var" "$cur" || return 1
+                [ -z "$target" ] || APP_CHANGED=$pre_changed
+                compose_nopull "$id" "$name" "$dir"
+                APP_LOG+="${target:+$var stays $cur, }compose $dir: images not downloaded, nothing changed; "; return 2
+            fi
             [ "$rc" = 0 ] || { APP_LOG+="compose $dir FAILED; "; return 1; }
             APP_LOG+="compose $dir: $out; "; [[ $out == 0\ * ]] || APP_CHANGED=1
         else
@@ -270,7 +290,9 @@ app_step() {
     compose:*)
         dir=${app#compose:}
         if [ "$phase" = plan ]; then APP_LOG+="compose $dir: would pull+up; "
-        else out=$(compose_update "$id" "$dir") || { APP_LOG+="compose $dir FAILED; "; return 1; }
+        else out=$(compose_update "$id" "$dir"); rc=$?
+             if [ "$rc" = 4 ]; then compose_nopull "$id" "$name" "$dir"; APP_LOG+="compose $dir: images not downloaded, nothing changed; "; return 2; fi
+             [ "$rc" = 0 ] || { APP_LOG+="compose $dir FAILED; "; return 1; }
              APP_LOG+="compose $dir: $out; "; [[ $out == 0\ * ]] || APP_CHANGED=1; fi ;;
     helper)
         inst=$(helper_version "$id")
@@ -332,7 +354,13 @@ app_step() {
         if [ "$phase" = plan ]; then APP_LOG+="pihole: $(tr '\n' ' ' <<<"$out")(would run pihole -up); "; return 0; fi
         gsh "$id" 'pihole -up' 2>&1 | tail -n 8 | sed "s/^/  [$GL$id pihole] /"
         [ "${PIPESTATUS[0]}" = 0 ] || { APP_LOG+="pihole -up FAILED; "; return 1; }
-        APP_LOG+="pihole: $(gsh "$id" 'pihole -v' | awk '/version is/{printf "%s=%s ", $1, $4}'); "; APP_CHANGED=1 ;;
+        # the pihole command ends with "exit 0" whatever happened to the update: only the versions tell. (Its installer
+        # refreshes them as its last step, so a failed one still reads as behind.)
+        out=$(gsh "$id" 'pihole -v' 2>&1); rc=$?
+        if [ "$rc" -ne 0 ] || [ "$(pihole_state <<<"$out")" = outdated ]; then
+            APP_LOG+="pihole -up FAILED (afterwards: $(tr '\n' ' ' <<<"$out" | cut -c1-200)); "; return 1
+        fi
+        APP_LOG+="pihole: $(awk '/version is/{printf "%s=%s ", $1, $4}' <<<"$out"); "; APP_CHANGED=1 ;;
     *) APP_LOG+="unknown app spec '$app'; "; return 2 ;;
     esac
     return 0
