@@ -1,7 +1,8 @@
 #!/bin/bash
 # tools/nested-test.sh -- real-host tests in a throwaway nested Proxmox VE VM.
 #
-#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | zfs-mirror | ext4) into a new test VM from an auto-install ISO,
+#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | zfs-mirror | zfs-bios | ext4) into a new test VM from an
+#                                    auto-install ISO (zfs-bios: legacy BIOS, so GRUB managed by proxmox-boot-tool),
 #                                    switch it to the no-subscription repo, upgrade, snapshot `clean-install`
 #   nested-test.sh prepare           copy THIS checkout into it, install, add test guests, snapshot `prepared`
 #   nested-test.sh run SUITE...      unit | host | e2e:SCENARIOS (e.g. e2e:debian,rehearse); reports in NT_OUT.
@@ -146,7 +147,7 @@ trap serial_stop EXIT
 
 # ---------- build ----------
 answer() { # LAYOUT PASSWORD PUBKEY -> answer.toml for the automated installer
-    local fs=${1%-mirror} disks='"sda"'; [ "$1" = zfs-mirror ] && disks='"sda", "sdb"' 
+    local fs=${1%-*} disks='"sda"'; [ "$1" = zfs-mirror ] && disks='"sda", "sdb"' 
     cat <<EOF
 [global]
 keyboard = "en-us"
@@ -169,7 +170,7 @@ filter.ID_NET_NAME = "en*"
 filesystem = "$fs"
 disk-list = [$disks]
 EOF
-    [ "$1" = zfs ] && echo 'zfs.raid = "raid0"'
+    case $1 in zfs|zfs-bios) echo 'zfs.raid = "raid0"' ;; esac
     [ "$1" = zfs-mirror ] && echo 'zfs.raid = "raid1"'      # two ESPs kept in sync by proxmox-boot-tool
     [ "$fs" = ext4 ] && echo 'lvm.minfree = 16'      # free space in the VG: the host root snapshot needs it
     return 0
@@ -186,8 +187,10 @@ iso_upload() { # LOCAL-FILE NAME
 iso_present() { api get "/nodes/$NODE/storage/$NT_ISO_STORAGE/content" content=iso | grep -q "\"$NT_ISO_STORAGE:iso/$1\""; }
 
 build() {
-    local layout=$1 disk2=(); [[ $layout =~ ^(zfs|zfs-mirror|ext4)$ ]] || die "LAYOUT is zfs, zfs-mirror or ext4"
+    local layout=$1 disk2=() fw; [[ $layout =~ ^(zfs|zfs-mirror|zfs-bios|ext4)$ ]] || die "LAYOUT is zfs, zfs-mirror, zfs-bios or ext4"
     [ "$layout" = zfs-mirror ] && disk2=(scsi1="$NT_STORAGE:$NT_DISK_GB,discard=on")
+    fw=(bios=ovmf efidisk0="$NT_STORAGE:1,efitype=4m,pre-enrolled-keys=0")
+    [ "$layout" = zfs-bios ] && fw=(bios=seabios)   # legacy BIOS: the installer puts GRUB under proxmox-boot-tool
     need proxmox-auto-install-assistant curl ssh python3
     [ -n "${NT_IP:-}" ] && [ -n "${NT_GW:-}" ] && [ -n "${NT_DNS:-}" ] || die "NT_IP, NT_GW and NT_DNS must be set (see $CONF)"
     [ -r "$NT_SSH_KEY.pub" ] || die "no public key $NT_SSH_KEY.pub"
@@ -218,8 +221,8 @@ build() {
     api set "$Q/config" tags="$(printf '%s' "$TAG;$NT_TAGS" | sed 's/;$//')" >/dev/null \
         || { task delete "$Q" purge=1; die "could not tag VM $VMID (removed it again)"; }
     task create "$Q/config" name="pp-nested-$layout" \
-        tags="$(printf '%s' "$TAG;$NT_TAGS" | sed 's/;$//')" ostype=l26 machine=q35 bios=ovmf \
-        efidisk0="$NT_STORAGE:1,efitype=4m,pre-enrolled-keys=0" cpu=host cores="$NT_CORES" memory="$NT_MEM" \
+        tags="$(printf '%s' "$TAG;$NT_TAGS" | sed 's/;$//')" ostype=l26 machine=q35 "${fw[@]}" \
+        cpu=host cores="$NT_CORES" memory="$NT_MEM" \
         scsihw=virtio-scsi-single scsi0="$NT_STORAGE:$NT_DISK_GB,discard=on" "${disk2[@]}" net0="virtio,bridge=$NT_BRIDGE" \
         serial0=socket ide2="$NT_ISO_STORAGE:iso/$name,media=cdrom" boot="order=scsi0;ide2" onboot=0 \
         description="Throwaway nested PVE for pve-patchpilot tests (tools/nested-test.sh). Safe to destroy." || die "could not configure VM $VMID"
@@ -266,7 +269,10 @@ apt-get -q -y install dnsmasq >/dev/null || { rm -f /usr/sbin/policy-rc.d; echo 
 rm -f /usr/sbin/policy-rc.d
 systemctl enable dnsmasq >/dev/null 2>&1
 systemctl restart dnsmasq || { echo "dnsmasq did not start:" >&2; journalctl -u dnsmasq -n 15 --no-pager >&2; ip -br addr >&2; exit 1; }
-if [ "${LAYOUT%-mirror}" = zfs ]; then
+if [ "$LAYOUT" = zfs-bios ]; then   # GRUB under proxmox-boot-tool: options from /etc/default/grub, written to every ESP
+    sed -i 's/^GRUB_CMDLINE_LINUX="\(.*\)"/GRUB_CMDLINE_LINUX="\1 console=ttyS0,115200 console=tty0"/' /etc/default/grub
+    proxmox-boot-tool refresh >/dev/null 2>&1
+elif [ "${LAYOUT%-mirror}" = zfs ]; then
     grep -q console=ttyS0 /etc/kernel/cmdline || sed -i 's/$/ console=ttyS0,115200 console=tty0/' /etc/kernel/cmdline
     proxmox-boot-tool refresh >/dev/null 2>&1
 else
