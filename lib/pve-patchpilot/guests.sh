@@ -359,7 +359,8 @@ process_guest() { # id
             post="rolled back to $snap"; good=0
             if [ "$was_running" = 1 ]; then
                 wait_booted "$id"; SIM_FAIL=0
-                if health_once "$id" "$base"; then post+=", healthy after rollback"; good=1; else post+=", STILL UNHEALTHY: $HEALTH_MSG"; fi
+                # as after an update: containers that have just started are "starting" for a while, not broken
+                if health_wait "$id" "$base"; then post+=", healthy after rollback"; good=1; else post+=", STILL UNHEALTHY: $HEALTH_MSG"; fi
             fi
             post=$(tr -d '"\\' <<<"$post$bnote")
             [ "$good" = 1 ] && restore_prune "$id" "$snap"   # only a restore point known to be good allows pruning

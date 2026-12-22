@@ -257,6 +257,34 @@ eq "step not found -> skip+notice" "2|pihole: version check failed (rc=127); |1"
 eq "step rc0 but no Latest -> skip" "2|pihole: version check failed (rc=0); " "$(ph_step 'garbage' 0 apply | cut -d'|' -f1-2)"
 eq "step outdated plan"       "0|pihole: would run" "$(ph_step "$PH_OLD" 0 plan | cut -d'|' -f1-2 | sed 's/: Core.*(would run.*/: would run/')"
 
+ph_up() { # versions-before versions-after rc-after -> "rc|changed|APP_LOG": pihole -up itself always exits 0, as the real one does
+    ( RUN_DIR=$(mktemp -d); APP_LOG="" APP_CHANGED=0; echo "$1" >"$RUN_DIR/v"; echo 0 >"$RUN_DIR/rc"; A=$2 R=$3
+      gsh() { case $2 in *-up*) echo "Unable to complete update"; echo "$A" >"$RUN_DIR/v"; echo "$R" >"$RUN_DIR/rc" ;; *) cat "$RUN_DIR/v"; return "$(cat "$RUN_DIR/rc")" ;; esac; }
+      app_step 103 pihole pihole apply >/dev/null 2>&1; r=$?; printf '%s|%s|%s' "$r" "$APP_CHANGED" "$APP_LOG"; rm -rf "$RUN_DIR" )
+}
+eq "pihole -up worked -> changed"                  "0|1|pihole: Core=v6.6 Web=v6.6.1 FTL=v6.9 ; " "$(ph_up "$PH_OLD" "$PH_CUR" 0)"
+eq "pihole -up exits 0 but still behind -> failed" "1|0|pihole -up FAILED" "$(ph_up "$PH_OLD" "$PH_OLD" 0 | sed 's/ (after.*//')"
+eq "pihole broken by the update -> failed"         "1|0|pihole -up FAILED" "$(ph_up "$PH_OLD" 'no pihole-FTL' 1 | sed 's/ (after.*//')"
+eq "updated, Latest unknown -> the health check decides" "0|1" "$(ph_up "$PH_OLD" "$PH_NA" 0 | cut -d'|' -f1-2)"
+
+echo "== image download failures: retried, then left alone (no rollback)"
+pull_t() { # APP failing-pulls -> "rc|changed|version in .env|pulls|up ran|notices|APP_LOG"
+    ( RUN_DIR=$(mktemp -d); D=$RUN_DIR/app; mkdir "$D"; echo "APP_V=v1.0.0" >"$D/.env"; : >"$RUN_DIR/pulls"; APP_LOG="" APP_CHANGED=0 GL=CT F=$2 COMPOSE_PREFLIGHT=0 SECURITY_RADAR=0
+      compose_check() { return 0; }; sleep() { :; }; approved() { :; }; hold() { :; }
+      gh_api() { echo '[{"tag_name":"v1.1.0","published_at":"2026-01-01T00:00:00Z","body":""}]'; }
+      gsh() { case $2 in
+          *"compose pull"*) echo x >>"$RUN_DIR/pulls"; [ "$(wc -l <"$RUN_DIR/pulls")" -gt "$F" ] ;;
+          *"compose up"*) : >"$RUN_DIR/up"; echo "1 container(s) on new image" ;;
+          *) shift; sh -c "$1" sh "${@:2}" ;; esac; }
+      app_step 102 beta "${1/DIR/$D}" apply >/dev/null 2>&1; r=$?
+      printf '%s|%s|%s|%s|%s|%s|%s' "$r" "$APP_CHANGED" "$(cut -d= -f2 "$D/.env")" "$(wc -l <"$RUN_DIR/pulls")" "$([ -e "$RUN_DIR/up" ] && echo up || echo no)" \
+          "$(grep -c 'could not be downloaded' "$RUN_DIR/notices" 2>/dev/null)" "${APP_LOG//$D/DIR}"; rm -rf "$RUN_DIR" )
+}
+eq "pin: download fails once -> retried, updated"      "0|1|v1.1.0|2|up|" "$(pull_t pin:DIR:APP_V:o/r:minor 1 | cut -d'|' -f1-6)"
+eq "pin: download keeps failing -> .env back, rc 2"    "2|0|v1.0.0|3|no|1|APP_V v1.0.0 -> v1.1.0; APP_V stays v1.0.0, compose DIR: images not downloaded, nothing changed; " "$(pull_t pin:DIR:APP_V:o/r:minor 9)"
+eq "compose: download keeps failing -> rc 2, notice"   "2|0|v1.0.0|3|no|1|compose DIR: images not downloaded, nothing changed; " "$(pull_t compose:DIR 9)"
+eq "compose: download works -> updated"                "0|1|v1.0.0|1|up|" "$(pull_t compose:DIR 0 | cut -d'|' -f1-6)"
+
 echo "== status_json"
 r=$(mktemp); n=$(mktemp)
 printf '%s\n' 'ct=102 name=beta status=updated pkgs=3 sec=1 apps="IMMICH_VERSION v3.4.1 -> v3.4.2; " snap=patchpilot-20261128-0330' \

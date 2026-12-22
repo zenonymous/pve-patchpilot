@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+**Apps**
+- Fixed: a failed Pi-hole update was reported as `updated`. `pihole -up` exits 0 whatever happened, so the versions are
+  now read again afterwards: still behind, or no answer, is a failed update (and rolled back).
+- Fixed: images that could not be downloaded (a registry's rate limit, a network error) rolled the guest back, which
+  restarted it for nothing. The download is now tried three times; if it still fails, nothing is changed (a version pin
+  in `.env` goes back), a notice says so, and the next run tries again.
+- Fixed: the check after a rollback looked once, right after the boot, and reported `STILL UNHEALTHY` while containers
+  were still starting. It now waits like the check after an update (`HEALTH_TIMEOUT`, `RETRY_WAIT`).
+
 **Podman**
 - New app `podman-auto`: Podman's own updater (`podman auto-update`) for Quadlet units with `AutoUpdate=registry` and
   other units with the `io.containers.autoupdate` label, rootful and rootless (each user with lingering, as that user),
