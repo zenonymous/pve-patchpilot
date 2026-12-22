@@ -1017,10 +1017,11 @@ if want quadlet; then
         podman tag localhost:5000/ppq:v1 localhost:5000/ppq:latest; podman push -q localhost:5000/ppq:latest
         printf "[Container]\nImage=localhost:5000/ppq:latest\nContainerName=web\nAutoUpdate=registry\n[Install]\nWantedBy=multi-user.target\n" >/etc/containers/systemd/web.container
         systemctl daemon-reload; systemctl start web.service
-        # rootless: alice with lingering; sub-IDs inside the unprivileged container'"'"'s 65536 IDs; vfs storage (no fuse here)
+        # rootless: alice with lingering; sub-IDs inside the unprivileged container'"'"'s 65536 IDs; vfs storage (no fuse here).
+        # ignore_chown_errors: those IDs are too few for files of nobody (65534), which busybox has
         useradd -m -s /bin/bash alice; sed -i "/^alice:/d" /etc/subuid /etc/subgid; echo alice:10000:50000 >>/etc/subuid; echo alice:10000:50000 >>/etc/subgid
         loginctl enable-linger alice; for _ in $(seq 1 20); do [ -S /run/user/$(id -u alice)/bus ] && break; sleep 1; done
-        runuser -u alice -- sh -c "mkdir -p ~/.config/containers/systemd && printf \"[storage]\ndriver = \\\"vfs\\\"\n\" >~/.config/containers/storage.conf"
+        runuser -u alice -- sh -c "mkdir -p ~/.config/containers/systemd && printf \"[storage]\ndriver = \\\"vfs\\\"\n[storage.options.vfs]\nignore_chown_errors = \\\"true\\\"\n\" >~/.config/containers/storage.conf"
         runuser -u alice -- sh -c "printf \"[Container]\nImage=localhost:5000/ppq:latest\nContainerName=uweb\nAutoUpdate=registry\n[Install]\nWantedBy=default.target\n\" >~/.config/containers/systemd/uweb.container"
         cd / && runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/$(id -u alice) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u alice)/bus \
             sh -c "systemctl --user daemon-reload && systemctl --user start uweb.service"' >"$W/quadlet-setup.log" 2>&1 || { info "quadlet setup failed:"; tail -n 8 "$W/quadlet-setup.log" | sed 's/^/   | /'

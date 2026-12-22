@@ -177,7 +177,11 @@ AutoUpdate=registry
 ```
 
 Rootless Podman in an LXC container needs `/dev/net/tun` for its network: `pct set ID --dev0
-path=/dev/net/tun,mode=0666`, then restart the container.
+path=/dev/net/tun,mode=0666`, then restart the container. An unprivileged container also has only 65536 user IDs, too few
+for a rootless user to unpack images with files owned by `nobody` (65534): "potentially insufficient UIDs or GIDs". Give
+the container a larger ID range (`lxc.idmap`), or set `ignore_chown_errors = "true"` for the storage driver in that
+user's `storage.conf` (all files then belong to the user).
+
 Rootless containers belong to a user with lingering (`loginctl enable-linger alice`, so they run without a login);
 pve-patchpilot asks root and every such user, each as itself. `podman-auto:alice` limits it to the users named (`root`
 = the rootful containers). The plan (dry run, notify-only) lists the containers with a newer image; the real run lets
