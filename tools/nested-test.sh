@@ -5,7 +5,9 @@
 #                                    switch it to the no-subscription repo, upgrade, snapshot `clean-install`
 #   nested-test.sh prepare           copy THIS checkout into it, install, add test guests, snapshot `prepared`
 #   nested-test.sh run SUITE...      unit | host | e2e:SCENARIOS (e.g. e2e:debian,rehearse); reports in NT_OUT.
-#                                    e2e:...qcow2... also runs on a loopback NFS storage, added for the run only
+#                                    e2e:...qcow2... also runs on a loopback NFS storage, added for the run only;
+#                                    e2e:...pbs... installs Proxmox Backup Server in the test VM (a datastore and a
+#                                    PVE storage for it, removed after the run; the package stays)
 #   nested-test.sh ssh [CMD]         a shell (or CMD) in the test VM
 #   nested-test.sh status | destroy
 #
@@ -319,6 +321,38 @@ EOS
     log "prepared: $(on 'cd /root/pve-patchpilot && git log --oneline -1')"
 }
 
+# ---------- Proxmox Backup Server for the pbs scenario: installed next to PVE in the test VM (supported by Proxmox),
+# a datastore on the root pool, a PVE storage with an API token of root@pam. Only while e2e runs. ----------
+PBS_STORE=pp-pbs
+pbs_on() {
+    on "S=$PBS_STORE bash -s" <<'EOS'
+set -e
+if ! command -v proxmox-backup-manager >/dev/null; then
+    printf 'Types: deb\nURIs: http://download.proxmox.com/debian/pbs\nSuites: %s\nComponents: pbs-no-subscription\nSigned-By: /usr/share/keyrings/proxmox-archive-keyring.gpg\n' \
+        "$(. /etc/os-release; echo "$VERSION_CODENAME")" >/etc/apt/sources.list.d/pp-pbs.sources
+    apt-get -q update >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get -q -y install proxmox-backup-server >/dev/null
+fi
+systemctl is-active --quiet proxmox-backup-proxy || systemctl start proxmox-backup-proxy
+proxmox-backup-manager datastore list --output-format json | grep -q '"pp-e2e"' || { mkdir -p /var/lib/pp-pbs; proxmox-backup-manager datastore create pp-e2e /var/lib/pp-pbs >/dev/null; }
+proxmox-backup-manager user delete-token root@pam pp-e2e >/dev/null 2>&1 || true
+tok=$(proxmox-backup-manager user generate-token root@pam pp-e2e --output-format json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["value"])')
+proxmox-backup-manager acl update /datastore/pp-e2e DatastoreAdmin --auth-id 'root@pam!pp-e2e'
+fp=$(proxmox-backup-manager cert info | sed -n 's/^Fingerprint (sha256): //p')
+pvesm remove "$S" 2>/dev/null || true
+pvesm add pbs "$S" --server 127.0.0.1 --datastore pp-e2e --username 'root@pam!pp-e2e' --password "$tok" --fingerprint "$fp" --content backup
+for _ in $(seq 1 30); do pvesm status --storage "$S" 2>/dev/null | awk 'NR == 2 {print $3}' | grep -qx active && exit 0; sleep 2; done
+echo "storage $S not active" >&2; exit 1
+EOS
+}
+pbs_off() {
+    on "S=$PBS_STORE bash -s" <<'EOS' || true
+pvesm remove "$S" 2>/dev/null
+proxmox-backup-manager datastore remove pp-e2e >/dev/null 2>&1; rm -rf /var/lib/pp-pbs
+proxmox-backup-manager user delete-token root@pam pp-e2e >/dev/null 2>&1
+EOS
+}
+
 # ---------- NFS for the qcow2 scenario: a loopback export, only while e2e runs (a hard NFS mount whose server stops
 # first can hang a reboot, so it never stays for the host tests) ----------
 NFS_STORE=pp-nfs
@@ -383,12 +417,14 @@ run() {
                     host_test kernel-trial "pve-patchpilot host --test-kernel-trial" /var/lib/pve-patchpilot/kernel-test-report.txt || rc=1
                 else result kernel-trial "skipped: only one kernel installed"; fi ;;
             e2e:*)
-                local sc=${s#e2e:} gst lg fst=""; lg=$NT_OUT/e2e-${sc//,/-}.log; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
+                local sc=${s#e2e:} gst lg fst="" pst=""; lg=$NT_OUT/e2e-${sc//,/-}.log; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
                 if [[ ,$sc, == *,qcow2,* ]]; then nfs_on && fst="dir $NFS_STORE" || { result "e2e $sc" "FAILED: NFS setup"; rc=1; continue; }; fi
-                if on "cd /root/pve-patchpilot && E2E_STORAGE=$gst E2E_FILE_STORAGES='$fst' E2E_BRIDGE=vmbr1 tests/e2e.sh --only $sc" >"$lg" 2>&1; then
+                if [[ ,$sc, == *,pbs,* ]]; then pbs_on && pst=$PBS_STORE || { result "e2e $sc" "FAILED: Proxmox Backup Server setup"; rc=1; [ -z "$fst" ] || nfs_off; continue; }; fi
+                if on "cd /root/pve-patchpilot && E2E_STORAGE=$gst E2E_FILE_STORAGES='$fst' E2E_PBS_STORAGE='$pst' E2E_BRIDGE=vmbr1 tests/e2e.sh --only $sc" >"$lg" 2>&1; then
                     result "e2e $sc" "passed ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1))"
                 else result "e2e $sc" "FAILED ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1); log: $lg)"; rc=1; fi
-                [ -z "$fst" ] || nfs_off ;;
+                [ -z "$fst" ] || nfs_off
+                [ -z "$pst" ] || pbs_off ;;
             *) die "unknown suite: $s" ;;
         esac
     done
