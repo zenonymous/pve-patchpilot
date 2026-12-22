@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Releases**
+- Every release file (tarball, `get.sh`, `.deb`, `SHA256SUMS`) gets a signed build provenance attestation (Sigstore,
+  keyless): `gh attestation verify FILE -R zenonymous/pve-patchpilot` shows it was built by the release workflow from
+  the tag.
+
 **Metrics**
 - The Prometheus textfile also has, per guest, when it last ended `updated` or `ok`
   (`pve_patchpilot_guest_last_success_timestamp_seconds`, kept while later runs fail: alert on a guest that hasn't been
