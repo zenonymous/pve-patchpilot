@@ -238,6 +238,16 @@ PARTIAL (boots, something missing: listed) or FAIL; then it is destroyed (`--kee
 restore would push the thin pool past `THIN_MAX_DATA_PCT`. `RESTORE_DRILL=1` drills every guest monthly (backups up to
 `RESTORE_DRILL_MAX_GB`) after the stopped-guest run and sends one report.
 
+**Backup gate** (`BACKUP_GATE_DAYS=N`, off by default; globally or per guest in `guests.d/ID.conf`): a guest is only
+updated when it has a backup at most N days old, made by a backup job or by hand (pve-patchpilot's own pre-update
+backups don't count), that did not fail verification on a Proxmox Backup Server. Otherwise it is skipped with a
+notice that says why (no backup, the newest is from DATE, every recent one failed verification); the first run after
+a good backup updates it. `BACKUP_GATE_VERIFIED=1` also requires that backup to have **passed** verification, which
+only a Proxmox Backup Server does (set up a verify job there). `doctor` lists the guests the gate would stop tonight;
+`pve-patchpilot backups` marks verified backups and warns about failed ones. Notify-only guests are not gated (they
+aren't changed). Typical: nightly backups at 01:00, updates at 03:00, `BACKUP_GATE_DAYS=1`.
+Tested against a real Backup Server (4.2, nested): no backup, not verified yet, verified, and damaged backups.
+
 ## Away mode
 `pve-patchpilot away 2026-12-20..2027-01-04` (or `away until 2027-01-04`; the second date is the day you're back):
 guests get security updates only (apt, dnf; apk guests wait), app updates are worked out but wait, host runs are

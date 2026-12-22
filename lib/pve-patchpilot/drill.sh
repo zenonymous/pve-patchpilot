@@ -65,7 +65,7 @@ cmd_backups() {
     local id st txt l
     [ "${1:-}" = -h ] || [ "${1:-}" = --help ] && { sed -n '/^#   pve-patchpilot backups/,/^#   pve-patchpilot restore/p' "$PP_LIB_DIR/drill.sh" | sed 's/^# \{0,1\}//'; return 0; }
     while IFS=$'\t' read -r id st txt; do
-        case $st in ok) m="ok  " ;; old|nojob) m="WARN" ;; *) m="NONE" ;; esac
+        case $st in ok) m="ok  " ;; old|nojob|badverify) m="WARN" ;; *) m="NONE" ;; esac
         printf '%s %s\n' "$m" "$txt"
         l=$(drill_last "$id"); [ -n "$l" ] && printf '       last restore drill: %s\n' "$l"
     done < <(backup_coverage)

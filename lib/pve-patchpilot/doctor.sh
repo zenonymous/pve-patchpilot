@@ -249,6 +249,16 @@ except Exception: pass')
             l=$(drill_last "$id"); [ -n "$l" ] && info "  last restore drill: $l"
         done <<<"$cov"
     fi
+    if [ "${BACKUP_GATE_DAYS:-0}" -gt 0 ]; then
+        local bl gr gt nb=0
+        bl=$(backups_list)
+        while IFS=$'\t' read -r id _; do
+            [ -n "$id" ] || continue
+            IFS=$'\t' read -r gr gt < <(python3 -I "$PP_LIB_DIR/drill.py" gate "$id" "$(date +%s)" "$BACKUP_GATE_DAYS" "${BACKUP_GATE_VERIFIED:-0}" <<<"$bl")
+            [ "$gr" = pass ] || { nb=$((nb + 1)); warn "backup gate: $id would NOT be updated tonight: $gt" "check its backup job: pve-patchpilot backups (a guests.d/$id.conf can set its own BACKUP_GATE_DAYS, or 0)"; }
+        done <<<"$cov"
+        [ "$nb" = 0 ] && ok "backup gate on (a backup at most $BACKUP_GATE_DAYS day(s) old$([ "${BACKUP_GATE_VERIFIED:-0}" = 1 ] && echo ", verified")): every guest passes"
+    else info "backup gate: off (BACKUP_GATE_DAYS=N: don't update a guest without a backup at most N days old)"; fi
     [ "${RESTORE_DRILL:-0}" = 1 ] || info "restore drills: off (RESTORE_DRILL=1 for monthly drills; once: pve-patchpilot restore-drill ID)"
 
     section "Links between services (last nightly run)"

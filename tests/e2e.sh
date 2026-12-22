@@ -32,6 +32,10 @@
 #   podman : Podman (rootful, podman.socket, docker-compose as the compose provider) in a Debian container with a
 #            private registry: discover asks for podman-restart.service; a new image is pulled and started; an image
 #            that exits at start is rolled back and the app (restart: always) is back after the rollback
+#   pbs    : backup gate against a Proxmox Backup Server (E2E_PBS_STORAGE, a PBS storage; skipped without; the parts
+#            that damage a backup need that PBS on this host): no backup -> skipped; a backup -> updated; with
+#            BACKUP_GATE_VERIFIED=1 an unverified one -> skipped, verified -> updated; a damaged chunk -> verification
+#            fails -> skipped, and `backups` warns
 #   vendor : vendor repo packages stay on their major (newest same-major version installed, the major held with a notice,
 #            pin gone afterwards, PKG_ALLOW_MAJOR lets it through, stopped-guest flow); a service whose binary the update
 #            replaced is restarted (RESTART_OUTDATED)
@@ -59,7 +63,8 @@ IMGDIR=${E2E_IMAGE_DIR:-/var/lib/vz/pp-e2e-img}
 IMGURL=${E2E_VM_IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/latest}
 IMGNAME=debian-13-genericcloud-amd64.qcow2
 NOTES="pve-patchpilot "
-KEEP=0 KEEP_TMPL=0 ONLY="debian,bisect,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman"
+KEEP=0 KEEP_TMPL=0 ONLY="debian,bisect,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman,pbs"
+PBSTORE=${E2E_PBS_STORAGE:-}
 while [ $# -gt 0 ]; do
     case $1 in
         --keep) KEEP=1 ;;
@@ -105,6 +110,11 @@ cleanup() {
                    python3 -I -c 'import json,sys
 for x in json.load(sys.stdin):
     if str(x.get("notes","")).startswith(sys.argv[1]): print(x["volid"])' "$NOTES"); do
+            pvesm free "$v" >/dev/null && info "deleted backup $v"
+        done
+        [ -n "$PBSTORE" ] && for v in $(pvesh get "/nodes/$(hostname)/storage/$PBSTORE/content" --content backup --vmid "$id" --output-format json 2>/dev/null |
+                   python3 -I -c 'import json,sys
+for x in json.load(sys.stdin): print(x["volid"])'); do   # every backup there of a guest this run created
             pvesm free "$v" >/dev/null && info "deleted backup $v"
         done
     done
@@ -981,6 +991,52 @@ systemctl daemon-reload; systemctl enable --now pp-e2e-ppd.service >/dev/null 2>
     printf 'OS_UPDATE=1\nBISECT=0\nVENDOR_MAJOR_GUARD=0\n' >"$W/conf/guests.d/$D.conf"
     run "$D"
     ok  "VENDOR_MAJOR_GUARD=0: the next major goes through" "5.0" "$(vver | cut -d' ' -f3)"
+fi
+
+if want pbs && [ -z "$PBSTORE" ]; then
+    say "pbs: skipped (E2E_PBS_STORAGE not set)"
+elif want pbs; then
+    B=$((BASE + 13))
+    say "backup gate on Proxmox Backup Server storage $PBSTORE: CT $B"
+    [ "$(pvesm status --storage "$PBSTORE" 2>/dev/null | awk 'NR == 2 {print $2}')" = pbs ] || { echo "E2E_PBS_STORAGE: $PBSTORE is not a pbs storage" >&2; exit 1; }
+    mkct "$B" 'debian-13-standard' pp-e2e-pbs
+    gconf() { printf 'BISECT=0\nBACKUP_GATE_DAYS=1\nBACKUP_GATE_VERIFIED=%s\n' "$1" >"$W/conf/guests.d/$B.conf"; }
+    pbsdump() { vzdump "$B" --storage "$PBSTORE" --mode snapshot --notes-template "e2e gate test" >"$W/vzdump-pbs.log" 2>&1; }
+    gconf 0; pre=$(pkgsum "$B")
+    run "$B"
+    ok  "no backup at all -> skipped by the gate"    "skipped" "$(field "$RES" status)"
+    okm "...says why"                                "^backup gate: no backup at all" "$(field "$RES" reason)"
+    ok  "...and changed nothing"                      "$pre" "$(pkgsum "$B")"
+    ok  "...with a notice"                            "1" "$(grep -c "NOTICE CT$B pp-e2e-pbs: NOT updated, the backup gate is on" "$LOGF")"
+    pbsdump; ok "backup to PBS (rc 0)"                "0" "$?"
+    gconf 1
+    run "$B"
+    ok  "BACKUP_GATE_VERIFIED=1, not verified yet -> skipped" "skipped" "$(field "$RES" status)"
+    okm "...says why"                                 "no verified backup in the last 1 day\(s\): 1 recent, 0 failed verification, 1 not verified yet" "$(field "$RES" reason)"
+    DS=$(pvesh get "/storage/$PBSTORE" --output-format json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["datastore"])')
+    if command -v proxmox-backup-manager >/dev/null; then
+        proxmox-backup-manager verify "$DS" >"$W/verify1.log" 2>&1
+        ok  "PBS verify of the datastore (rc 0)"      "0" "$?"
+        run "$B"
+        okm "verified -> updated"                     "^(updated|ok)$" "$(field "$RES" status)"
+        okm "...the log names the verified backup"    "backup gate: ok, backup [0-9-]+ on $PBSTORE \(verified\)" "$(grep 'backup gate: ok' "$LOGF")"
+        # damage the backup: every chunk in this datastore belongs to this one guest's backups
+        DP=$(proxmox-backup-manager datastore show "$DS" --output-format json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["path"])')
+        pbsdump; ok "second backup (rc 0)"            "0" "$?"
+        find "$DP/.chunks" -type f -size +1k | while read -r c; do printf 'damaged' | dd of="$c" bs=1 seek=64 conv=notrunc status=none; done
+        proxmox-backup-manager verify "$DS" --ignore-verified false >"$W/verify2.log" 2>&1
+        ok  "PBS verify reports the damage"           "1" "$({ [ $? -ne 0 ] || grep -qiE 'verification failed|verify failed|failed to verify|TASK ERROR' "$W/verify2.log"; } && echo 1)"
+        gconf 0
+        pre=$(pkgsum "$B")
+        run "$B"
+        ok  "every recent backup failed verification -> skipped" "skipped" "$(field "$RES" status)"
+        okm "...says why"                             "every backup of the last 1 day\(s\) failed verification \(2," "$(field "$RES" reason)"
+        ok  "...and changed nothing"                  "$pre" "$(pkgsum "$B")"
+        okm "backups: warns about the failed verification" "WARN CT$B pp-e2e-pbs: .*its verification FAILED" "$(pp backups 2>&1 | grep "CT$B ")"
+    else
+        info "pbs: $PBSTORE is not on this host: the verify and damage steps are skipped"
+    fi
+    unset -f gconf pbsdump
 fi
 
 if want drill; then
