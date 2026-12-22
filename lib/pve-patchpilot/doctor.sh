@@ -118,6 +118,10 @@ except Exception: print("?")')"
     s=$(services_down | paste -sd' ')
     [ -n "$s" ] && warn "not running: $s (the check after a reboot reports these, but doesn't roll back for a service that was already down)" "systemctl status $s"
     [ -e "$PP_STATE_DIR/host-hold" ] && warn "host updates are on hold: $(cat "$PP_STATE_DIR/host-hold")" "pve-patchpilot host --release-hold"
+    if root_unlock_prompt; then warn "host reboots are held: $UNLOCK_WHY" "reboot by hand when you can type it; ROOT_UNLOCK_UNATTENDED=1 if it unlocks by itself. Simpler: an unencrypted root with only the guest data encrypted (docs/safety-model.md)"; fi
+    local eds
+    eds=$(zfs list -H -o name,keystatus 2>/dev/null | awk '$2 == "unavailable" {print $1}' | while read -r d; do [ "$(zfs get -H -o value encryptionroot "$d")" = "$d" ] && echo "$d"; done | paste -sd' ')
+    [ -n "$eds" ] && warn "encrypted ZFS dataset(s) with the key not loaded: $eds (guests on them can't start and are skipped)" "zfs load-key DATASET, then start the guests"
     [ -f /run/reboot-required ] && warn "the host wants a reboot (/run/reboot-required)" "the weekly host run reboots it when HOST_REBOOT=1"
     # the host's own releases (cached end-of-life data; no notices from doctor)
     local hl

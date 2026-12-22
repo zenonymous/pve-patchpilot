@@ -58,6 +58,9 @@ HOLD=$PP_STATE_DIR/host-hold                  # host updates paused (after a rol
 ESP_NOTE=pve-patchpilot-rollback.txt          # on the EFI partition, which a root rollback does not touch
 ESP_LOG=pve-patchpilot-rollback.log           # the failed boot's journal etc.: the rollback erases it from /
 [ "$POST_BOOT" = 1 ] || cluster_guard || exit 3
+case ${ACTION:-} in   # the self-tests reboot several times, unattended
+    test|kt-test) if root_unlock_prompt; then die "$UNLOCK_WHY: the self-test's reboots would wait at that prompt (ROOT_UNLOCK_UNATTENDED=1 if it unlocks by itself)"; fi ;;
+esac
 
 kv() { # FILE KEY=VALUE... -> strict-syntax file for conf_load. Single quotes: taken literally (unit names like
     # mnt-nas\x2dbackup.mount keep their backslash); only ' and newlines can't be stored and are dropped.
@@ -731,6 +734,12 @@ if [ "$POST_BOOT" = 1 ]; then
         for id in $RUNNING_BEFORE; do
             L=$(g_label "$id")
             st=$("$(g_cli "$id")" status "$id" 2>/dev/null | awk '{print $2}')
+            if [ "$st" != running ] && lk=$(guest_locked_keys "$id") && [ -n "$lk" ]; then
+                # an encrypted data dataset whose key is loaded by hand after boot: not the update's fault
+                log "$L$id was running before reboot; not started: encryption key not loaded ($(key_roots <<<"$lk"))"
+                body+="$L$id: not started, its storage is encrypted and the key is not loaded yet: zfs load-key $(key_roots <<<"$lk"), then start it"$'\n'
+                continue
+            fi
             if [ "$st" != running ]; then
                 log "$L$id was running before reboot, now '$st'; starting it"
                 if "$(g_cli "$id")" start "$id" 9>&-; then body+="$L$id: was not auto-started (no onboot?), started it"$'\n'
@@ -961,7 +970,11 @@ elif [ "$npk" -gt 0 ]; then title="$PT host: $npk package(s) $([ "$DRY_RUN" = 1 
 do_reboot=0
 if [ "$need_reboot" = 1 ]; then
     if [ "$rc" -ne 0 ]; then body+="reboot needed ($why) but SKIPPED because the update failed"$'\n'
-    elif [ "$HOST_REBOOT" != 1 ]; then body+="reboot needed ($why); HOST_REBOOT=0, reboot manually"$'\n'
+    elif [ "$HOST_REBOOT" != 1 ]; then body+="reboot needed ($why); HOST_REBOOT=0, reboot manually"$'\n'; by_hand=1
+    elif root_unlock_prompt; then
+        body+="reboot needed ($why), NOT done: $UNLOCK_WHY, so an automatic reboot would wait there. Reboot by hand when you can type it (ROOT_UNLOCK_UNATTENDED=1 if it unlocks by itself)"$'\n'
+        [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback"$'\n'
+        [ "$prio" = low ] && prio=default; by_hand=1
     elif ! busy_wait; then
         body+="reboot needed ($why) but $(host_busy | sed 's/^$/something/') was still running after ${REBOOT_BUSY_WAIT_MIN:-60} min; deferred to next run"$'\n'
         [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback (the kernel trial still applies)"$'\n'
@@ -993,6 +1006,11 @@ ping_send "$PING_URL_HOST" "$([ $rc -eq 0 ] && echo success || echo fail)" "$tit
 
 # the root snapshot is only kept across a reboot we check afterwards; otherwise it would just slow down writes
 if [ "${snapped:-0}" = 1 ] && [ "${upgraded:-0}" = 1 ] && [ "$do_reboot" != 1 ]; then host_snap_drop "no reboot to check"; fi
+# a reboot by hand has no trial boot: with the trial's setup the old kernel is the saved default and would boot again
+if [ "${by_hand:-0}" = 1 ] && [ "$DRY_RUN" != 1 ] && [ "$target_k" != "$running_k" ] && { [ -e "$KT_DROPIN" ] || [ -n "$(kt_get OWN_PIN)" ]; }; then
+    if kt_set_default "$target_k"; then log "reboot by hand: $target_k is now the default kernel (no trial boot)"
+    else log "WARN: could not make $target_k the default; a reboot by hand would boot $running_k again"; fi
+fi
 if [ "$do_reboot" = 1 ]; then
     if [ "$DRY_RUN" = 1 ]; then log "DRY-RUN: would reboot now ($why)"; exit 0; fi
     trial=""

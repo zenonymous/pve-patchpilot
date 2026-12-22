@@ -12,6 +12,15 @@
 - New notification backend `mail` (the local `sendmail`, to `MAIL_TO`): the default on hosts without PVE's
   notification system.
 
+**Encryption**
+- After a host reboot, a guest that can't start because its encrypted ZFS storage's key isn't loaded yet is reported
+  with the `zfs load-key` to run, instead of failing the check after boot (which rolled the host back). The guest run
+  skips such guests (`reason=key-not-loaded`) and `doctor` lists datasets whose key isn't loaded.
+- A root that asks for a passphrase at boot (ZFS `keylocation=prompt`, LUKS without a key file) no longer gets an
+  automatic reboot that would wait at the prompt: the reboot is held and you are told. `ROOT_UNLOCK_UNATTENDED=1` for
+  roots that unlock by themselves. The recommended setup (unencrypted root, encrypted guest data) is in the safety
+  model.
+
 **Host**
 - Host root rollback and the kernel trial now also work on ZFS-root hosts that boot legacy BIOS (GRUB managed by
   `proxmox-boot-tool`). Both use GRUB's own one-time boot: an entry in `grub/custom.cfg` on every EFI partition,

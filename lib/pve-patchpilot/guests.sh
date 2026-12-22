@@ -127,6 +127,10 @@ process_guest() { # id
         result "$RK=$id name=$name status=skipped reason=\"backup gate: $(tr -d '"\\' <<<"$GATE_MSG")\""; return
     fi
 
+    if [ "$state" != running ] && lk=$(guest_locked_keys "$id") && [ -n "$lk" ]; then
+        notice "key-locked:$id" "$GL$id $name: not updated: its storage is encrypted and the key is not loaded, so it can't start (zfs load-key $(key_roots <<<"$lk"))"
+        result "$RK=$id name=$name status=skipped reason=key-not-loaded"; return
+    fi
     if [ "$state" != running ]; then
         # notify-only guests are never changed: a stopped one is not trimmed, snapshotted or started
         if [ "$MODE" = notify ]; then
