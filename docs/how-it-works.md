@@ -36,6 +36,13 @@ version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for 
      fetch goes through `_cs_remote_url`, and the remaining `main` strings are only `${VAR:-default}` fallbacks).
      `HELPER_SOURCE=upstream` runs `bash /usr/bin/update` (main). Success = rc 0 **and** the version file changed.
    - `pihole`: `pihole -v` "Latest" differs, then `pihole -up`.
+   - `podman-auto[:USER,...]`: Podman's own updater, `podman auto-update`, for root and each user with lingering (or the
+     users named), run as that user (`runuser`, its `XDG_RUNTIME_DIR` and user bus). Plan: `--dry-run --format json`.
+     Apply: Podman pulls, restarts each unit, and puts back the previous image if the unit doesn't come up; any
+     container it reports `failed` or `rolled back` fails the app, so the guest's snapshot is rolled back too.
+     Covers Quadlet `.container` files with `AutoUpdate=registry|local` and units carrying the
+     `io.containers.autoupdate` label. An enabled `podman-auto-update.timer` gets a notice (it updates outside the
+     snapshot); pve-patchpilot doesn't disable it. Parsing: `podauto.py` (pure, unit-tested).
 9. `/var/run/reboot-required` in a running guest -> `pct reboot`.
    VMs also: `needs-restarting -r` (dnf/yum), the newest versioned `/boot/vmlinuz-<release>` is newer than `uname -r`,
    or the running kernel's `/lib/modules/<release>` is gone (flavor-named kernels such as Alpine's `vmlinuz-lts`).

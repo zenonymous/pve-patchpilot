@@ -1818,6 +1818,34 @@ printf 'DB_PASSWORD=hunter3secret\n' >"$HD/g/app/.env"; python3 -I "$LIB/history
 eq "history mask: changed secret -> different tag" "1" "$([ "$m1" != "$(cat "$HD/g/app/.env")" ] && echo 1)"
 rm -rf "$HD"
 
+echo "== podman-auto (podauto.py)"
+PA="python3 -I $LIB/podauto.py"
+paj() { printf '[{"Unit":"%s.service","Container":"abc (%s)","ContainerName":"%s","ContainerID":"abc","Image":"docker.io/library/%s:latest","Policy":"registry","Updated":"%s"}]' "$1" "$1" "$1" "$2" "$3"; }
+eq "podauto plan: rootful pending + rootless current, timer enabled for alice" \
+   "pending	1|podman auto-update: would update web (docker.io/library/nginx:latest)|timer	alice" \
+   "$(printf 'root\t0\tdisabled\t%s\t\nalice\t0\tenabled\t%s\t\n' "$(paj web nginx pending)" "$(paj db postgres false)" | $PA plan | paste -sd'|')"
+eq "podauto apply: rootless updated, named USER/NAME" "updated	1|podman auto-update: alice/web (docker.io/library/nginx:latest)" \
+   "$(printf 'alice\t0\tdisabled\t%s\t\n' "$(paj web nginx true)" | $PA apply | paste -sd'|')"
+eq "podauto apply: a unit Podman rolled back -> failed" "failed	1|podman auto-update FAILED for web (docker.io/library/nginx:latest, rolled back)" \
+   "$(printf 'root\t125\tdisabled\t%s\tError: restarting unit web.service\n' "$(paj web nginx 'rolled back')" | $PA apply | paste -sd'|')"
+eq "podauto apply: podman failed with output but no failed container -> failed with its error" "failed|1" \
+   "$(printf 'root\t125\tdisabled\t%s\tError: registry unreachable\n' "$(paj web nginx false)" | $PA apply | head -n 1 | tr '\t' '|')"
+PJ='[{"Unit":"web.service","Container":"0123456789ab (web)","ContainerName":"web","ContainerID":"0123456789abcdef","Image":"i:1","Policy":"registry","Updated":"failed"}'
+eq "podauto apply: an image that can't be downloaded changed nothing -> not failed, a nopull line" \
+   "current	0|podman auto-update: 0 container(s) current; image not downloaded, unchanged: web (i:1)|nopull	root	web (i:1)" \
+   "$(printf 'root\t125\tdisabled\t%s]\tError: checking image updates for container 0123456789abcdef: toomanyrequests\n' "$PJ" | $PA apply | paste -sd'|')"
+eq "podauto apply: ...and another container that did update -> updated" "updated	1" \
+   "$(printf 'root\t125\tdisabled\t%s,{"ContainerName":"b","ContainerID":"bbbbbbbbbbbbbbbb","Unit":"b.service","Image":"i:2","Updated":"true"}]\tError: updating image for container 0123456789abcdef: timeout\n' "$PJ" | $PA apply | head -n 1)"
+eq "podauto apply: failed at the restart, or for an unknown reason -> failed" "failed	1 failed	1" \
+   "$(printf 'root\t125\tdisabled\t%s]\t2 errors: checking image updates for container 0123456789abcdef: x restarting unit web.service during rollback: y\n' "$PJ" | $PA apply | head -n 1) $(printf 'root\t125\tdisabled\t%s]\tsomething else\n' "$PJ" | $PA apply | head -n 1)"
+eq "podauto: no labelled container (empty / null output) -> none" "none	0|none	0" \
+   "$(printf 'root\t0\tdisabled\t\t\n' | $PA plan | head -n 1)|$(printf 'root\t0\tdisabled\tnull\t\n' | $PA apply | head -n 1)"
+eq "podauto: a user podman couldn't be asked -> err line, never a failed update" \
+   "none	0|podman auto-update: could not ask bob|err	bob	its systemd user manager is not running (loginctl enable-linger bob)" \
+   "$(printf 'bob\t1\tdisabled\t\tits systemd user manager is not running (loginctl enable-linger bob)\n' | $PA apply | paste -sd'|')"
+eq "podauto: unreadable JSON -> err, others still counted" "current	0|err	root	unreadable output: {oops" \
+   "$(printf 'root\t0\tdisabled\t{oops\t\nalice\t0\tdisabled\t%s\t\n' "$(paj db pg false)" | $PA plan | sed -n '1p;3p' | paste -sd'|')"
+unset -f paj
 echo "== backups + restore drills (drill.py)"
 DP="python3 -I $LIB/drill.py"; DW=$(mktemp -d); N0=1796100000
 printf 'local\t[{"volid":"local:backup/vzdump-lxc-102-2026_11_30.tar.zst","vmid":102,"ctime":%s,"size":5000000000,"content":"backup","notes":"nightly"},{"volid":"local:backup/vzdump-lxc-102-2026_11_20.tar.zst","vmid":102,"ctime":%s,"size":4000000000,"content":"backup"},{"volid":"local:backup/vzdump-lxc-104-x.tar.zst","vmid":104,"ctime":%s,"size":1,"content":"backup","notes":"pve-patchpilot CT104 before update"}]\nnas\tnot json\n' $((N0 - 86400)) $((N0 - 11 * 86400)) $((N0 - 86400)) | $DP backups "pve-patchpilot " >"$DW/b"

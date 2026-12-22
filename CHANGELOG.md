@@ -11,6 +11,14 @@
 - Fixed: the check after a rollback looked once, right after the boot, and reported `STILL UNHEALTHY` while containers
   were still starting. It now waits like the check after an update (`HEALTH_TIMEOUT`, `RETRY_WAIT`).
 
+**Podman**
+- New app `podman-auto`: Podman's own updater (`podman auto-update`) for Quadlet units with `AutoUpdate=registry` and
+  other units with the `io.containers.autoupdate` label, rootful and rootless (each user with lingering, as that user),
+  run inside pve-patchpilot's snapshot and health check. A container Podman had to roll back fails the update, so the
+  guest is rolled back too. `discover` suggests it; an enabled `podman-auto-update.timer` gets a notice.
+- Rootless containers count in the health check: failed systemd user units (`USER:unit`) and running containers
+  (`USER/NAME`) of users with lingering.
+
 **Backup Server and Mail Gateway hosts**
 - The host routine (weekly upgrade, root snapshot and rollback, kernel trial, check after boot) now also runs on a
   Proxmox Backup Server 4 or Mail Gateway 9 host. The check after boot looks at that product's services, a Backup

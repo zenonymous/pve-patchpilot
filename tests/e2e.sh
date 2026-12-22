@@ -36,6 +36,10 @@
 #            that damage a backup need that PBS on this host): no backup -> skipped; a backup -> updated; with
 #            BACKUP_GATE_VERIFIED=1 an unverified one -> skipped, verified -> updated; a damaged chunk -> verification
 #            fails -> skipped, and `backups` warns
+#   quadlet: Podman's own updater (APPS podman-auto) for a rootful and a rootless (lingering user) Quadlet container
+#            with AutoUpdate=registry, images from a private registry in the guest: discover suggests podman-auto; the
+#            dry run lists both; a new image updates both; an image that exits at start is rolled back (both on the
+#            previous image, running)
 #   vendor : vendor repo packages stay on their major (newest same-major version installed, the major held with a notice,
 #            pin gone afterwards, PKG_ALLOW_MAJOR lets it through, stopped-guest flow); a service whose binary the update
 #            replaced is restarted (RESTART_OUTDATED)
@@ -67,7 +71,7 @@ IMGDIR=${E2E_IMAGE_DIR:-/var/lib/vz/pp-e2e-img}
 IMGURL=${E2E_VM_IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/latest}
 IMGNAME=debian-13-genericcloud-amd64.qcow2
 NOTES="pve-patchpilot "
-KEEP=0 KEEP_TMPL=0 ONLY="debian,bisect,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman,pbs"
+KEEP=0 KEEP_TMPL=0 ONLY="debian,bisect,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman,quadlet,pbs"
 PBSTORE=${E2E_PBS_STORAGE:-}
 while [ $# -gt 0 ]; do
     case $1 in
@@ -1152,6 +1156,63 @@ systemctl daemon-reload; systemctl enable --now pp-e2e-ppd.service >/dev/null 2>
     printf 'OS_UPDATE=1\nBISECT=0\nVENDOR_MAJOR_GUARD=0\n' >"$W/conf/guests.d/$D.conf"
     run "$D"
     ok  "VENDOR_MAJOR_GUARD=0: the next major goes through" "5.0" "$(vver | cut -d' ' -f3)"
+fi
+
+if want quadlet; then
+    Q=$((BASE + 14))
+    say "Quadlet + podman auto-update, rootful and rootless: CT $Q"
+    mkct "$Q" 'debian-13-standard' pp-e2e-quadlet "$STORAGE" 8
+    # /dev/net/tun: rootless Podman's network (pasta) needs it, and a container has none by default
+    modprobe tun 2>/dev/null
+    pct set "$Q" --features nesting=1,keyctl=1 --dev0 path=/dev/net/tun,mode=0666 >/dev/null && pct reboot "$Q" >/dev/null 2>&1; sleep 8
+    pct exec "$Q" -- sh -c 'DEBIAN_FRONTEND=noninteractive apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq install -y podman uidmap dbus-user-session >/dev/null 2>&1' ||
+        info "podman install failed"
+    # registry (rootful, back after a restart through podman-restart), three images: v1, v2, v3 exits at start
+    pct exec "$Q" -- bash -c '
+        set -e; systemctl enable podman-restart.service >/dev/null 2>&1
+        printf "[[registry]]\nlocation = \"localhost:5000\"\ninsecure = true\n" >/etc/containers/registries.conf.d/pp-e2e.conf
+        podman run -d --restart=always -p 127.0.0.1:5000:5000 --name reg docker.io/library/registry:2 >/dev/null
+        for v in 1 2 3; do mkdir -p /srv/q$v; c="[\"httpd\",\"-f\",\"-p\",\"3000\"]"; [ $v = 3 ] && c="[\"false\"]"
+            printf "FROM docker.io/library/busybox:1.36\nLABEL v=$v\nCMD $c\n" >/srv/q$v/Dockerfile
+            podman build -q -t localhost:5000/ppq:v$v /srv/q$v >/dev/null; done
+        podman tag localhost:5000/ppq:v1 localhost:5000/ppq:latest; podman push -q localhost:5000/ppq:latest
+        printf "[Container]\nImage=localhost:5000/ppq:latest\nContainerName=web\nAutoUpdate=registry\n[Install]\nWantedBy=multi-user.target\n" >/etc/containers/systemd/web.container
+        systemctl daemon-reload; systemctl start web.service
+        # rootless: alice with lingering; sub-IDs inside the unprivileged container'"'"'s 65536 IDs; vfs storage (no fuse here).
+        # ignore_chown_errors: those IDs are too few for files of nobody (65534), which busybox has
+        useradd -m -s /bin/bash alice; sed -i "/^alice:/d" /etc/subuid /etc/subgid; echo alice:10000:50000 >>/etc/subuid; echo alice:10000:50000 >>/etc/subgid
+        loginctl enable-linger alice; for _ in $(seq 1 20); do [ -S /run/user/$(id -u alice)/bus ] && break; sleep 1; done
+        runuser -u alice -- sh -c "mkdir -p ~/.config/containers/systemd && printf \"[storage]\ndriver = \\\"vfs\\\"\n[storage.options.vfs]\nignore_chown_errors = \\\"true\\\"\n\" >~/.config/containers/storage.conf"
+        runuser -u alice -- sh -c "printf \"[Container]\nImage=localhost:5000/ppq:latest\nContainerName=uweb\nAutoUpdate=registry\n[Install]\nWantedBy=default.target\n\" >~/.config/containers/systemd/uweb.container"
+        cd / && runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/$(id -u alice) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u alice)/bus \
+            sh -c "systemctl --user daemon-reload && systemctl --user start uweb.service"' >"$W/quadlet-setup.log" 2>&1 || { info "quadlet setup failed:"; tail -n 8 "$W/quadlet-setup.log" | sed 's/^/   | /'
+            pct exec "$Q" -- sh -c 'ls -l /dev/net/tun; journalctl -n 40 --no-pager -o cat _UID=$(id -u alice)' 2>&1 | cut -c1-300 | sed 's/^/   | /'; }
+    sleep 5
+    qv() { pct exec "$Q" -- sh -c 'podman inspect -f "{{index .Config.Labels \"v\"}} {{.State.Status}}" web 2>/dev/null | head -n 1'; }
+    uv() { pct exec "$Q" -- sh -c 'cd / && runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/$(id -u alice) podman inspect -f "{{index .Config.Labels \"v\"}} {{.State.Status}}" uweb 2>/dev/null | head -n 1'; }
+    ok  "setup: rootful Quadlet web on v1, running"   "1 running" "$(qv)"
+    ok  "setup: rootless Quadlet alice/uweb on v1, running" "1 running" "$(uv)"
+    pct exec "$Q" -- systemctl enable podman-auto-update.timer >/dev/null 2>&1
+    disc=$(pp discover --guest "$Q" 2>&1)
+    okm "discover suggests podman-auto"              '"podman-auto"|podman-auto' "$disc"
+    okm "discover: the timer updates outside the snapshot" 'podman-auto-update.timer is enabled for root' "$disc"
+    pct exec "$Q" -- systemctl disable --now podman-auto-update.timer >/dev/null 2>&1
+    printf 'OS_UPDATE=0\nAPPS=("podman-auto")\nBISECT=0\n' >"$W/conf/guests.d/$Q.conf"
+    # (pushed without moving the local tag: a new image exists only in the registry until the update pulls it)
+    pct exec "$Q" -- sh -c 'podman push -q localhost:5000/ppq:v2 localhost:5000/ppq:latest'
+    run "$Q" --dry-run
+    okm "dry run lists both containers"              'would update web \(localhost:5000/ppq:latest\), alice/uweb \(localhost:5000/ppq:latest\)' "$(field "$RES" apps)"
+    ok  "dry run changed nothing"                    "1 running|1 running" "$(qv)|$(uv)"
+    run "$Q"
+    ok  "new image -> updated"                       "updated" "$(field "$RES" status)"
+    okm "apps: both updated"                         'podman auto-update: web \(localhost:5000/ppq:latest\), alice/uweb' "$(field "$RES" apps)"
+    ok  "both on v2, running"                        "2 running|2 running" "$(sleep 3; qv)|$(uv)"
+    [ "$(field "$RES" status)" = updated ] || sed -n '/podman/p' "$LOGF" | tail -n 8 | sed 's/^/   | /'
+    pct exec "$Q" -- sh -c 'podman push -q localhost:5000/ppq:v3 localhost:5000/ppq:latest'
+    run "$Q"
+    ok  "image that exits at start -> rolled back"   "rolled-back" "$(field "$RES" status)"
+    ok  "after rollback: both on v2, running"        "2 running|2 running" "$(sleep 10; qv)|$(uv)"
+    unset -f qv uv
 fi
 
 if want pbs && [ -z "$PBSTORE" ]; then
