@@ -231,7 +231,7 @@ for u in $users; do
     t=disabled; (cd / && "$@" systemctl $sc is-enabled podman-auto-update.timer) >/dev/null 2>&1 && t=enabled
     if [ "$mode" = dry ]; then out=$(cd / && "$@" podman auto-update --dry-run --format json 2>"$e"); rc=$?
     else out=$(cd / && "$@" podman auto-update --format json 2>"$e"); rc=$?; fi
-    printf "%s\t%s\t%s\t%s\t%s\n" "$u" "$rc" "$t" "$(printf "%s" "$out" | tr "\n\t" "  ")" "$(tail -n 3 "$e" | tr "\n\t" "  ")"
+    printf "%s\t%s\t%s\t%s\t%s\n" "$u" "$rc" "$t" "$(printf "%s" "$out" | tr "\n\t" "  ")" "$(tail -c 8000 "$e" | tr "\n\t" "  ")"
 done'
 
 # app_step id name app phase(plan|apply) -> appends to APP_LOG; rc 1 = failure, rc 2 = notify-only/skip
@@ -354,7 +354,8 @@ app_step() {
         while IFS=$'\t' read -r k u e; do
             case $k in
                 timer) notice "podman-timer:$GL$id:$u" "$GL$id $name: podman-auto-update.timer is enabled for $u: it updates those containers outside pve-patchpilot's snapshot and health check. To leave them to pve-patchpilot: $([ "$u" = root ] && echo "systemctl disable --now podman-auto-update.timer" || echo "systemctl --user -M $u@ disable --now podman-auto-update.timer")" ;;
-                err) notice "podman-auto-err:$GL$id:$u" "$GL$id $name: podman-auto: could not ask Podman for $u: $e" ;;
+                err) notice "podman-auto-err:$GL$id:$u" "$GL$id $name: podman-auto: could not ask Podman for $u: ${e:0:400}" ;;
+                nopull) notice "podman-pull:$GL$id:$u" "$GL$id $name: podman-auto: the new image could not be checked or downloaded (registry error, rate limit or network) for $e. Nothing was changed; the next run tries again" ;;
             esac
         done < <(tail -n +3 <<<"$out")
         log "  $txt"

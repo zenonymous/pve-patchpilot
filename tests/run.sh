@@ -1725,6 +1725,14 @@ eq "podauto apply: a unit Podman rolled back -> failed" "failed	1|podman auto-up
    "$(printf 'root\t125\tdisabled\t%s\tError: restarting unit web.service\n' "$(paj web nginx 'rolled back')" | $PA apply | paste -sd'|')"
 eq "podauto apply: podman failed with output but no failed container -> failed with its error" "failed|1" \
    "$(printf 'root\t125\tdisabled\t%s\tError: registry unreachable\n' "$(paj web nginx false)" | $PA apply | head -n 1 | tr '\t' '|')"
+PJ='[{"Unit":"web.service","Container":"0123456789ab (web)","ContainerName":"web","ContainerID":"0123456789abcdef","Image":"i:1","Policy":"registry","Updated":"failed"}'
+eq "podauto apply: an image that can't be downloaded changed nothing -> not failed, a nopull line" \
+   "current	0|podman auto-update: 0 container(s) current; image not downloaded, unchanged: web (i:1)|nopull	root	web (i:1)" \
+   "$(printf 'root\t125\tdisabled\t%s]\tError: checking image updates for container 0123456789abcdef: toomanyrequests\n' "$PJ" | $PA apply | paste -sd'|')"
+eq "podauto apply: ...and another container that did update -> updated" "updated	1" \
+   "$(printf 'root\t125\tdisabled\t%s,{"ContainerName":"b","ContainerID":"bbbbbbbbbbbbbbbb","Unit":"b.service","Image":"i:2","Updated":"true"}]\tError: updating image for container 0123456789abcdef: timeout\n' "$PJ" | $PA apply | head -n 1)"
+eq "podauto apply: failed at the restart, or for an unknown reason -> failed" "failed	1 failed	1" \
+   "$(printf 'root\t125\tdisabled\t%s]\t2 errors: checking image updates for container 0123456789abcdef: x restarting unit web.service during rollback: y\n' "$PJ" | $PA apply | head -n 1) $(printf 'root\t125\tdisabled\t%s]\tsomething else\n' "$PJ" | $PA apply | head -n 1)"
 eq "podauto: no labelled container (empty / null output) -> none" "none	0|none	0" \
    "$(printf 'root\t0\tdisabled\t\t\n' | $PA plan | head -n 1)|$(printf 'root\t0\tdisabled\tnull\t\n' | $PA apply | head -n 1)"
 eq "podauto: a user podman couldn't be asked -> err line, never a failed update" \

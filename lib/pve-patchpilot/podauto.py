@@ -11,9 +11,11 @@ text out.
                                  or podman itself failed); N: containers pending / updated / failed
          line 2: the text for the run log and the result line
          then "timer<TAB>USER" for each user whose podman-auto-update.timer is enabled (it updates outside the snapshot)
+         "nopull<TAB>USER<TAB>CONTAINERS" for those whose new image could not be checked or downloaded (nothing changed)
          and "err<TAB>USER<TAB>TEXT" for each user podman couldn't be asked (a notice, never a failed update)
 """
 import json
+import re
 import sys
 
 
@@ -44,9 +46,21 @@ def who(user, it):
     return name if user == "root" else f"{user}/{name}"
 
 
+def not_downloaded(it, err):
+    """A "failed" container whose only error is that its new image could not be checked or downloaded (registry error,
+    rate limit, network): Podman changed nothing and it still runs, so there is nothing to roll back."""
+    cid = str(it.get("ContainerID") or str(it.get("Container") or "").split(" ")[0])
+    unit = str(it.get("Unit") or "")
+    if len(cid) < 12 or re.search(r"rolling back image for container " + re.escape(cid), err):
+        return False
+    if unit and f"restarting unit {unit} during" in err:
+        return False
+    return bool(re.search(r"(checking image updates|updating image) for container " + re.escape(cid), err))
+
+
 def summarize(mode, users):
     out, extra = [], []
-    pend, upd, bad, cur, errs = [], [], [], 0, []
+    pend, upd, bad, cur, errs, nopull = [], [], [], 0, [], []
     for user, rc, timer, items, err in users:
         if timer == "enabled":
             extra.append(f"timer\t{user}")
@@ -60,15 +74,19 @@ def summarize(mode, users):
                 pend.append(f"{who(user, it)} ({img})")
             elif u == "true":
                 upd.append(f"{who(user, it)} ({img})")
+            elif u == "failed" and not_downloaded(it, err):
+                nopull.append((user, f"{who(user, it)} ({img})"))
             elif u in ("failed", "rolled back", "rolled-back"):
                 bad.append(f"{who(user, it)} ({img}, {u})")
             else:
                 cur += 1
-        if rc not in ("0", "") and items and not bad:
+        if rc not in ("0", "") and items and not bad and not any(n[0] == user for n in nopull):
             bad.append(f"{user}: podman auto-update exited {rc}{': ' + err if err else ''}")
     for user, e in errs:
         extra.append(f"err\t{user}\t{e}")
-    total = len(pend) + len(upd) + len(bad) + cur
+    for u in dict.fromkeys(n[0] for n in nopull):
+        extra.append(f"nopull\t{u}\t{', '.join(t for x, t in nopull if x == u)}")
+    total = len(pend) + len(upd) + len(bad) + len(nopull) + cur
     if bad:
         state, n = "failed", len(bad)
         text = f"podman auto-update FAILED for {', '.join(bad)}" + (f"; updated {', '.join(upd)}" if upd else "")
@@ -77,11 +95,13 @@ def summarize(mode, users):
     elif mode == "plan" and pend:
         state, n, text = "pending", len(pend), f"podman auto-update: would update {', '.join(pend)}"
     elif total:
-        state, n, text = "current", 0, f"podman auto-update: {total} container(s) current"
+        state, n, text = "current", 0, f"podman auto-update: {cur} container(s) current"
     elif errs:
         state, n, text = "none", 0, "podman auto-update: could not ask " + ", ".join(u for u, _ in errs)
     else:
         state, n, text = "none", 0, "podman auto-update: no container with an io.containers.autoupdate label"
+    if nopull:
+        text += f"; image not downloaded, unchanged: {', '.join(t for _, t in nopull)}"
     out.append(f"{state}\t{n}")
     out.append(text)
     return out + extra
