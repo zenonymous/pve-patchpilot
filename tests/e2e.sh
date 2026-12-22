@@ -889,6 +889,9 @@ fi
 # it ran completely (a check that is only true on the old version), so the rollback has a real migration to undo.
 # (PATH: pct exec passes on ours, which over ssh has no /usr/local/bin, where pihole is)
 gexec() { local id=$1; shift; pct exec "$id" -- env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -c "$@"; }
+run_dl() { # run, again (up to 3 times) while the public registry's own rate limit keeps the images from being downloaded
+    local n; for n in 1 2 3; do run "$@"; [[ $RES == *"images not downloaded"* ]] && [ "$n" -lt 3 ] || return 0; info "registry rate limit: again in 90 s"; sleep 90; done
+}
 until_ok() { # SECONDS COMMAND... -> waits until the command succeeds
     local t=$1; shift; for _ in $(seq 1 $((t / 5))); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; return 1
 }
@@ -936,7 +939,10 @@ if want immich; then
 
     # the registry is unreachable: nothing changes, and above all no rollback (it would restart a healthy guest)
     iconf 60; ids() { gexec "$I" 'docker inspect -f "{{.Id}} {{.State.StartedAt}}" $(docker ps -q) | sort | sha256sum | cut -c1-12; cut -d" " -f22 /proc/1/stat'; }   # containers and their start times, the guest's own start
-    info "wants a reboot before the run: $(gexec "$I" '[ -f /run/reboot-required ] && echo "yes ($(paste -sd" " /run/reboot-required.pkgs 2>/dev/null))" || echo no')"
+    # (installing Docker brought dbus, which asks for a reboot: a run would do that, and it is not what is tested here)
+    pct reboot "$I" >/dev/null 2>&1; sleep 10
+    until_ok 300 gexec "$I" 'curl -fsS -m 5 http://127.0.0.1:2283/api/server/ping | grep -q pong' || info "immich does not answer after the reboot"
+    ok  "setup: no reboot pending"                 "no" "$(gexec "$I" '[ -e /run/reboot-required ] && echo yes || echo no')"
     X0=$(ids); gexec "$I" 'cp /etc/hosts /etc/hosts.pp; echo "127.0.0.1 ghcr.io" >>/etc/hosts'
     run "$I"
     ok  "registry down -> not rolled back"         "ok" "$(field "$RES" status)"
@@ -945,14 +951,14 @@ if want immich; then
     gexec "$I" 'mv /etc/hosts.pp /etc/hosts'
 
     iconf 150 "guest:grep -qx IMMICH_VERSION=$IO /opt/immich/.env"
-    run "$I"
+    run_dl "$I"
     ok  "update that ends unhealthy -> rolled back" "rolled-back" "$(field "$RES" status)"
     okm "the new version had really started (data checks, containers)" 'IMMICH_VERSION v[0-9.]+ -> v[0-9.]+; compose /opt/immich: [1-9]' "$(field "$RES" apps)"
     okm "healthy after the rollback (it waits for the containers)" 'healthy after rollback' "$(field "$RES" detail)"
     ok  "old version again, photos intact"         "$IO $IO $D0" "$(ienv) $(iver) $(idata)"
 
     iconf 300
-    run "$I"
+    run_dl "$I"
     ok  "update"                                   "updated" "$(field "$RES" status)"
     ok  "$IV runs, photos intact"                  "$IV $IV $D0" "$(ienv) $(iver) $(idata)"
 fi
@@ -969,10 +975,13 @@ if want pihole; then
         pihole-FTL --config dns.hosts "[ \"192.0.2.10 nas.pp-e2e\" ]" >/dev/null
         pihole-FTL sqlite3 /etc/pihole/gravity.db "insert or ignore into adlist (address, enabled) values ('"'"'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts'"'"', 1)"
         pihole deny blocked.pp-e2e.example >/dev/null; pihole -g >/dev/null 2>&1' || { info "pihole setup failed"; gexec "$I" "tail -n 5 /root/pi.log; command -v pihole pihole-FTL"; }
-    # step core back to the release before (what an install that missed the last update looks like to pihole -v and -up)
+    # step core back to the release before: the repository, then that release's own installer in repair mode (it installs the
+    # scripts of the checked-out release), as on an install that missed the last update
     gexec "$I" 'set -e; cd /etc/.pihole; git fetch -q --unshallow --tags 2>/dev/null || git fetch -q --tags
         new=$(git describe --abbrev=0 --tags); old=$(git describe --abbrev=0 --tags "$new^"); git reset -q --hard "$old"
-        echo "$old $new" >/root/versions; pihole updatechecker' || info "pihole: could not step back"
+        echo "$old $new" >/root/versions
+        bash "/etc/.pihole/automated install/basic-install.sh" --repair --unattended >/root/back.log 2>&1 || tail -n 8 /root/back.log
+        pihole updatechecker' || info "pihole: could not step back"
     read -r PO PN < <(gexec "$I" 'cat /root/versions')
     info "core $PO -> $PN"
     pcore() { gexec "$I" 'pihole -v | sed -n "s/^Core version is \([^ ]*\).*/\1/p"'; }
