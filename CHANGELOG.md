@@ -10,6 +10,16 @@
 - Rootless containers count in the health check: failed systemd user units (`USER:unit`) and running containers
   (`USER/NAME`) of users with lingering.
 
+**Backup Server and Mail Gateway hosts**
+- The host routine (weekly upgrade, root snapshot and rollback, kernel trial, check after boot) now also runs on a
+  Proxmox Backup Server 4 or Mail Gateway 9 host. The check after boot looks at that product's services, a Backup
+  Server's reboot waits for its running tasks, its own main packages are protected from removal, and its next major
+  is reported. Guest commands say they don't apply. The `.deb` depends on PVE 9, PBS 4 or PMG 9.
+- The check after boot no longer rolls a host back for one of its main services that was already down before the
+  upgrade; it reports it (on PVE hosts too), and so does `doctor`.
+- New notification backend `mail` (the local `sendmail`, to `MAIL_TO`): the default on hosts without PVE's
+  notification system.
+
 **Encryption**
 - After a host reboot, a guest that can't start because its encrypted ZFS storage's key isn't loaded yet is reported
   with the `zfs load-key` to run, instead of failing the check after boot (which rolled the host back). The guest run
