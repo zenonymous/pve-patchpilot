@@ -881,7 +881,8 @@ fi
 # ---- the app updaters against the real apps (immich, pihole, helper): current upstream releases, GitHub and registries,
 # so not in the default list. Each starts from an older version with data in it; the first update is made to fail AFTER
 # it ran completely (a check that is only true on the old version), so the rollback has a real migration to undo.
-gexec() { local id=$1; shift; pct exec "$id" -- bash -c "$@"; }
+# (PATH: pct exec passes on ours, which over ssh has no /usr/local/bin, where pihole is)
+gexec() { local id=$1; shift; pct exec "$id" -- env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -c "$@"; }
 until_ok() { # SECONDS COMMAND... -> waits until the command succeeds
     local t=$1; shift; for _ in $(seq 1 $((t / 5))); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; return 1
 }
@@ -928,7 +929,7 @@ if want immich; then
         "CHECKS=(\"http://{ip}:2283/api/server/ping|pong\"${2:+ \"$2\"})" >"$W/conf/guests.d/$I.conf"; }
 
     # the registry is unreachable: nothing changes, and above all no rollback (it would restart a healthy guest)
-    iconf 60; ids() { gexec "$I" 'docker ps -q --no-trunc | sort | sha256sum | cut -c1-12; stat -c %Y /proc/1'; }
+    iconf 60; ids() { gexec "$I" 'docker inspect -f "{{.Id}} {{.State.StartedAt}}" $(docker ps -q) | sort | sha256sum | cut -c1-12; cut -d" " -f22 /proc/1/stat'; }   # containers and their start times, the guest's own start
     X0=$(ids); gexec "$I" 'cp /etc/hosts /etc/hosts.pp; echo "127.0.0.1 ghcr.io" >>/etc/hosts'
     run "$I"
     ok  "registry down -> not rolled back"         "ok" "$(field "$RES" status)"
@@ -959,8 +960,8 @@ if want pihole; then
         curl -fsSL https://raw.githubusercontent.com/pi-hole/pi-hole/master/automated%20install/basic-install.sh -o /root/pi.sh
         bash /root/pi.sh --unattended >/root/pi.log 2>&1 || { tail -n 15 /root/pi.log; exit 1; }
         pihole-FTL --config dns.hosts "[ \"192.0.2.10 nas.pp-e2e\" ]" >/dev/null
-        pihole-FTL sqlite3 /etc/pihole/gravity.db "insert or ignore into adlist (address, enabled) values (\"https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts\", 1)"
-        pihole deny blocked.pp-e2e.example >/dev/null; pihole -g >/dev/null 2>&1' || info "pihole setup failed"
+        pihole-FTL sqlite3 /etc/pihole/gravity.db "insert or ignore into adlist (address, enabled) values ('"'"'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts'"'"', 1)"
+        pihole deny blocked.pp-e2e.example >/dev/null; pihole -g >/dev/null 2>&1' || { info "pihole setup failed"; gexec "$I" "tail -n 5 /root/pi.log; command -v pihole pihole-FTL"; }
     # step core back to the release before (what an install that missed the last update looks like to pihole -v and -up)
     gexec "$I" 'set -e; cd /etc/.pihole; git fetch -q --unshallow --tags 2>/dev/null || git fetch -q --tags
         new=$(git describe --abbrev=0 --tags); old=$(git describe --abbrev=0 --tags "$new^"); git reset -q --hard "$old"
