@@ -409,9 +409,9 @@ pct start 9950
 EOS
                 host_test enc-root-snapshot "pve-patchpilot host --test-root-snapshot all" /var/lib/pve-patchpilot/host-test-report.txt || rc=1
                 local ej er ed
-                ej=$(on 'journalctl -t pve-patchpilot-host --no-pager | grep -c "CT9950 was running before reboot; not started: encryption key not loaded (rpool/pp-enc)"')
-                er=$(on 'pve-patchpilot guests --guest 9950 2>&1 | grep -o "RESULT .*" | tail -n 1')
-                ed=$(on 'pve-patchpilot doctor 2>&1 | grep -c "with the key not loaded: rpool/pp-enc"')
+                ej=$(on 'journalctl -t pve-patchpilot-host --no-pager | grep -c "CT9950 was running before reboot; not started: encryption key not loaded (rpool/pp-enc)"') || true
+                er=$(on 'pve-patchpilot guests --guest 9950 2>&1 | grep -o "RESULT .*" | tail -n 1') || true
+                ed=$(on 'pve-patchpilot doctor 2>&1 | grep -c "with the key not loaded: rpool/pp-enc"') || true
                 { echo "post-boot journal lines: $ej"; echo "guest run: $er"; echo "doctor lines: $ed"; } >"$NT_OUT/enc-checks.txt"
                 if [ "${ej:-0}" -ge 1 ] && [[ $er == *status=skipped*reason=key-not-loaded* ]] && [ "${ed:-0}" -ge 1 ]; then result enc-checks "passed (post-boot, guest run, doctor)"
                 else result enc-checks "FAILED ($(paste -sd';' "$NT_OUT/enc-checks.txt"))"; rc=1; fi
