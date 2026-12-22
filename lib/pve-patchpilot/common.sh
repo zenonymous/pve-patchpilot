@@ -71,6 +71,7 @@ IMMICH_ACK=""
 LOCK_WAIT_GUESTS=3600
 LOCK_WAIT_HOST=14400
 HOST_REBOOT=1
+ROOT_UNLOCK_UNATTENDED=0    # 1: an encrypted root unlocks by itself at boot (TPM, Tang/clevis, key file): reboots are not held
 NEXT_DEBIAN_CODENAME=""     # "" = derived from the host's codename (next_debian_codename); set to override
 ALLOW_CLUSTER=0             # 1 (or --allow-cluster): run on a cluster node, per node (see docs/cluster.md)
 CLUSTER_LOCK_WAIT_MIN=90    # cluster: how long a node that needs a reboot waits while another node holds the reboot lock
@@ -390,6 +391,61 @@ guest_storages() {
         sed -nE 's/^(rootfs|mp[0-9]+|(scsi|virtio|sata|ide)[0-9]+|efidisk0|tpmstate0): ([^,]+).*/\3/p' |
         grep -v '^/' | grep -vx none | cut -d: -f1 | sort -u
 }
+# root_unlock_prompt -> rc 0 (UNLOCK_WHY set) if booting this host waits for someone to type a passphrase: a ZFS root
+# whose encryption root has keylocation=prompt, or a root on LUKS whose crypttab entry has no key file. An automatic
+# reboot would hang there; ROOT_UNLOCK_UNATTENDED=1 says it unlocks by itself (TPM, Tang/clevis, a key in the initramfs).
+root_unlock_prompt() {
+    local src fs er kl n key
+    UNLOCK_WHY=""
+    [ "${ROOT_UNLOCK_UNATTENDED:-0}" = 1 ] && return 1
+    read -r src fs < <(findmnt -n -o SOURCE,FSTYPE / 2>/dev/null)
+    if [ "$fs" = zfs ]; then
+        er=$(zfs get -H -o value encryptionroot "$src" 2>/dev/null)
+        [ -n "$er" ] && [ "$er" != - ] || return 1
+        kl=$(zfs get -H -o value keylocation "$er" 2>/dev/null)
+        [ "$kl" = prompt ] || return 1
+        UNLOCK_WHY="the root dataset $src is encrypted and $er asks for its passphrase at boot"; return 0
+    fi
+    for n in $(lsblk -n -s -o NAME,TYPE "$src" 2>/dev/null | awk '$2 == "crypt" {sub(/^[^[:alnum:]]+/, "", $1); print $1}'); do
+        key=$(awk -v n="$n" '$1 == n {print $3}' "${PP_CRYPTTAB:-/etc/crypttab}" 2>/dev/null)
+        case $key in ""|none|-) UNLOCK_WHY="the root filesystem is on the encrypted device $n, unlocked with a passphrase at boot (/etc/crypttab)"; return 0 ;; esac
+    done
+    return 1
+}
+# storage_dir STORAGE -> the folder of a directory storage (its disks are files in it), or nothing
+storage_dir() {
+    pvesh get "/storage/$1" --output-format json 2>/dev/null | python3 -I -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit()
+if d.get("type")=="dir": print(d.get("path",""))'
+}
+# path_locked_key PATH -> "dataset<TAB>encryption root" if PATH is on a ZFS dataset (the one with the longest mountpoint
+# above it) whose key is not loaded; nothing otherwise
+path_locked_key() {
+    zfs list -H -t filesystem -o name,mountpoint,keystatus,encryptionroot 2>/dev/null | awk -F'\t' -v p="${1%/}/" '
+        $2 ~ /^\// { m = $2; sub(/\/$/, "", m); m = m "/"; if (index(p, m) == 1 && length(m) >= best) { best = length(m); st = $3; d = $1 "\t" $4 } }
+        END { if (st == "unavailable") print d }'
+}
+# guest_locked_keys ID -> "dataset (key of ENCRYPTIONROOT not loaded)" per ZFS volume, directory-storage volume or bind
+# mount of the guest whose encryption key is not loaded (an encrypted data dataset whose key is loaded by hand after
+# boot): the guest can't start until then, or would start on an empty folder
+guest_locked_keys() {
+    local st vol ds root
+    while IFS=: read -r st vol; do
+        if [[ $st == /* ]]; then ds=""; vol=$st; else ds=$(zfs_storage_dataset "$st"); vol=${vol##*/}; fi   # (linked clone: base-.../vm-...)
+        if [ -z "$ds" ]; then
+            [[ $st == /* ]] || vol=$(storage_dir "$st"); [ -n "$vol" ] || continue
+            IFS=$'\t' read -r ds root < <(path_locked_key "$vol") || continue
+            printf '%s (key of %s not loaded)\n' "$ds" "${root:-?}"; continue
+        fi
+        [ "$(zfs get -H -o value keystatus "$ds/$vol" 2>/dev/null)" = unavailable ] || continue
+        root=$(zfs get -H -o value encryptionroot "$ds/$vol" 2>/dev/null)
+        printf '%s (key of %s not loaded)\n' "$ds/$vol" "${root:-?}"
+    done < <(g_cfg "$1" | sed '/^\[/,$d' | grep -v 'media=cdrom' |
+             sed -nE 's/^(rootfs|mp[0-9]+|(scsi|virtio|sata|ide)[0-9]+|efidisk0|tpmstate0): ([^,]+).*/\3/p' | grep -E '^/|:')
+}
+# key_roots < guest_locked_keys output -> the unique encryption roots, space-separated   (pure)
+key_roots() { sed -nE 's/.*\(key of (.*) not loaded\)$/\1/p' | sort -u | paste -sd' '; }
 # guest_pools_ok ID -> rc 1 if any pool backing the guest is over its limit; sets THIN_MSG, and POOL_WARNS
 # (one "KIND:NAME<TAB>text" line per pool at a warning level; empty if none)
 guest_pools_ok() {

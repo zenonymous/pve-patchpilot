@@ -6,6 +6,11 @@
 #                                    switch it to the no-subscription repo, upgrade, snapshot `clean-install`
 #   nested-test.sh prepare           copy THIS checkout into it, install, add test guests, snapshot `prepared`
 #   nested-test.sh run SUITE...      unit | host | e2e:SCENARIOS (e.g. e2e:debian,rehearse); reports in NT_OUT.
+#                                    enc: (ZFS hosts) a running container on an encrypted dataset whose key is not
+#                                    loaded after a reboot: the root snapshot self-test must still pass (not roll back),
+#                                    the guest run skips it, doctor names the dataset
+#                                    byhand: HOST_REBOOT=0 with the kernel trial set up, on the older kernel: after a host
+#                                    run, a plain reboot must boot the newest kernel (2 reboots, then rolled back)
 #                                    e2e:...qcow2... also runs on a loopback NFS storage, added for the run only;
 #                                    e2e:...pbs... installs Proxmox Backup Server in the test VM (a datastore and a
 #                                    PVE storage for it, removed after the run; the package stays)
@@ -412,6 +417,19 @@ host_test() { # NAME COMMAND REPORT-FILE: a self-test that reboots the VM; snaps
     grep -q 'ALL PASSED' <<<"$r" && { result "$name" "ALL PASSED"; return 0; }
     result "$name" "FAILED (report: $NT_OUT/$name-report.txt)"; return 1
 }
+plain_reboot() { # reboot the VM the ordinary way -> rc 0 once it is up again (a new boot ID), rc 1 after 10 minutes
+    local b; b=$(on 'cat /proc/sys/kernel/random/boot_id'); on systemctl reboot || true
+    new_boot "$b"
+}
+new_boot() { # OLD-BOOT-ID -> rc 0 once the VM runs another boot, rc 1 after 10 minutes
+    local b=$1 n end
+    end=$(( $(date +%s) + 600 ))
+    while [ "$(date +%s)" -lt "$end" ]; do
+        sleep 10; n=$(timeout 15 "${SSH[@]}" "root@$IP" 'cat /proc/sys/kernel/random/boot_id' </dev/null 2>/dev/null) || continue
+        [ -n "$n" ] && [ "$n" != "$b" ] && { sleep 30; return 0; }
+    done
+    return 1
+}
 run() {
     guard; local s rc=0
     on 'cd /root/pve-patchpilot && git log --oneline -1' >"$NT_OUT/commit.txt" || true
@@ -432,6 +450,75 @@ run() {
                         || { result kernel-trial "FAILED: setup (log: $NT_OUT/setup-kernel-trial.log)"; rc=1; continue; }
                     host_test kernel-trial "pve-patchpilot host --test-kernel-trial" /var/lib/pve-patchpilot/kernel-test-report.txt || rc=1
                 else result kernel-trial "skipped: only one kernel installed"; fi ;;
+            enc)
+                on 'zfs list -H rpool >/dev/null 2>&1' || { result enc "skipped: no ZFS pool rpool"; continue; }
+                if ! on 'bash -s' >"$NT_OUT/enc-setup.log" 2>&1 <<'EOS'; then result enc "FAILED: setup (log: $NT_OUT/enc-setup.log)"; rc=1; continue; fi
+set -e
+echo pp-nested-passphrase | zfs create -o encryption=on -o keyformat=passphrase -o keylocation=prompt rpool/pp-enc
+pvesm add zfspool pp-enc --pool rpool/pp-enc --content rootdir,images
+t=$(pveam list local | awk 'NR > 1 && /debian-13-standard/ {print $1}' | head -n 1)
+if [ -z "$t" ]; then n=$(pveam available --section system | awk '{print $2}' | grep '^debian-13-standard' | sort -V | tail -n 1); pveam download local "$n" >/dev/null; t=local:vztmpl/$n; fi
+pct create 9950 "$t" --hostname pp-enc --rootfs pp-enc:2 --memory 512 --unprivileged 1 --net0 name=eth0,bridge=vmbr1,ip=dhcp --onboot 1 >/dev/null
+# (snap shuts the VM down, which unloads the key: every test must load it and start the guest itself, just before)
+cat >/root/pp-enc-go <<'GO'
+#!/bin/bash
+[ "$(zfs get -H -o value keystatus rpool/pp-enc)" = available ] || echo pp-nested-passphrase | zfs load-key rpool/pp-enc || exit 1
+pct status 9950 | grep -q running || pct start 9950 || exit 1
+for _ in $(seq 1 30); do pct exec 9950 -- true 2>/dev/null && break; sleep 2; done
+pct status 9950 | grep -q running || exit 1
+echo "enc guest running before: yes"
+[ $# = 0 ] || exec "$@"
+GO
+chmod 755 /root/pp-enc-go
+/root/pp-enc-go
+EOS
+                # first one reboot without a rollback, with the guest running before it: what did the check after boot say?
+                local ej er ed eb
+                snap pre-enc-good "before the enc reboot"; eb=$(on 'cat /proc/sys/kernel/random/boot_id')
+                on '/root/pp-enc-go pve-patchpilot host --test-root-snapshot good --yes' >"$NT_OUT/enc-good.log" 2>&1 || true
+                new_boot "$eb" || { result enc "FAILED: no ssh after the reboot"; rc=1; rollback pre-enc-good; continue; }
+                on 'for _ in $(seq 1 60); do journalctl -b -t pve-patchpilot-host | grep -q POSTBOOT && break; sleep 5; done; journalctl -b -t pve-patchpilot-host --no-pager' >"$NT_OUT/enc-postboot.log" 2>&1 || true
+                ej=$(grep -c "CT9950 was running before reboot; not started: encryption key not loaded (rpool/pp-enc)" "$NT_OUT/enc-postboot.log") || true
+                grep -q 'POSTBOOT ok' "$NT_OUT/enc-postboot.log" || ej=0   # ...and the host must count as fine
+                grep -q 'enc guest running before: yes' "$NT_OUT/enc-good.log" || ej=0     # ...with the guest really running before
+                er=$(on 'pve-patchpilot guests --guest 9950 2>&1 | grep -o "RESULT .*" | tail -n 1') || true
+                ed=$(on 'pve-patchpilot doctor 2>&1 | grep -c "with the key not loaded: rpool/pp-enc"') || true
+                { echo "post-boot journal lines: $ej"; echo "guest run: $er"; echo "doctor lines: $ed"; } >"$NT_OUT/enc-checks.txt"
+                if [ "${ej:-0}" -ge 1 ] && [[ $er == *status=skipped*reason=key-not-loaded* ]] && [ "${ed:-0}" -ge 1 ]; then result enc-checks "passed (post-boot, guest run, doctor)"
+                else result enc-checks "FAILED ($(paste -sd';' "$NT_OUT/enc-checks.txt"))"; rc=1; fi
+                # then the full self-test with its forced rollback, again with the guest running before
+                host_test enc-root-snapshot "/root/pp-enc-go pve-patchpilot host --test-root-snapshot all" /var/lib/pve-patchpilot/host-test-report.txt || rc=1
+                on 'grep -q "enc guest running before: yes" /var/lib/vz/enc-root-snapshot.log' || { result enc-root-snapshot-guest "FAILED: the guest was not running before the test"; rc=1; }
+                on 'echo pp-nested-passphrase | zfs load-key rpool/pp-enc 2>/dev/null; pct stop 9950 >/dev/null 2>&1; pct destroy 9950 --purge >/dev/null 2>&1; pvesm remove pp-enc; zfs destroy -r rpool/pp-enc; rm -f /root/pp-enc-go' >/dev/null 2>&1 || true ;;
+            byhand)
+                # HOST_REBOOT=0 with the kernel trial set up: on the older kernel, as its saved default, a host run must make
+                # the newest kernel the default, so that a plain reboot boots it
+                [ "$(on 'ls /boot/vmlinuz-*-pve | wc -l')" -ge 2 ] || { result byhand "skipped: only one kernel installed"; continue; }
+                snap pre-byhand "before byhand"
+                if ! on 'bash -s' >"$NT_OUT/byhand-setup.log" 2>&1 <<'EOS'; then result byhand "FAILED: setup (log: $NT_OUT/byhand-setup.log)"; rc=1; continue; fi
+set -ex
+pve-patchpilot host --setup-kernel-trial --yes
+old=$(ls /boot/vmlinuz-*-pve | sed 's|.*/vmlinuz-||' | sort -V | head -n 1); st=/var/lib/pve-patchpilot/kernel-trial.conf
+if grep -q sdboot "$st"; then
+    proxmox-boot-tool kernel pin "$old"; proxmox-boot-tool refresh
+    sed -i '/^OWN_PIN=/d' "$st"; echo "OWN_PIN='$old'" >>"$st"
+else
+    id=$(. /root/pve-patchpilot/lib/pve-patchpilot/common.sh; grub_entry_id "$old" </boot/grub/grub.cfg)
+    [ -n "$id" ]; grub-set-default "$id"
+fi
+c=/etc/pve-patchpilot/pve-patchpilot.conf; sed -i '/^HOST_REBOOT=/d' "$c"; echo HOST_REBOOT=0 >>"$c"
+echo "$old" >/root/byhand-old
+EOS
+                local bo b1 b2 bn
+                plain_reboot || { result byhand "FAILED: no ssh after the reboot into the older kernel"; rc=1; rollback pre-byhand; continue; }
+                bo=$(on 'cat /root/byhand-old'); b1=$(on 'uname -r')
+                on 'pve-patchpilot host' >"$NT_OUT/byhand-host.log" 2>&1 || true
+                bn=$(on "ls /boot/vmlinuz-*-pve | sed 's|.*/vmlinuz-||' | sort -V | tail -n 1")
+                plain_reboot || { result byhand "FAILED: no ssh after the reboot by hand"; rc=1; rollback pre-byhand; continue; }
+                b2=$(on 'uname -r')
+                if [ "$b1" = "$bo" ] && [ "$bn" != "$bo" ] && [ "$b2" = "$bn" ]; then result byhand "passed ($b1 -> $b2)"
+                else result byhand "FAILED (older $bo, ran $b1; newest $bn, a reboot by hand ran $b2; log: $NT_OUT/byhand-host.log)"; rc=1; fi
+                rollback pre-byhand ;;
             e2e:*)
                 local sc=${s#e2e:} gst lg fst="" pst=""; lg=$NT_OUT/e2e-${sc//,/-}.log; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
                 if [[ ,$sc, == *,qcow2,* ]]; then nfs_on && fst="dir $NFS_STORE" || { result "e2e $sc" "FAILED: NFS setup"; rc=1; continue; }; fi
