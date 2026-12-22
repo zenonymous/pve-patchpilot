@@ -56,7 +56,7 @@ What pve-patchpilot supports, what has been tested, and what it refuses or skips
 | community-scripts helper apps (`helper`) | 🟡 unit-tested against real script formats |
 | Pi-hole (`pihole`) | 🟡 unit-tested |
 | Podman (rootful) with docker-compose as its compose provider and `podman.socket` on | ✅ e2e `podman`: Podman 5.4 in a Debian 13 container (nested PVE 9.3.1, 2026-12-21): discover, update, rollback of an image that exits. Enable `podman-restart.service` and use `restart: always`, or containers stay down after a reboot or rollback |
-| Quadlet and `podman generate systemd` units with auto-update (`podman-auto`), rootful and rootless | 🟡 unit-tested (e2e `quadlet` pending) |
+| Quadlet and `podman generate systemd` units with auto-update (`podman-auto`), rootful and rootless | ✅ Quadlet, rootful and rootless in one Debian 13 container: update, and rollback of a broken image (nested PVE 9.3.1, 2026-12-22); 🟡 `podman generate systemd` units: unit-tested. Rootless in LXC needs [some setup](operations.md) |
 | Rootless Podman containers in the health check | failed systemd user units (as `USER:unit`) and running containers (as `USER/NAME`) of users with lingering |
 | podman-compose | ⛔ a notice, compose apps skipped |
 | Docker without Compose, Snap, Flatpak | ⛔ not handled (OS packages around them are) |
