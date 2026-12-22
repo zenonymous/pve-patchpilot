@@ -11,6 +11,38 @@
 - Fixed: the check after a rollback looked once, right after the boot, and reported `STILL UNHEALTHY` while containers
   were still starting. It now waits like the check after an update (`HEALTH_TIMEOUT`, `RETRY_WAIT`).
 
+**Backup Server and Mail Gateway hosts**
+- The host routine (weekly upgrade, root snapshot and rollback, kernel trial, check after boot) now also runs on a
+  Proxmox Backup Server 4 or Mail Gateway 9 host. The check after boot looks at that product's services, a Backup
+  Server's reboot waits for its running tasks, its own main packages are protected from removal, and its next major
+  is reported. Guest commands say they don't apply. The `.deb` depends on PVE 9, PBS 4 or PMG 9.
+- The check after boot no longer rolls a host back for one of its main services that was already down before the
+  upgrade; it reports it (on PVE hosts too), and so does `doctor`.
+- New notification backend `mail` (the local `sendmail`, to `MAIL_TO`): the default on hosts without PVE's
+  notification system.
+
+**Encryption**
+- After a host reboot, a guest that can't start because its encrypted ZFS storage's key isn't loaded yet is reported
+  with the `zfs load-key` to run, instead of failing the check after boot (which rolled the host back). The guest run
+  skips such guests (`reason=key-not-loaded`) and `doctor` lists datasets whose key isn't loaded.
+- A root that asks for a passphrase at boot (ZFS `keylocation=prompt`, LUKS without a key file) no longer gets an
+  automatic reboot that would wait at the prompt: the reboot is held and you are told. `ROOT_UNLOCK_UNATTENDED=1` for
+  roots that unlock by themselves. The recommended setup (unencrypted root, encrypted guest data) is in the safety
+  model.
+
+**Host**
+- Host root rollback and the kernel trial now also work on ZFS-root hosts that boot legacy BIOS (GRUB managed by
+  `proxmox-boot-tool`). Both use GRUB's own one-time boot: an entry in `grub/custom.cfg` on every EFI partition,
+  selected once by `next_entry` in `grub/grubenv`. Tested with real reboots on a nested PVE 9.3.1 host (SeaBIOS,
+  ZFS RAID0). Secure Boot is still refused.
+
+**Backups**
+- Backup gate (`BACKUP_GATE_DAYS=N`, opt-in, per guest too): a guest is only updated when it has a backup at most N
+  days old (from a backup job or made by hand) that did not fail verification on a Proxmox Backup Server; with
+  `BACKUP_GATE_VERIFIED=1` it must have passed verification. Otherwise it is skipped with a notice saying why, and
+  `doctor` lists the guests the gate would stop. `pve-patchpilot backups` now shows which backups are verified and
+  warns about a newest backup that failed verification.
+
 **Releases**
 - Every release file (tarball, `get.sh`, `.deb`, `SHA256SUMS`) gets a signed build provenance attestation (Sigstore,
   keyless): `gh attestation verify FILE -R zenonymous/pve-patchpilot` shows it was built by the release workflow from

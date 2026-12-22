@@ -1,6 +1,7 @@
 #!/bin/bash
 # pve-patchpilot host -- full-upgrade the PVE host, reboot only for a new kernel, detect (never perform) major upgrades.
-# With the root filesystem on LVM (free space in its volume group) or on ZFS (UEFI + systemd-boot via proxmox-boot-tool),
+# With the root filesystem on LVM (free space in its volume group) or on ZFS (proxmox-boot-tool: UEFI + systemd-boot, or
+# legacy BIOS + GRUB),
 # / is snapshotted before the upgrade; if the check after the reboot fails, the host is rolled back to it (LVM: merge;
 # ZFS: rolled back by the initramfs during a one-shot boot) and host updates are put on hold until you release them.
 #
@@ -13,7 +14,9 @@
 #   pve-patchpilot host --setup-kernel-trial [--yes]    one-time boot setup so new kernels are tried once first (UEFI):
 #                       GRUB_DEFAULT=saved + panic=30 (/etc/default/grub.d/pve-patchpilot.cfg), \EFI\pp-trial\ on the
 #                       EFI partition, one UEFI boot entry outside the boot order. With proxmox-boot-tool + systemd-boot:
-#                       panic=30 in /etc/kernel/cmdline only (trials use the one-shot entry). --remove-kernel-trial undoes it all.
+#                       panic=30 in /etc/kernel/cmdline only (trials use the one-shot entry). With proxmox-boot-tool +
+#                       GRUB (legacy BIOS): nothing changes (trials use an entry in custom.cfg, booted once through
+#                       grubenv's next_entry). --remove-kernel-trial undoes it all.
 #   pve-patchpilot host --test-kernel-trial [--yes]     unattended test (4 boots): one-time boot of another installed
 #                       kernel, back to the default, then a trial kernel that panics -> automatic fallback
 #   pve-patchpilot host --test-root-snapshot good|fail|all [--yes]
@@ -55,20 +58,35 @@ HOLD=$PP_STATE_DIR/host-hold                  # host updates paused (after a rol
 ESP_NOTE=pve-patchpilot-rollback.txt          # on the EFI partition, which a root rollback does not touch
 ESP_LOG=pve-patchpilot-rollback.log           # the failed boot's journal etc.: the rollback erases it from /
 [ "$POST_BOOT" = 1 ] || cluster_guard || exit 3
+case ${ACTION:-} in   # the self-tests reboot several times, unattended
+    test|kt-test) if root_unlock_prompt; then die "$UNLOCK_WHY: the self-test's reboots would wait at that prompt (ROOT_UNLOCK_UNATTENDED=1 if it unlocks by itself)"; fi ;;
+esac
 
 kv() { # FILE KEY=VALUE... -> strict-syntax file for conf_load. Single quotes: taken literally (unit names like
     # mnt-nas\x2dbackup.mount keep their backslash); only ' and newlines can't be stored and are dropped.
     local f=$1 a; shift
     for a in "$@"; do printf "%s='%s'\n" "${a%%=*}" "$(tr -d "'\n" <<<"${a#*=}")"; done >"$f"
 }
-# busy_wait -> rc 0 once no vzdump backup is running (waits up to REBOOT_BUSY_WAIT_MIN, 60): a reboot deferred to next
-# week would go without the root snapshot taken for this upgrade. (A guest run can't be active here: this run holds the
-# run lock, so a guest run that started meanwhile is only waiting for it.)
+# busy_wait -> rc 0 once nothing is running that a reboot would break (waits up to REBOOT_BUSY_WAIT_MIN, 60): on PVE a
+# vzdump backup, on a Backup Server its running tasks (a backup into it, verify, garbage collection, sync). A reboot
+# deferred to next week would go without the root snapshot taken for this upgrade. (A guest run can't be active here:
+# this run holds the run lock, so a guest run that started meanwhile is only waiting for it.)
+host_busy() { # -> what is running, or nothing
+    case $PRODUCT in
+        pbs) proxmox-backup-manager task list --output-format json 2>/dev/null | python3 -I -c 'import json, sys
+try: t = json.load(sys.stdin)
+except ValueError: t = []
+r = [x.get("worker_type", "?") for x in t if isinstance(x, dict) and not x.get("endtime")]
+if r: print("Backup Server task(s): " + ", ".join(sorted(set(r))))' ;;
+        *) pgrep -x vzdump >/dev/null && echo "a vzdump backup" ;;
+    esac
+    return 0
+}
 busy_wait() {
-    local i
+    local i b
     for ((i = 0; i <= ${REBOOT_BUSY_WAIT_MIN:-60}; i++)); do
-        pgrep -x vzdump >/dev/null || return 0
-        [ "$i" = 0 ] && log "reboot waits for a running vzdump backup (up to ${REBOOT_BUSY_WAIT_MIN:-60} min)"
+        b=$(host_busy); [ -n "$b" ] || return 0
+        [ "$i" = 0 ] && log "reboot waits for $b (up to ${REBOOT_BUSY_WAIT_MIN:-60} min)"
         [ "${DRY_RUN:-0}" = 1 ] && return 1
         sleep 60
     done
@@ -88,12 +106,12 @@ pbt_sdboot() { # -> rc 0 if proxmox-boot-tool manages the ESPs and this boot cam
 # rc 1 if no ESP was found or FUNC failed on any of them.
 esp_each() {
     local f=$1 u d rc=0 n=0; shift
-    if ! pbt_host; then ESP=$(esp_dir); [ -n "$ESP" ] || return 1; "$f" "$@"; return; fi
+    if ! pbt_host; then ESP=$(esp_dir) ESP_UUID=""; [ -n "$ESP" ] || return 1; "$f" "$@"; return; fi
     while read -r u; do
         [[ $u =~ ^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$ ]] && [ -e "/dev/disk/by-uuid/$u" ] || continue
         d=$(mktemp -d) || return 1
         if mount -t vfat "/dev/disk/by-uuid/$u" "$d" 2>/dev/null; then
-            ESP=$d; "$f" "$@" || rc=1; n=$((n + 1)); sync; umount "$d" || rc=1
+            ESP=$d ESP_UUID=$u; "$f" "$@" || rc=1; n=$((n + 1)); sync; umount "$d" || rc=1
         else log "WARN: could not mount the EFI partition $u"; rc=1; fi
         rmdir "$d" 2>/dev/null
     done <"$PBT_UUIDS"
@@ -110,6 +128,52 @@ sdb_oneshot_set() { # ENTRY-ID (file name in loader/entries) -> rc 0 if the vari
     [ "$(sdb_oneshot_get)" = "$1" ] || { log "WARN: one-shot boot entry not set (reads '$(sdb_oneshot_get)')"; sdb_oneshot_clear; return 1; }
 }
 sdb_oneshot_clear() { [ -e "$SDB_VARS/LoaderEntryOneShot-$SDB_GUID" ] && bootctl set-oneshot "" >/dev/null 2>&1; return 0; }
+# proxmox-boot-tool + GRUB on legacy BIOS (not UEFI: with Secure Boot, GRUB's files and env sit elsewhere; not supported yet)
+pbt_grub() { pbt_host && [ ! -d /sys/firmware/efi ] && command -v grub-editenv >/dev/null && proxmox-boot-tool status 2>/dev/null | grep -q 'configured with: grub'; }
+PBT_MODE=""; if pbt_host; then if pbt_sdboot; then PBT_MODE=sdboot; elif pbt_grub; then PBT_MODE=grub; fi; fi
+# one-time boot entries on proxmox-boot-tool hosts, by ID: systemd-boot: loader/entries/ID.conf + LoaderEntryOneShot;
+# GRUB: a block in custom.cfg + next_entry=ID in grubenv. Either way the boot loader uses it up before the kernel starts.
+os_entry() { # ID TITLE VERSION OPTIONS LINUX INITRD -> the entry on $ESP (called through esp_each)
+    local c
+    case $PBT_MODE in
+        sdboot) sdboot_entry "$2" "$3" "$4" "$5" "$6" >"$ESP/loader/entries/$1.conf" ;;
+        grub) c=$ESP/grub/custom.cfg; [ -d "$ESP/grub" ] || return 1
+              { [ -r "$c" ] && grub_custom_strip "$1" <"$c"; grub_custom_entry "$1" "$2" "$5" "$6" "$4" "$ESP_UUID"; } >"$c.pp-new" && mv "$c.pp-new" "$c" ;;
+        *) return 1 ;;
+    esac
+}
+os_entry_rm() { # ID -> removed from $ESP (called through esp_each); a custom.cfg with nothing else in it goes too
+    local c=$ESP/grub/custom.cfg
+    rm -f "$ESP/loader/entries/$1.conf"
+    if [ -r "$c" ] && grub_custom_strip "$1" <"$c" >"$c.pp-new"; then
+        if grep -q '[^[:space:]]' "$c.pp-new"; then mv "$c.pp-new" "$c"; else rm -f "$c" "$c.pp-new"; fi
+    fi
+    return 0
+}
+grubenv_next() { # ID -> next_entry=ID in $ESP's grubenv (called through esp_each)
+    local e=$ESP/grub/grubenv
+    [ -f "$e" ] || grub-editenv "$e" create || return 1
+    grub-editenv "$e" set "next_entry=$1" && [ "$(grub-editenv "$e" list 2>/dev/null | sed -n 's/^next_entry=//p')" = "$1" ]
+}
+grubenv_unset() { [ -f "$ESP/grub/grubenv" ] && grub-editenv "$ESP/grub/grubenv" unset next_entry 2>/dev/null; return 0; }
+grubenv_count() { local v; GN=$((GN + 1)); v=$(grub-editenv "$ESP/grub/grubenv" list 2>/dev/null | sed -n 's/^next_entry=//p'); [ -n "$v" ] && { GS=$((GS + 1)); GV=$v; }; return 0; }
+os_set() { # ID -> rc 0 if the next boot (only) runs entry ID; on failure nothing stays armed
+    case $PBT_MODE in
+        sdboot) sdb_oneshot_set "$1.conf" ;;
+        grub) esp_each grubenv_next "$1" || { log "WARN: could not set next_entry=$1 in grubenv"; os_clear; return 1; } ;;
+        *) return 1 ;;
+    esac
+}
+# os_get -> the armed entry: systemd-boot's variable; GRUB: only if every ESP still has it (the one booted from clears
+# its own, the others keep theirs until os_clear)
+os_get() {
+    case $PBT_MODE in
+        sdboot) sdb_oneshot_get ;;
+        grub) GN=0 GS=0 GV=""; esp_each grubenv_count; [ "$GN" -gt 0 ] && [ "$GS" = "$GN" ] && printf '%s' "$GV" ;;
+    esac
+    return 0
+}
+os_clear() { case $PBT_MODE in sdboot) sdb_oneshot_clear ;; grub) esp_each grubenv_unset ;; esac; return 0; }
 esp_avail_kb() { df -Pk "$ESP" 2>/dev/null | awk 'NR == 2 { print $4 }'; }
 snap_kind() { if [ -n "$(root_lv)" ]; then echo lvm; elif [ -n "$(root_zfs)" ]; then echo zfs; fi; }
 snap_label() { case $(snap_kind) in lvm) echo "$(snap_vg)/$HOST_SNAP_NAME" ;; zfs) echo "$(root_zfs)@$HOST_ZFS_SNAP" ;; esac; }
@@ -181,7 +245,7 @@ host_snap_rollback() {
         ESP=$esp esp_evidence "$reason" || log "WARN: could not write the rollback log to the EFI partition"
     fi
     log "ROLLBACK host root: merging $vg/$HOST_SNAP_NAME at the next boot ($reason)"
-    notify "pve host: ROLLING BACK ($(hostname))" high rotating_light \
+    notify "$PT host: ROLLING BACK ($(hostname))" high rotating_light \
         "The check after the update failed: $reason"$'\n'"The root filesystem is merged back to its pre-update state; rebooting now. Host updates will be on hold afterwards."
     sleep 5
     KEEP_CLUSTER_LOCK=1   # cluster: the reboot lock stays ours until the post-boot check after the rollback
@@ -192,10 +256,15 @@ host_snap_rollback() {
 # the snapshot is about to be erased, the EFI partition is not
 esp_evidence() {
     kv "$ESP/$ESP_NOTE" "REASON=$1" "REBOOT_AT=$(date -Is)" "KERNEL_BEFORE=$(uname -r)" || return 1
-    {   echo "pve-patchpilot: host rollback at $(date -Is) -- $1"; echo "kernel $(uname -r); $(pveversion)"
+    {   echo "pve-patchpilot: host rollback at $(date -Is) -- $1"; echo "kernel $(uname -r); $(product_version)"
         echo; echo "--- failed units"; systemctl --failed --no-pager 2>&1
-        echo; echo "--- PVE services"; systemctl status --no-pager -n 5 pve-cluster pvedaemon pveproxy pvestatd 2>&1 | head -n 80
-        echo; echo "--- guests"; pct list 2>&1; qm list 2>&1
+        echo; echo "--- $(product_info name) services"; # shellcheck disable=SC2046
+        systemctl status --no-pager -n 5 $(product_info services) 2>&1 | head -n 80
+        case $PRODUCT in
+            pve) echo; echo "--- guests"; pct list 2>&1; qm list 2>&1 ;;
+            pbs) echo; echo "--- datastores"; proxmox-backup-manager datastore list 2>&1 ;;
+            pmg) echo; echo "--- mail queue"; postqueue -p 2>&1 | tail -n 1 ;;
+        esac
         echo; echo "--- journal of this boot (last 2000 lines)"; journalctl -b --no-pager 2>&1 | tail -n 2000
     } | head -c 2000000 >"$ESP/$ESP_LOG" 2>/dev/null
 }
@@ -210,19 +279,22 @@ esp_evidence_take() {
 }
 esp_note_seen() { [ -r "$ESP/$ESP_NOTE" ] && NOTE_SEEN=1; return 0; }
 
-# ---------- ZFS root: snapshot of the root dataset; rollback = a one-shot systemd-boot entry whose zfs-initramfs rolls
+# ---------- ZFS root: snapshot of the root dataset; rollback = a one-time boot entry (systemd-boot one-shot, or GRUB
+# next_entry) whose zfs-initramfs rolls
 # the dataset back before mounting it (root=ZFS=<ds>@<snap> rollback=on), booting the pre-update kernel + initrd copied
 # out of the snapshot. Only the root dataset: rpool/data (guest disks), rpool/var-lib-vz etc. are never touched. ----------
-ZFS_RB_ENTRY=pve-patchpilot-rollback.conf     # loader/entries/ on every ESP, only while a rollback is armed
+ZFS_RB_ID=pve-patchpilot-rollback            # loader/entries/ID.conf or a custom.cfg block on every ESP, only while armed
 ZFS_RB_DIR=EFI/pp-rollback                    # the pre-update kernel + initrd for that boot
 ZFS_RB_ARMED=$PP_STATE_DIR/host-rollback.armed   # on /, written after the snapshot: a rollback erases it
 # zfs_rollback_ready DATASET -> rc 0 if a rollback of DATASET can be booted here; else logs why and rc 1
 zfs_rollback_ready() {
     local ds=$1 why=""
-    if ! pbt_sdboot; then why="the ZFS root rollback needs UEFI + systemd-boot managed by proxmox-boot-tool (GRUB / legacy BIOS: not supported yet)"
+    if [ -z "$PBT_MODE" ]; then why="the ZFS root rollback needs proxmox-boot-tool with systemd-boot (UEFI) or GRUB on legacy BIOS (Secure Boot: not supported yet)"
     elif [ "$(zfs get -H -o value encryption "$ds" 2>/dev/null)" != off ]; then why="$ds is encrypted (not tested; not supported yet)"
     elif [ "$(zfs list -H -o name -r "$ds" 2>/dev/null | grep -cvxF "$ds")" != 0 ]; then why="$ds has child datasets (not supported yet)"
-    elif ! zfs_rollback_cmdline "$ds" "$HOST_ZFS_SNAP" </etc/kernel/cmdline >/dev/null 2>&1; then why="/etc/kernel/cmdline has no root=ZFS=$ds"
+    elif [ "$PBT_MODE" = sdboot ] && ! zfs_rollback_cmdline "$ds" "$HOST_ZFS_SNAP" </etc/kernel/cmdline >/dev/null 2>&1; then why="/etc/kernel/cmdline has no root=ZFS=$ds"
+    elif [ "$PBT_MODE" = grub ] && ! sed -E "s#@$HOST_ZFS_SNAP([[:space:]]|\$)#\\1#" "${PP_CMDLINE:-/proc/cmdline}" | zfs_rollback_cmdline "$ds" "$HOST_ZFS_SNAP" >/dev/null 2>&1; then
+        why="the kernel was not booted with root=ZFS=$ds"   # (a boot that rolled back has root=ZFS=DATASET@SNAPSHOT: fine too)
     elif mountpoint -q /boot 2>/dev/null; then why="/boot is a separate file system (a rollback of / would leave the new kernel without its modules)"
     fi
     [ -z "$why" ] && return 0
@@ -251,16 +323,21 @@ zfs_snap_create() {
     fi
     log "host root snapshot $ds@$HOST_ZFS_SNAP taken before the upgrade ($g GB free in pool $pool)"
 }
-zfs_rb_remove() { rm -rf "${ESP:?}/$ZFS_RB_DIR"; rm -f "$ESP/loader/entries/$ZFS_RB_ENTRY"; return 0; }
+zfs_rb_remove() { rm -rf "${ESP:?}/$ZFS_RB_DIR"; os_entry_rm "$ZFS_RB_ID"; return 0; }
 zfs_rb_write() { # DATASET KERNEL -> rollback entry + files on $ESP (called through esp_each)
     local ds=$1 k=$2 src opts
     src="/.zfs/snapshot/$HOST_ZFS_SNAP"; [ "$ds" = "$(root_zfs)" ] || return 1
     [ -r "$src/boot/vmlinuz-$k" ] && [ -r "$src/boot/initrd.img-$k" ] || { log "WARN: kernel $k not found in the snapshot"; return 1; }
-    opts=$(zfs_rollback_cmdline "$ds" "$HOST_ZFS_SNAP" <"$src/etc/kernel/cmdline") || { log "WARN: no root=ZFS=$ds in the snapshot's /etc/kernel/cmdline"; return 1; }
-    zfs_rb_remove; mkdir -p "$ESP/$ZFS_RB_DIR" "$ESP/loader/entries" || return 1
+    if [ "$PBT_MODE" = grub ]; then   # the options of that kernel's own entry in the ESP's grub.cfg (from /etc/default/grub)
+        opts=$(grub_linux_opts "$k" <"$ESP/grub/grub.cfg" | zfs_rollback_cmdline "$ds" "$HOST_ZFS_SNAP") || { log "WARN: no GRUB entry with root=ZFS=$ds for kernel $k on $ESP"; return 1; }
+    else
+        opts=$(zfs_rollback_cmdline "$ds" "$HOST_ZFS_SNAP" <"$src/etc/kernel/cmdline") || { log "WARN: no root=ZFS=$ds in the snapshot's /etc/kernel/cmdline"; return 1; }
+    fi
+    zfs_rb_remove; mkdir -p "$ESP/$ZFS_RB_DIR" || return 1
+    [ "$PBT_MODE" = sdboot ] && { mkdir -p "$ESP/loader/entries" || return 1; }
     cp "$src/boot/vmlinuz-$k" "$ESP/$ZFS_RB_DIR/vmlinuz" && cp "$src/boot/initrd.img-$k" "$ESP/$ZFS_RB_DIR/initrd.img" || { zfs_rb_remove; return 1; }
-    sdboot_entry "pve-patchpilot: roll back to $ds@$HOST_ZFS_SNAP" "$k" "$opts" "/$ZFS_RB_DIR/vmlinuz" "/$ZFS_RB_DIR/initrd.img" \
-        >"$ESP/loader/entries/$ZFS_RB_ENTRY" || { zfs_rb_remove; return 1; }
+    os_entry "$ZFS_RB_ID" "pve-patchpilot: roll back to $ds@$HOST_ZFS_SNAP" "$k" "$opts" "/$ZFS_RB_DIR/vmlinuz" "/$ZFS_RB_DIR/initrd.img" \
+        || { zfs_rb_remove; return 1; }
 }
 zfs_snap_rollback() { # REASON -> arm the one-shot rollback boot and reboot. Does not return on success.
     local reason=$1 ds SNAP_DS="" KERNEL_BEFORE=""
@@ -275,12 +352,12 @@ zfs_snap_rollback() { # REASON -> arm the one-shot rollback boot and reboot. Doe
     # did not happen (the one-shot entry is used up either way: it never loops)
     kv "$ZFS_RB_ARMED" "REASON=$reason" "REBOOT_AT=$(date -Is)"; sync
     esp_each esp_evidence "$reason" || log "WARN: could not write the rollback log to the EFI partition"
-    if ! sdb_oneshot_set "$ZFS_RB_ENTRY"; then   # (cleared again by sdb_oneshot_set)
+    if ! os_set "$ZFS_RB_ID"; then   # (cleared again by os_set)
         NOTE_SEEN="" EVD=""; esp_each zfs_rb_remove; esp_each esp_evidence_take; rm -f "$ZFS_RB_ARMED"
         log "ERROR: could not arm the one-shot rollback boot; nothing changed"; return 1
     fi
     log "ROLLBACK host root: the next boot (only) rolls $ds back to @$HOST_ZFS_SNAP, kernel $KERNEL_BEFORE ($reason)"
-    notify "pve host: ROLLING BACK ($(hostname))" high rotating_light \
+    notify "$PT host: ROLLING BACK ($(hostname))" high rotating_light \
         "The check after the update failed: $reason"$'\n'"The root filesystem is rolled back to its pre-update snapshot during the next boot; rebooting now. Host updates will be on hold afterwards."
     sleep 5
     systemctl reboot
@@ -312,7 +389,9 @@ kt_get() { [ -r "$KT_STATE" ] && sed -n "s/^$1='\{0,1\}\"\{0,1\}\([^'\"]*\)['\"]
 kt_bootnum() { kt_get BOOTNUM | grep -xE '[0-9A-Fa-f]+'; }
 # backend: grub = UEFI BootNext + GRUB saved_entry (/boot/efi); sdboot = proxmox-boot-tool + systemd-boot: one-shot entry
 # (LoaderEntryOneShot), the default kernel kept by a proxmox-boot-tool pin that is ours (OWN_PIN) until promotion
-kt_backend() { if [ -n "$(kt_bootnum)" ]; then echo grub; elif [ "$(kt_get BACKEND)" = sdboot ]; then echo sdboot; fi; }
+# pbtgrub = proxmox-boot-tool + GRUB (legacy BIOS): our entry in custom.cfg booted once via grubenv's next_entry, the default
+# kernel kept by our proxmox-boot-tool pin like sdboot
+kt_backend() { if [ -n "$(kt_bootnum)" ]; then echo grub; else case $(kt_get BACKEND) in sdboot|pbtgrub) kt_get BACKEND ;; esac; fi; }
 kt_state_set() { # KEY=VALUE -> KT_STATE (sdboot backend) with that key changed
     local BACKEND PANIC_ADDED OWN_PIN; BACKEND=$(kt_get BACKEND) PANIC_ADDED=$(kt_get PANIC_ADDED) OWN_PIN=$(kt_get OWN_PIN)
     local "$1"; kv "$KT_STATE" "BACKEND=$BACKEND" "PANIC_ADDED=$PANIC_ADDED" "OWN_PIN=$OWN_PIN"
@@ -323,11 +402,12 @@ kt_ready() { # -> rc 0 if a trial boot can be armed
     local n; n=$(kt_bootnum)
     [ "$KERNEL_TRIAL" = 1 ] || return 1
     if [ "$(kt_backend)" = sdboot ]; then pbt_sdboot; return; fi
+    if [ "$(kt_backend)" = pbtgrub ]; then [ "$PBT_MODE" = grub ]; return; fi
     [ -n "$n" ] && [ -n "$(esp_dir)" ] && efibootmgr 2>/dev/null | grep -q "^Boot$n"
 }
 kt_set_default() { # KERNEL -> the kernel that boots by default (GRUB saved_entry, or proxmox-boot-tool pin); rc 1 on failure
     local id
-    if [ "$(kt_backend)" = sdboot ]; then
+    if [ "$(kt_backend)" = sdboot ] || [ "$(kt_backend)" = pbtgrub ]; then
         # the newest kernel is proxmox-boot-tool's default anyway: no pin. Any other kernel: pinned, and the pin is ours
         if [ "$1" = "$(newest_kernel)" ]; then pbt kernel unpin && kt_state_set OWN_PIN=
         else pbt kernel pin "$1" && kt_state_set "OWN_PIN=$1"; fi || { log "WARN: proxmox-boot-tool could not make $1 the default"; return 1; }
@@ -339,7 +419,8 @@ kt_set_default() { # KERNEL -> the kernel that boots by default (GRUB saved_entr
     [ -n "$id" ] || { log "WARN: no GRUB entry for kernel $1"; return 1; }
     grub-set-default "$id"
 }
-KT_SDB_ENTRY=pve-patchpilot-trial.conf
+KT_ID=pve-patchpilot-trial
+KT_SDB_ENTRY=$KT_ID.conf
 kt_sdb_has() { [ -r "$ESP/loader/entries/proxmox-$1.conf" ] || { log "WARN: no boot entry for $1 on $ESP"; return 1; }; }
 kt_sdb_broken() { # KERNEL CMDLINE -> our own entry on $ESP: KERNEL with a truncated initrd (it must panic)
     mkdir -p "$ESP/EFI/pp-trial" "$ESP/loader/entries" && cp "/boot/vmlinuz-$1" "$ESP/EFI/pp-trial/vmlinuz" &&
@@ -347,20 +428,39 @@ kt_sdb_broken() { # KERNEL CMDLINE -> our own entry on $ESP: KERNEL with a trunc
         sdboot_entry "pve-patchpilot trial (deliberately broken)" "$1" "$2" /EFI/pp-trial/vmlinuz /EFI/pp-trial/initrd.img \
             >"$ESP/loader/entries/$KT_SDB_ENTRY"
 }
-kt_sdb_clean() { rm -rf "${ESP:?}/EFI/pp-trial"; rm -f "$ESP/loader/entries/$KT_SDB_ENTRY"; return 0; }
+kt_pbt_clean() { rm -rf "${ESP:?}/EFI/pp-trial"; os_entry_rm "$KT_ID"; return 0; }   # (loader/entries/$KT_SDB_ENTRY too)
+kt_pbg_write() { # KERNEL [broken] -> our trial entry in $ESP's custom.cfg: proxmox-boot-tool's copy of KERNEL, its own
+    # options from grub.cfg plus panic=30; broken: a truncated initrd (it must panic)
+    local k=$1 opts lin=/vmlinuz-$1 ini=/initrd.img-$1 t="pve-patchpilot trial"
+    opts=$(grub_linux_opts "$k" <"$ESP/grub/grub.cfg" | cmdline_panic) && [ -n "$opts" ] || { log "WARN: no GRUB entry for $k on $ESP"; return 1; }
+    if [ "${2:-}" = broken ]; then
+        mkdir -p "$ESP/EFI/pp-trial" && cp "/boot/vmlinuz-$k" "$ESP/EFI/pp-trial/vmlinuz" &&
+            head -c 1048576 "/boot/initrd.img-$k" >"$ESP/EFI/pp-trial/initrd.img" || return 1
+        lin=/EFI/pp-trial/vmlinuz ini=/EFI/pp-trial/initrd.img t="$t (deliberately broken)"
+    else
+        [ -r "$ESP/vmlinuz-$k" ] && [ -r "$ESP/initrd.img-$k" ] || { log "WARN: kernel $k is not on $ESP (proxmox-boot-tool refresh)"; return 1; }
+    fi
+    os_entry "$KT_ID" "$t" "$k" "$opts" "$lin" "$ini"
+}
 kt_arm() { # KERNEL [broken] -> files on the EFI partition + BootNext; the next boot (only) runs KERNEL
     local k=$1 d n; d="$(esp_dir)/EFI/pp-trial"; n=$(kt_bootnum)
     [ -r "/boot/vmlinuz-$k" ] && [ -r "/boot/initrd.img-$k" ] || { log "WARN: kernel $k files missing"; return 1; }
     if [ "$(kt_backend)" = sdboot ]; then
         # proxmox-boot-tool's own entry for KERNEL (its options are /etc/kernel/cmdline, with panic=30 since the setup)
         if [ "${2:-}" = broken ]; then
-            esp_each kt_sdb_broken "$k" "$(cmdline_panic </etc/kernel/cmdline)" || { esp_each kt_sdb_clean; log "WARN: could not write the trial entry"; return 1; }
-            sdb_oneshot_set "$KT_SDB_ENTRY" || { esp_each kt_sdb_clean; return 1; }
+            esp_each kt_sdb_broken "$k" "$(cmdline_panic </etc/kernel/cmdline)" || { esp_each kt_pbt_clean; log "WARN: could not write the trial entry"; return 1; }
+            sdb_oneshot_set "$KT_SDB_ENTRY" || { esp_each kt_pbt_clean; return 1; }
         else
             esp_each kt_sdb_has "$k" || return 1
             sdb_oneshot_set "proxmox-$k.conf" || return 1
         fi
         log "kernel trial armed: the next boot (only) runs $k${2:+ ($2)} via systemd-boot's one-shot entry"
+        return 0
+    fi
+    if [ "$(kt_backend)" = pbtgrub ]; then
+        esp_each kt_pbg_write "$k" "${2:-}" || { esp_each kt_pbt_clean; log "WARN: could not write the trial entry"; return 1; }
+        os_set "$KT_ID" || { esp_each kt_pbt_clean; return 1; }
+        log "kernel trial armed: the next boot (only) runs $k${2:+ ($2)} via GRUB's next_entry"
         return 0
     fi
     mkdir -p "$d" && cp "/boot/vmlinuz-$k" "$d/vmlinuz.efi" || return 1
@@ -372,7 +472,7 @@ kt_arm() { # KERNEL [broken] -> files on the EFI partition + BootNext; the next 
 }
 kt_clean() { # remove the trial files and a pending BootNext
     local d; d="$(esp_dir)/EFI/pp-trial"
-    if [ "$(kt_backend)" = sdboot ]; then esp_each kt_sdb_clean; sdb_oneshot_clear; return 0; fi
+    case $(kt_backend) in sdboot|pbtgrub) esp_each kt_pbt_clean; os_clear; return 0 ;; esac
     rm -f "$d/vmlinuz.efi" "$d/initrd.img" "$d/version" 2>/dev/null
     efibootmgr 2>/dev/null | grep -q '^BootNext:' && efibootmgr -N >/dev/null 2>&1
     return 0
@@ -386,8 +486,8 @@ test_start() {
     host_snap_create || { log "TEST: could not take a root snapshot"; return 1; }
     [ "$1" = fail ] && echo "written after the snapshot; must be gone after the rollback" >/root/pve-patchpilot-rollback-test
     kv "$MARKER" "EXPECTED_KERNEL=$(uname -r)" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-        "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "TEST=$1"
-    notify "pve host: root snapshot test ($1), rebooting" default test_tube "Snapshot taken; rebooting now to check the path after boot."
+        "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "TEST=$1"
+    notify "$PT host: root snapshot test ($1), rebooting" default test_tube "Snapshot taken; rebooting now to check the path after boot."
     log "TEST root snapshot ($1): rebooting"
     sleep 5; systemctl reboot; exit 0
 }
@@ -396,9 +496,26 @@ report() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$REPORT"; log "TEST: $*";
 # ---------- manual actions ----------
 case $ACTION in
     kt-setup)
-        [ -d /sys/firmware/efi ] || die "not booted via UEFI: the kernel trial needs UEFI"
+        [ -d /sys/firmware/efi ] || [ "$PBT_MODE" = grub ] || die "not booted via UEFI: the kernel trial needs UEFI, or GRUB managed by proxmox-boot-tool"
+        if pbt_host && [ "$PBT_MODE" = grub ]; then   # proxmox-boot-tool + GRUB, legacy BIOS: nothing to change up front
+            if [ "$(kt_backend)" = pbtgrub ]; then echo "already set up (GRUB next_entry)"; exit 0; fi
+            cat <<EOF
+One-time boot setup for kernel trials (proxmox-boot-tool + GRUB, legacy BIOS): nothing on the system changes now.
+  - a new kernel boots once through an entry pve-patchpilot writes to grub/custom.cfg on each EFI system partition
+    (the kernel's own options plus panic=30, so a kernel that panics reboots after 30 s instead of hanging), chosen
+    by next_entry in grub/grubenv there, which GRUB itself clears before it starts the kernel
+  - until it passed the check after boot, the previous kernel stays the default (proxmox-boot-tool kernel pin
+    <previous>; the pin is removed again once the new kernel is promoted)
+Undo: pve-patchpilot host --remove-kernel-trial
+EOF
+            confirm "" || { echo "aborted"; exit 1; }
+            take_lock 0
+            kv "$KT_STATE" "BACKEND=pbtgrub" "PANIC_ADDED=0" "OWN_PIN="
+            log "kernel trial set up: GRUB next_entry (proxmox-boot-tool, legacy BIOS)"
+            echo "done: kernel trials via GRUB's next_entry; default kernel: $(newest_kernel)"; exit 0
+        fi
         if pbt_host; then   # proxmox-boot-tool (ZFS root): systemd-boot one-shot entries, no GRUB, no own UEFI entry
-            pbt_sdboot || die "this host boots through GRUB managed by proxmox-boot-tool (Secure Boot or legacy BIOS): kernel trial not supported there yet"
+            pbt_sdboot || die "this host boots through GRUB managed by proxmox-boot-tool with UEFI (Secure Boot): kernel trial not supported there yet"
             if [ "$(kt_backend)" = sdboot ]; then echo "already set up (systemd-boot one-shot)"; exit 0; fi
             [ -s /etc/kernel/cmdline ] || die "/etc/kernel/cmdline missing"
             addp=0; grep -qE '(^|[[:space:]])panic=' /etc/kernel/cmdline || addp=1
@@ -459,7 +576,7 @@ EOF
         take_lock 0
         if [ "$(kt_backend)" = sdboot ] || { pbt_host && [ -z "$(kt_bootnum)" ]; }; then
             # (an unreadable state file on a proxmox-boot-tool host: still this branch; then only what the state proves is undone)
-            esp_each kt_sdb_clean; sdb_oneshot_clear
+            esp_each kt_pbt_clean; os_clear
             own=$(kt_get OWN_PIN)
             if [ -n "$own" ] && [ "$(proxmox-boot-tool kernel list 2>/dev/null | pinned_kernel)" = "$own" ]; then pbt kernel unpin && echo "kernel pin $own removed"; fi
             if [ "$(kt_get PANIC_ADDED)" = 1 ]; then
@@ -490,8 +607,8 @@ EOF
         kt_arm "$other" || die "could not arm the trial"
         kv "$KT_PLAN" "STEP=one-shot" "TRIAL_KERNEL=$other" "OLD_KERNEL=$(uname -r)"
         kv "$MARKER" "EXPECTED_KERNEL=$other" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-            "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "TEST=kernel" "TRIAL_KERNEL=$other" "OLD_KERNEL=$(uname -r)"
-        notify "pve host: kernel trial test, rebooting" default test_tube "Step 1/3: one-time boot of $other."
+            "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "TEST=kernel" "TRIAL_KERNEL=$other" "OLD_KERNEL=$(uname -r)"
+        notify "$PT host: kernel trial test, rebooting" default test_tube "Step 1/3: one-time boot of $other."
         sleep 5; systemctl reboot; exit 0 ;;
     check)
         take_lock 0
@@ -500,9 +617,14 @@ EOF
         if [ "$(snap_kind)" = zfs ]; then
             zfs list -H -t snapshot -o name,used,refer "$(snap_label)" 2>/dev/null | sed 's/^/  /'
             k=$(uname -r)
-            if [ -r "/.zfs/snapshot/$HOST_ZFS_SNAP/boot/initrd.img-$k" ] &&
-                opts=$(zfs_rollback_cmdline "$(root_zfs)" "$HOST_ZFS_SNAP" <"/.zfs/snapshot/$HOST_ZFS_SNAP/etc/kernel/cmdline"); then
-                echo "  rollback boot: kernel $k from the snapshot, one-shot systemd-boot entry on $(grep -c . "$PBT_UUIDS") EFI partition(s):"
+            # the options as zfs_rb_write takes them: GRUB: the kernel's own entry in the ESP's grub.cfg; else /etc/kernel/cmdline
+            esp_opts() { grub_linux_opts "$k" <"$ESP/grub/grub.cfg" | zfs_rollback_cmdline "$(root_zfs)" "$HOST_ZFS_SNAP" >"$RB_OPTS"; }
+            RB_OPTS=$(mktemp); how="one-shot systemd-boot entry"
+            if [ "$PBT_MODE" = grub ]; then how="one-time GRUB entry (next_entry)"; esp_each esp_opts
+            else zfs_rollback_cmdline "$(root_zfs)" "$HOST_ZFS_SNAP" <"/.zfs/snapshot/$HOST_ZFS_SNAP/etc/kernel/cmdline" >"$RB_OPTS"; fi; ok=$?
+            opts=$(cat "$RB_OPTS"); rm -f "$RB_OPTS"
+            if [ -r "/.zfs/snapshot/$HOST_ZFS_SNAP/boot/initrd.img-$k" ] && [ "$ok" = 0 ] && [ -n "$opts" ]; then
+                echo "  rollback boot: kernel $k from the snapshot, $how on $(grep -c . "$PBT_UUIDS") EFI partition(s):"
                 echo "    options $opts"
             else echo "  rollback boot: NOT possible (kernel $k or root=ZFS= not found in the snapshot)"; host_snap_drop "check only"; exit 1; fi
         else
@@ -542,7 +664,7 @@ if [ "$POST_BOOT" = 1 ]; then
     # cluster: the check is done when this exits (unless it rolls back and reboots again): free the reboot lock
     is_cluster_node && trap '[ "${KEEP_CLUSTER_LOCK:-0}" = 1 ] || cluster_lock_release' EXIT
     if [ -r "$MARKER" ]; then
-        EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" TEST=""
+        EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" DOWN_BEFORE="" TEST=""
         TRIAL_KERNEL="" OLD_KERNEL=""
         conf_load marker "$MARKER" || log "WARN: unreadable $MARKER: $CONF_ERR"
         rm -f "$MARKER"
@@ -554,7 +676,7 @@ if [ "$POST_BOOT" = 1 ]; then
                     if [ "$run" = "$TRIAL_KERNEL" ]; then kreport "step 1/3 PASSED: the one-time boot ran $run"
                     else kok=0; kreport "step 1/3 FAILED: expected the trial kernel $TRIAL_KERNEL, running $run (firmware ignored BootNext / the one-shot entry?)"; fi
                     # the boot loader must have used up the one-shot itself (checked before kt_clean clears it)
-                    if [ "$(kt_backend)" = sdboot ]; then [ -n "$(sdb_oneshot_get)" ] && { kok=0; kreport "one-shot entry still set after the boot"; }; fi
+                    case $(kt_backend) in sdboot|pbtgrub) [ -n "$(os_get)" ] && { kok=0; kreport "one-shot entry still set after the boot"; } ;; esac
                     kt_clean
                     [ "$(kt_backend)" = grub ] && efibootmgr 2>/dev/null | grep -q '^BootNext:' && { kok=0; kreport "BootNext still set after the boot"; }
                     if [ "$kok" = 1 ]; then
@@ -583,8 +705,8 @@ if [ "$POST_BOOT" = 1 ]; then
             esac
             rm -f "$KT_PLAN"; kt_clean
             for id in $RUNNING_BEFORE; do [ "$("$(g_cli "$id")" status "$id" 2>/dev/null | awk '{print $2}')" = running ] || "$(g_cli "$id")" start "$id" 9>&- || true; done
-            if [ "$kok" = 1 ]; then kreport "ALL PASSED"; notify "pve host: kernel trial test PASSED" default white_check_mark "$(cat "$KT_REPORT")"
-            else kreport "FAILED"; notify "pve host: kernel trial test FAILED" high rotating_light "$(cat "$KT_REPORT")"; fi
+            if [ "$kok" = 1 ]; then kreport "ALL PASSED"; notify "$PT host: kernel trial test PASSED" default white_check_mark "$(cat "$KT_REPORT")"
+            else kreport "FAILED"; notify "$PT host: kernel trial test FAILED" high rotating_light "$(cat "$KT_REPORT")"; fi
             exit 0
         fi
         # a real kernel trial: did the new kernel come up?
@@ -596,7 +718,7 @@ if [ "$POST_BOOT" = 1 ]; then
             else
                 printf '%s %s\n' "$TRIAL_KERNEL" "$(date -Is)" >"$KT_HELD"
                 kt_set_default "$OLD_KERNEL" || true
-                notify "pve host: kernel $TRIAL_KERNEL did not boot" high rotating_light \
+                notify "$PT host: kernel $TRIAL_KERNEL did not boot" high rotating_light \
                     "The one-time trial boot of $TRIAL_KERNEL did not come up (panic or hang + reset); the host is back on $(uname -r), which stays the default."$'\n'"$TRIAL_KERNEL is held back; a newer kernel will be tried when one is installed."
                 log "kernel trial FAILED for $TRIAL_KERNEL: back on $(uname -r); held"
                 EXPECTED_KERNEL=$(uname -r)   # judge the rest of the host on the kernel it is running
@@ -605,12 +727,19 @@ if [ "$POST_BOOT" = 1 ]; then
         body="Rebooted at $REBOOT_AT for kernel $EXPECTED_KERNEL; now running $(uname -r)."$'\n'
         bad=0; why=""
         [ "$(uname -r)" = "$EXPECTED_KERNEL" ] || { bad=1; why+="kernel $(uname -r) instead of $EXPECTED_KERNEL; "; }
-        for s in pve-cluster pvedaemon pveproxy pvestatd; do
-            systemctl is-active --quiet "$s" || { bad=1; why+="$s not running; "; }
-        done
+        # a service that was already down before (switched off by the admin, say): reported, but no reason to roll back
+        down=$(services_down | paste -sd' ')
+        for s in $(services_lost "$DOWN_BEFORE" "$down"); do bad=1; why+="$s not running; "; done
+        for s in $down; do [[ " $DOWN_BEFORE " == *" $s "* ]] && body+="$s: not running, as before the reboot"$'\n'; done
         for id in $RUNNING_BEFORE; do
             L=$(g_label "$id")
             st=$("$(g_cli "$id")" status "$id" 2>/dev/null | awk '{print $2}')
+            if [ "$st" != running ] && lk=$(guest_locked_keys "$id") && [ -n "$lk" ]; then
+                # an encrypted data dataset whose key is loaded by hand after boot: not the update's fault
+                log "$L$id was running before reboot; not started: encryption key not loaded ($(key_roots <<<"$lk"))"
+                body+="$L$id: not started, its storage is encrypted and the key is not loaded yet: zfs load-key $(key_roots <<<"$lk"), then start it"$'\n'
+                continue
+            fi
             if [ "$st" != running ]; then
                 log "$L$id was running before reboot, now '$st'; starting it"
                 if "$(g_cli "$id")" start "$id" 9>&-; then body+="$L$id: was not auto-started (no onboot?), started it"$'\n'
@@ -627,9 +756,9 @@ if [ "$POST_BOOT" = 1 ]; then
                 body+="kernel $KT_PROMOTE passed its trial boot and is now the default"$'\n'
             fi
             [ "$(snap_now)" != none ] && { host_snap_drop "the host is fine"; body+="root snapshot dropped (the host is fine)"$'\n'; }
-            body+="pve-manager: $(pveversion | cut -d/ -f2)"
-            if [ -n "${TEST:-}" ]; then notify "pve host: reboot OK ($(uname -r)) [test $TEST]" default white_check_mark "$body"
-            else notify_or_digest "pve host: reboot OK ($(uname -r))" default white_check_mark "$body"; fi
+            body+="$(product_version)"
+            if [ -n "${TEST:-}" ]; then notify "$PT host: reboot OK ($(uname -r)) [test $TEST]" default white_check_mark "$body"
+            else notify_or_digest "$PT host: reboot OK ($(uname -r))" default white_check_mark "$body"; fi
             log "POSTBOOT ok $(tr '\n' ' ' <<<"$body")"
             if [ "$TEST" = good ] && [ -r "$PLAN" ]; then
                 report "test 1/2 PASSED: rebooted, check ok, snapshot dropped ($(snap_now))"
@@ -637,16 +766,16 @@ if [ "$POST_BOOT" = 1 ]; then
                 report "test 2/2: snapshot, forced failure, expect an automatic rollback"
                 test_start fail
                 report "test 2/2 could not start (no snapshot)"; rm -f "$PLAN"
-                notify "pve host: root snapshot test FAILED" high rotating_light "$(cat "$REPORT")"
+                notify "$PT host: root snapshot test FAILED" high rotating_light "$(cat "$REPORT")"
             fi
             exit 0
         fi
         log "POSTBOOT bad: $why"
         if [ "$HOST_ROLLBACK" = 1 ] && [ "$(snap_now)" = snapshot ]; then host_snap_rollback "$why"; fi
-        body+="PROBLEMS: $why"$'\n'"pve-manager: $(pveversion | cut -d/ -f2)"
+        body+="PROBLEMS: $why"$'\n'"$(product_version)"
         [ -n "${KT_PROMOTE:-}" ] && body+=$'\n'"kernel $KT_PROMOTE booted but the host is not healthy: it was NOT made the default (the next reboot uses $OLD_KERNEL)"
         [ "$(snap_now)" = snapshot ] && body+=$'\n'"root snapshot kept: pve-patchpilot host --rollback-root (reboots) or --drop-root-snapshot"
-        notify "pve host: PROBLEMS after reboot" high rotating_light "$body"
+        notify "$PT host: PROBLEMS after reboot" high rotating_light "$body"
         exit 1
     fi
     if [ -r "$SNAPINFO" ]; then   # no marker but snapshot info: either we were rolled back, or an update was interrupted
@@ -655,18 +784,18 @@ if [ "$POST_BOOT" = 1 ]; then
         st=$(snap_now); rb=""; [ "$(snap_kind)" = zfs ] && rb=$(zfs_rb_status)
         if [ "$rb" = missed ]; then   # ZFS: the rollback was armed, but this root was not rolled back. Never re-armed.
             REASON="(reason not recorded)"; NOTE_SEEN="" EVD=""
-            esp_each esp_evidence_take; esp_each zfs_rb_remove; sdb_oneshot_clear; rm -f "$ZFS_RB_ARMED"
+            esp_each esp_evidence_take; esp_each zfs_rb_remove; os_clear; rm -f "$ZFS_RB_ARMED"
             date -Is | tr -d '\n' >"$HOLD"; printf ' root rollback did not happen (root snapshot kept)\n' >>"$HOLD"
             log "POSTBOOT: the rollback boot did not happen ($REASON); root snapshot kept, host updates on hold"
             if [ -r "$PLAN" ]; then rm -f "$PLAN"; report "test FAILED: the rollback boot did not happen (snapshot kept, hold set)"; fi
-            notify "pve host: rollback did NOT happen" high rotating_light \
+            notify "$PT host: rollback did NOT happen" high rotating_light \
                 "A root rollback was set up ($REASON), but this boot is not rolled back (the one-shot boot entry was skipped or failed; it is not tried again)."$'\n'"${EVD:+Log of the failed boot: $EVD/failed-boot.log}"$'\n'"Go back: pve-patchpilot host --rollback-root (reboots). Keep this state: --drop-root-snapshot. Then --release-hold."
             exit 1
         fi
         if [ "$st" = none ] || [ "$st" = merging ] || [ "$rb" = rolled ]; then
             REASON="(reason not recorded)"; esp=$(esp_dir); evd=""; merged=""
             if [ "$rb" = rolled ]; then   # ZFS: zfs-initramfs rolled the root back; the snapshot has done its job
-                NOTE_SEEN="" EVD=""; esp_each esp_evidence_take; evd=$EVD; esp_each zfs_rb_remove; sdb_oneshot_clear
+                NOTE_SEEN="" EVD=""; esp_each esp_evidence_take; evd=$EVD; esp_each zfs_rb_remove; os_clear
                 zfs destroy "$(root_zfs)@$HOST_ZFS_SNAP" >/dev/null 2>&1 || log "WARN: could not destroy $(snap_label)"
                 # the EFI partitions still hold the upgrade's kernels (and default to the newest): back in step with /boot
                 proxmox-boot-tool refresh </dev/null >/dev/null 2>&1 || log "WARN: proxmox-boot-tool refresh failed"
@@ -707,24 +836,24 @@ if [ "$POST_BOOT" = 1 ]; then
                 report "running kernel $(uname -r) (before: $KERNEL_BEFORE); guests running: $(running_guest_ids | paste -sd' ')"
                 if [ "$ok" = 1 ]; then
                     rm -f "$HOLD"; report "test 2/2 PASSED; hold released (it was a test). ALL PASSED"
-                    notify "pve host: root snapshot test PASSED" default white_check_mark "$(cat "$REPORT")"
+                    notify "$PT host: root snapshot test PASSED" default white_check_mark "$(cat "$REPORT")"
                 else
                     report "FAILED; host updates stay on hold"
-                    notify "pve host: root snapshot test FAILED" high rotating_light "$(cat "$REPORT")"
+                    notify "$PT host: root snapshot test FAILED" high rotating_light "$(cat "$REPORT")"
                 fi
                 exit 0
             fi
-            notify "pve host: rolled back to the pre-update state" high rotating_light \
+            notify "$PT host: rolled back to the pre-update state" high rotating_light \
                 "The check after the update failed: $REASON"$'\n'"The root filesystem is back to $SNAP_CREATED; running kernel $(uname -r). ${merged:-}"$'\n'"${evd:+Log of the failed boot: $evd/failed-boot.log}"$'\n'"Host updates are ON HOLD until you look at it: pve-patchpilot host --release-hold"
             exit 0
         fi
         if [ -e "$HOLD" ]; then   # e.g. a failed full-upgrade already kept the snapshot and said why
-            notify "pve host: updates still on hold" default pause_button \
+            notify "$PT host: updates still on hold" default pause_button \
                 "$(cat "$HOLD")"$'\n'"Root snapshot from $SNAP_CREATED kept. Keep the current state: pve-patchpilot host --drop-root-snapshot"$'\n'"Go back: pve-patchpilot host --rollback-root (reboots); then --release-hold"
             log "POSTBOOT: root snapshot kept, host updates on hold: $(cat "$HOLD")"; exit 1
         fi
         date -Is | tr -d '\n' >"$HOLD"; printf ' interrupted update (root snapshot kept)\n' >>"$HOLD"
-        notify "pve host: an update was interrupted" high warning \
+        notify "$PT host: an update was interrupted" high warning \
             "A root snapshot from $SNAP_CREATED exists, but the update never reached its reboot check (crash or power loss?)."$'\n'"Keep the current state: pve-patchpilot host --drop-root-snapshot"$'\n'"Go back: pve-patchpilot host --rollback-root (reboots)"$'\n'"Host updates are on hold until then (pve-patchpilot host --release-hold)."
         log "POSTBOOT interrupted update: root snapshot kept, hold set"; exit 1
     fi
@@ -737,23 +866,24 @@ outbox_flush
 if [ -e "$HOLD" ]; then
     log "host updates are on hold: $(cat "$HOLD")"
     if notify_due "host-hold"; then
-        notify "pve host: updates on hold" default pause_button "$(cat "$HOLD")"$'\n'"Look at it, then: pve-patchpilot host --release-hold (or: pve-patchpilot approve host)"
+        notify "$PT host: updates on hold" default pause_button "$(cat "$HOLD")"$'\n'"Look at it, then: pve-patchpilot host --release-hold (or: pve-patchpilot approve host)"
     fi
     exit 0
 fi
 if away_active; then   # away mode: no host upgrades or reboots while nobody is around
     log "away mode until $AWAY_TO: host updates paused"
     away_record host - "host run skipped"
-    ping_send "${PING_URL_HOST:-}" success "pve host: paused (away mode until $AWAY_TO)"
+    ping_send "${PING_URL_HOST:-}" success "$PT host: paused (away mode until $AWAY_TO)"
     exit 0
 fi
-body=""; prio=low; tags=white_check_mark; title="pve host: no updates"; rc=0
+body=""; prio=low; tags=white_check_mark; title="$PT host: no updates"; rc=0
 APT_OPTS=(-q -y -o Dpkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 export DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none
 
 started=$(date +%FT%T%z)
-log "pve-patchpilot host start: dry_run=$DRY_RUN $(pveversion)"
+log "pve-patchpilot host start: dry_run=$DRY_RUN $(product_version)"
 FAILED_PRE=$(host_failed_units | paste -sd' ')
+DOWN_PRE=$(services_down | paste -sd' ')
 ping_send "$PING_URL_HOST" start "pve-patchpilot host started"
 if ! apt-get -q update >/dev/null; then
     rc=1; body+="apt-get update FAILED"$'\n'
@@ -767,6 +897,8 @@ log "pending: $npk package(s), $nsec security${pkgs:+: $(tr '\n' ' ' <<<"$pkgs")
 [ -n "$removals" ] && log "would remove: $(tr '\n' ' ' <<<"$removals")"
 
 guard=""
+# the default list is Proxmox VE's; on a Backup Server / Mail Gateway host its own main packages, unless set
+[ "$PRODUCT" != pve ] && [ "$PROTECTED_HOST_PKGS" = "$(product_info protected pve)" ] && PROTECTED_HOST_PKGS=$(product_info protected)
 for p in $PROTECTED_HOST_PKGS; do grep -qx "$p" <<<"$removals" && guard+="$p "; done
 
 if [ -n "$guard" ]; then
@@ -808,39 +940,43 @@ fi
 log "kernel running=$running_k newest=$newest_k pinned=${pinned:-none} need_reboot=$need_reboot"
 
 # ---------- major release detection (notify-only) ----------
-cur_major=$(pveversion | sed -n 's|^pve-manager/\([0-9]*\)\..*|\1|p')
+cur_major=$(product_major); prepo=$(product_info repo)
 if [ -z "$NEXT_DEBIAN_CODENAME" ]; then
     host_codename=$(. /etc/os-release; echo "${VERSION_CODENAME:-}")
     NEXT_DEBIAN_CODENAME=$(next_debian_codename "$host_codename")
     [ -z "$NEXT_DEBIAN_CODENAME" ] && log "WARN: no known successor for Debian '$host_codename'; set NEXT_DEBIAN_CODENAME (major check skipped)"
 fi
 next_major=$((cur_major + 1))
-code=none; [ -n "$NEXT_DEBIAN_CODENAME" ] && code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' "http://download.proxmox.com/debian/pve/dists/$NEXT_DEBIAN_CODENAME/Release")
-log "major check: PVE $next_major suite '$NEXT_DEBIAN_CODENAME' -> HTTP $code"
+code=none; [ -n "$NEXT_DEBIAN_CODENAME" ] && [ -n "$cur_major" ] && code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' "http://download.proxmox.com/debian/$prepo/dists/$NEXT_DEBIAN_CODENAME/Release")
+log "major check: $(product_info name) $next_major suite '$NEXT_DEBIAN_CODENAME' -> HTTP $code"
 if [ "$code" = 200 ]; then
-    checker="pve${cur_major}to${next_major}"
-    if notify_due "pve-major:$next_major"; then
-        msg="Proxmox VE $next_major repo ($NEXT_DEBIAN_CODENAME) is live. NOT upgrading (manual only)."
+    checker="${prepo}${cur_major}to${next_major}"
+    if notify_due "$prepo-major:$next_major"; then
+        msg="$(product_info name) $next_major repo ($NEXT_DEBIAN_CODENAME) is live. NOT upgrading (manual only)."
         if command -v "$checker" >/dev/null; then
             chk=$("$checker" --full 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
             msg+=$'\n'"$checker --full summary:"$'\n'"$(grep -E '^(= SUMMARY|TOTAL|PASSED|SKIPPED|WARNINGS|FAILURES)' <<<"$chk")"$'\n'"$(grep -E '^(FAIL|WARN):' <<<"$chk" | head -n 25)"
         else
-            msg+=$'\n'"$checker not installed yet (comes with a later pve-manager $cur_major.x update)."
+            msg+=$'\n'"$checker not installed yet (comes with a later $(product_info pkg) $cur_major.x update)."
         fi
-        notify "pve host: PVE $next_major available (notify-only)" default arrow_up "$msg"
+        notify "$PT host: $(product_info name) $next_major available (notify-only)" default arrow_up "$msg"
     fi
 fi
 
 # ---------- summary + reboot ----------
-if [ $rc -ne 0 ]; then title="pve host: update FAILED"; prio=high; tags=rotating_light
-elif [ "$npk" -gt 0 ]; then title="pve host: $npk package(s) $([ "$DRY_RUN" = 1 ] && echo pending || echo upgraded)"; prio=default; tags=package; fi
+if [ $rc -ne 0 ]; then title="$PT host: update FAILED"; prio=high; tags=rotating_light
+elif [ "$npk" -gt 0 ]; then title="$PT host: $npk package(s) $([ "$DRY_RUN" = 1 ] && echo pending || echo upgraded)"; prio=default; tags=package; fi
 
 do_reboot=0
 if [ "$need_reboot" = 1 ]; then
     if [ "$rc" -ne 0 ]; then body+="reboot needed ($why) but SKIPPED because the update failed"$'\n'
-    elif [ "$HOST_REBOOT" != 1 ]; then body+="reboot needed ($why); HOST_REBOOT=0, reboot manually"$'\n'
+    elif [ "$HOST_REBOOT" != 1 ]; then body+="reboot needed ($why); HOST_REBOOT=0, reboot manually"$'\n'; by_hand=1
+    elif root_unlock_prompt; then
+        body+="reboot needed ($why), NOT done: $UNLOCK_WHY, so an automatic reboot would wait there. Reboot by hand when you can type it (ROOT_UNLOCK_UNATTENDED=1 if it unlocks by itself)"$'\n'
+        [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback"$'\n'
+        [ "$prio" = low ] && prio=default; by_hand=1
     elif ! busy_wait; then
-        body+="reboot needed ($why) but a vzdump backup was still running after ${REBOOT_BUSY_WAIT_MIN:-60} min; deferred to next run"$'\n'
+        body+="reboot needed ($why) but $(host_busy | sed 's/^$/something/') was still running after ${REBOOT_BUSY_WAIT_MIN:-60} min; deferred to next run"$'\n'
         [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback (the kernel trial still applies)"$'\n'
     elif is_cluster_node && ! cluster_reboot_check; then
         body+="reboot needed ($why) but deferred to the next run: $CLUSTER_WHY"$'\n'
@@ -870,6 +1006,11 @@ ping_send "$PING_URL_HOST" "$([ $rc -eq 0 ] && echo success || echo fail)" "$tit
 
 # the root snapshot is only kept across a reboot we check afterwards; otherwise it would just slow down writes
 if [ "${snapped:-0}" = 1 ] && [ "${upgraded:-0}" = 1 ] && [ "$do_reboot" != 1 ]; then host_snap_drop "no reboot to check"; fi
+# a reboot by hand has no trial boot: with the trial's setup the old kernel is the saved default and would boot again
+if [ "${by_hand:-0}" = 1 ] && [ "$DRY_RUN" != 1 ] && [ "$target_k" != "$running_k" ] && { [ -e "$KT_DROPIN" ] || [ -n "$(kt_get OWN_PIN)" ]; }; then
+    if kt_set_default "$target_k"; then log "reboot by hand: $target_k is now the default kernel (no trial boot)"
+    else log "WARN: could not make $target_k the default; a reboot by hand would boot $running_k again"; fi
+fi
 if [ "$do_reboot" = 1 ]; then
     if [ "$DRY_RUN" = 1 ]; then log "DRY-RUN: would reboot now ($why)"; exit 0; fi
     trial=""
@@ -882,7 +1023,7 @@ if [ "$do_reboot" = 1 ]; then
         else log "WARN: could not make $target_k the default; expecting $running_k after the reboot"; target_k=$running_k; fi
     fi
     kv "$MARKER" "EXPECTED_KERNEL=$target_k" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-        "FAILED_BEFORE=${FAILED_PRE:-}" "TRIAL_KERNEL=$trial" "OLD_KERNEL=$running_k"
+        "FAILED_BEFORE=${FAILED_PRE:-}" "DOWN_BEFORE=${DOWN_PRE:-}" "TRIAL_KERNEL=$trial" "OLD_KERNEL=$running_k"
     log "rebooting host: $why"
     sleep 5
     systemctl reboot

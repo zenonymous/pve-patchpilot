@@ -9,7 +9,7 @@ lint:
 	shellcheck -x -S warning -e SC1090,SC1091,SC2034 $(SCRIPTS)
 	python3 -m py_compile lib/pve-patchpilot/*.py
 	shellcheck -s sh -S warning packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm
-	shellcheck -S warning tests/deb-test.sh
+	shellcheck -S warning tests/deb-test.sh tests/upgrade-test.sh
 release-test:
 	bash tests/release-test.sh
 check: lint test release-test

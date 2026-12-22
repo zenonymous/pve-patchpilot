@@ -390,7 +390,29 @@ eq "provision report: no pools, no output" "" "$(thin_provision_calc <<<'V|pve||
 eq "provision report: zero-size pool skipped" "" "$(thin_provision_calc <<<'P|x|y|0|1')"
 
 echo "== notification backends"
-nb() { ( NTFY_URL=$1 WEBHOOK_URL=$2 NOTIFY_BACKENDS=$3 PP_PVE_NOTIFY_PM=$4 notify_backends | paste -sd' ' ); }
+nb() { ( NTFY_URL=$1 WEBHOOK_URL=$2 NOTIFY_BACKENDS=$3 PP_PVE_NOTIFY_PM=$4 PP_SENDMAIL=${5:-/nonexistent/sendmail} notify_backends | paste -sd' ' ); }
+eq "auto: no PVE::Notify but a sendmail (Backup Server / Mail Gateway) -> mail" "mail" "$(nb "" "" auto /nonexistent true)"
+eq "auto: PVE::Notify wins over sendmail" "pve" "$(nb "" "" auto /dev/null true)"
+eq "mail_message: To, Subject, high priority, body" "To: root ops@x|Subject: pbs host: reboot OK|X-Priority: 1|line 1" \
+   "$(mail_message "pbs host: reboot OK" high $'line 1\nline 2' "root ops@x" | grep -E '^(To|Subject|X-Priority):|^line 1' | paste -sd'|')"
+eq "mail_message: default priority has no X-Priority" "0" "$(mail_message T default b root | grep -c '^X-Priority')"
+eq "product_info: tag, package, repo, services per product" \
+   "pve pve-manager pve|pbs proxmox-backup-server pbs|pmg pmg-api pmg|proxmox-backup proxmox-backup-proxy|host" \
+   "$(for p in pve pbs pmg; do printf '%s %s %s|' "$(product_info tag $p)" "$(product_info pkg $p)" "$(product_info repo $p)"; done)$(product_info services pbs)|$(product_info tag none)"
+eq "product_info: a Mail Gateway's Postfix is postfix.service (Debian 13), not the old postfix@-" \
+   "pmgproxy pmgdaemon pmgpolicy pmg-smtp-filter postfix" "$(product_info services pmg)"
+eq "services_down: only the ones that are not active" "pmgpolicy postfix" \
+   "$(PRODUCT=pmg; systemctl() { case ${*: -1} in postfix|pmgpolicy) return 3 ;; esac; }; services_down | paste -sd' ')"
+eq "services_lost: down before the reboot too -> not counted; newly down -> counted" "|postfix|pmgproxy postfix" \
+   "$(services_lost "pmgpolicy" "pmgpolicy" | paste -sd' ')|$(services_lost "pmgpolicy" "pmgpolicy postfix" | paste -sd' ')|$(services_lost "" "pmgproxy postfix" | paste -sd' ')"
+eq "every key host.sh writes into the reboot marker can be read back" "ok a b" \
+   "$(f=$(mktemp); grep -A2 'kv "$MARKER"' "$LIB/host.sh" | grep -oE '"[A-Z_]+=' | tr -d '"=' | sort -u | sed "s/\$/='a b'/" >"$f"
+      DOWN_BEFORE=""; conf_load marker "$f" && echo "ok $DOWN_BEFORE" || echo "$CONF_ERR"; rm -f "$f")"
+eq "host_product: PVE wins over a Backup Server next to it" "pve|pbs|pmg|" \
+   "$(d=$(mktemp -d); for c in pveversion proxmox-backup-manager pmgversion; do printf '#!/bin/sh\n' >"$d/$c"; chmod +x "$d/$c"; done
+      r1=$(PATH=$d host_product); rm "$d/pveversion" "$d/pmgversion"; r2=$(PATH=$d host_product)
+      rm "$d/proxmox-backup-manager"; printf '#!/bin/sh\n' >"$d/pmgversion"; chmod +x "$d/pmgversion"; r3=$(PATH=$d host_product); rm "$d/pmgversion"; r4=$(PATH=$d host_product)
+      rm -rf "$d"; echo "$r1|$r2|$r3|$r4")"
 eq "auto: ntfy only"               "ntfy"         "$(nb http://n "" auto /dev/null)"
 eq "auto: ntfy + webhook"          "ntfy webhook" "$(nb http://n http://w auto /dev/null)"
 eq "auto: nothing set -> pve"      "pve"          "$(nb "" "" auto /dev/null)"
@@ -408,7 +430,7 @@ nd() { ( SENT=$(mktemp); DRY_RUN=0; log() { printf 'LOG %s\n' "$*" >>"$SENT"; }
          notify_webhook() { printf 'webhook %s|%s|%s|%s\n' "$1" "$2" "$3" "${#4}" >>"$SENT"; }
          NOTIFY_BACKENDS=$1 NTFY_MAX_BYTES=5 notify "T" high tag "0123456789"; paste -sd';' "$SENT"; rm -f "$SENT" ); }
 eq "notify fans out + truncates" "ntfy T|high|tag|5;pve T|high|5;webhook T|high|tag|5" "$(nd "ntfy pve webhook")"
-eq "notify: unknown backend warns" "LOG WARN: unknown notification backend 'mail' (NOTIFY_BACKENDS)" "$(nd mail)"
+eq "notify: unknown backend warns" "LOG WARN: unknown notification backend 'pager' (NOTIFY_BACKENDS)" "$(nd pager)"
 eq "notify: no backend warns" "1" "$(nd "" | grep -c 'no notification backend')"
 eq "dry-run names backends" "DRY-RUN: would notify [prio=low via=pve webhook] T" "$( (DRY_RUN=1; NOTIFY_BACKENDS="pve webhook"; log() { echo "$*"; }; notify T low x b) | head -1)"
 ( rm -rf "$PP_PVE_DIR/notification-templates"; pve_templates_ensure )
@@ -1144,7 +1166,53 @@ eq "zfs rollback cmdline: drops initrd= and an old rollback=" "root=ZFS=rpool/RO
 eq "zfs rollback cmdline: other root -> nothing, rc 1" "|1" "$(echo 'root=ZFS=rpool/ROOT/pve-2 boot=zfs' | zfs_rollback_cmdline rpool/ROOT/pve-1 s; echo "|$?")"
 eq "zfs rollback cmdline: no prefix confusion" "|1" "$(echo 'root=ZFS=rpool/ROOT/pve-10 boot=zfs' | zfs_rollback_cmdline rpool/ROOT/pve-1 s; echo "|$?")"
 eq "cmdline_panic adds panic=30" "root=ZFS=rpool/ROOT/pve-1 boot=zfs panic=30" "$(echo 'root=ZFS=rpool/ROOT/pve-1 boot=zfs ' | cmdline_panic)"
+# encrypted storage: passphrase roots hold reboots; guests on a dataset whose key isn't loaded are not the update's fault
+ru() { ( findmnt() { printf '%s\n' "$RU_MNT"; }; zfs() { case "$5 $6" in "encryptionroot "*) echo "$RU_ER" ;; "keylocation "*) echo "$RU_KL" ;; esac; }
+         lsblk() { printf '%s\n' "${RU_LS:-}"; }; PP_CRYPTTAB=$RU_CT; ROOT_UNLOCK_UNATTENDED=${RU_UN:-0}
+         if root_unlock_prompt; then echo "held: $UNLOCK_WHY"; else echo free; fi ); }
+RU_CT=$(mktemp); printf 'cryptroot UUID=x none luks,discard\ncryptdata UUID=y /root/key luks\n' >"$RU_CT"
+eq "root_unlock_prompt: ZFS root, encryption root with keylocation=prompt -> held" "held: the root dataset rpool/ROOT/pve-1 is encrypted and rpool/ROOT asks for its passphrase at boot" \
+   "$(RU_MNT='rpool/ROOT/pve-1 zfs' RU_ER=rpool/ROOT RU_KL=prompt ru)"
+eq "root_unlock_prompt: ...ROOT_UNLOCK_UNATTENDED=1 -> free" "free" "$(RU_MNT='rpool/ROOT/pve-1 zfs' RU_ER=rpool/ROOT RU_KL=prompt RU_UN=1 ru)"
+eq "root_unlock_prompt: ZFS root with a key file -> free; unencrypted -> free" "free free" \
+   "$(RU_MNT='rpool/ROOT/pve-1 zfs' RU_ER=rpool/ROOT RU_KL=file:///etc/zfs/k ru) $(RU_MNT='rpool/ROOT/pve-1 zfs' RU_ER=- RU_KL=none ru)"
+eq "root_unlock_prompt: LVM root on LUKS, crypttab key none -> held" "held: the root filesystem is on the encrypted device cryptroot, unlocked with a passphrase at boot (/etc/crypttab)" \
+   "$(RU_MNT='/dev/mapper/pve-root ext4' RU_LS=$'pve-root lvm\n└─cryptroot crypt\n  └─sda3 part\n    └─sda disk' ru)"
+eq "root_unlock_prompt: LUKS with a key file, plain LVM -> free" "free free" \
+   "$(RU_MNT='/dev/mapper/pve-root ext4' RU_LS=$'pve-root lvm\n└─cryptdata crypt' ru) $(RU_MNT='/dev/mapper/pve-root ext4' RU_LS=$'pve-root lvm\n└─sda3 part' ru)"
+rm -f "$RU_CT"; unset -f ru
+eq "guest_locked_keys: only volumes whose key is unavailable, with their encryption root" \
+   "tank/enc/vm-100-disk-0 (key of tank/enc not loaded)|tank/enc|tank/enc/vm-100-disk-0 (key of tank/enc not loaded),rpool/data/vm-100-disk-1 (key of rpool/data not loaded)" \
+   "$( g_cfg() { printf 'rootfs: enc:vm-100-disk-0,size=8G\nmp0: plain:subvol-100-disk-0,mp=/x\nmp1: /srv,mp=/srv\nide2: local:iso/a.iso,media=cdrom\nscsi1: rdata:vm-100-disk-1,size=1G\n'; }
+       zfs_storage_dataset() { case $1 in enc) echo tank/enc ;; plain) echo rpool/plain ;; rdata) echo rpool/data ;; esac; }
+       zfs() { case "$5 $6" in "keystatus tank/enc/"*) echo unavailable ;; "keystatus rpool/plain/"*) echo - ;; "keystatus rpool/data/"*) echo unavailable ;;
+               "encryptionroot tank/"*) echo tank/enc ;; "encryptionroot rpool/"*) echo rpool/data ;; esac; }
+       l=$(guest_locked_keys 100); printf '%s|%s|%s' "$(head -n 1 <<<"$l")" "$(head -n 1 <<<"$l" | key_roots)" "$(paste -sd, <<<"$l")" )"
+eq "guest_locked_keys: linked clone, bind mount and directory storage on a locked dataset; a loaded child dataset is fine" \
+   "tank/enc/vm-101-disk-0 (key of tank/enc not loaded),tank/nas/media (key of tank/nas not loaded),tank/vms (key of tank/vms not loaded)" \
+   "$( g_cfg() { printf 'scsi0: enc:base-100-disk-0/vm-101-disk-0,size=8G\nmp0: /tank/nas/media/films,mp=/m\nmp1: /tank/nas/open/x,mp=/o\nmp2: /tank/nasty,mp=/n\nscsi1: vms:101/vm-101-disk-1.qcow2,size=1G\nscsi2: lvm:vm-101-disk-2\n'; }
+       zfs_storage_dataset() { [ "$1" = enc ] && echo tank/enc; }; storage_dir() { [ "$1" = vms ] && echo /tank/vms; }
+       zfs() { case $1 in list) printf '%s\t%s\t%s\t%s\n' tank /tank - - tank/nas /tank/nas unavailable tank/nas tank/nas/media /tank/nas/media unavailable tank/nas \
+                                    tank/nas/open /tank/nas/open available tank/nas/open tank/vms /tank/vms unavailable tank/vms ;;
+               *) case "$5 $6" in "keystatus tank/enc/vm-101-disk-0") echo unavailable ;; "encryptionroot tank/enc/vm-101-disk-0") echo tank/enc ;; esac ;; esac; }
+       guest_locked_keys 101 | paste -sd, )"
+eq "key_roots: unique, space-separated" "a/b c/d" "$(printf 'x (key of c/d not loaded)\ny (key of a/b not loaded)\nz (key of c/d not loaded)\n' | key_roots)"
 eq "cmdline_panic keeps a panic="  "root=x panic=10" "$(echo 'root=x panic=10' | cmdline_panic)"
+GC=$PP_FIXTURES/grub/pbt-bios-grub.cfg   # proxmox-boot-tool + GRUB, legacy BIOS (nested PVE 9.3.1, 2026-12-22)
+eq "grub_linux_opts: the normal entry's options, not recovery mode's" \
+   "root=ZFS=rpool/ROOT/pve-1 ro console=ttyS0,115200 console=tty0 root=ZFS=rpool/ROOT/pve-1 boot=zfs quiet" "$(grub_linux_opts 7.0.14-30-pve <"$GC")"
+eq "grub_linux_opts: unknown kernel -> nothing, rc 1" "|1" "$(grub_linux_opts 6.8.12-1-pve <"$GC"; echo "|$?")"
+eq "grub_linux_opts | zfs_rollback_cmdline: both root= get the snapshot" \
+   "root=ZFS=rpool/ROOT/pve-1@s ro console=ttyS0,115200 console=tty0 root=ZFS=rpool/ROOT/pve-1@s boot=zfs quiet rollback=on" \
+   "$(grub_linux_opts 7.0.14-36-pve <"$GC" | zfs_rollback_cmdline rpool/ROOT/pve-1 s)"
+GE=$(grub_custom_entry pve-patchpilot-trial "pve-patchpilot trial 'x'" /vmlinuz-7.0.14-36-pve /initrd.img-7.0.14-36-pve "root=ZFS=r/p boot=zfs panic=30" 75C1-57C7)
+eq "grub_custom_entry: one menuentry with our id, kernel, options and the ESP" \
+   "menuentry 'pve-patchpilot trial x' --id pve-patchpilot-trial {|search --no-floppy --fs-uuid --set=root 75C1-57C7|linux /vmlinuz-7.0.14-36-pve root=ZFS=r/p boot=zfs panic=30|initrd /initrd.img-7.0.14-36-pve" \
+   "$(grep -E "^menuentry|search|linux|initrd" <<<"$GE" | sed 's/^\t//; s/\t/ /' | paste -sd'|')"
+UC=$(printf 'menuentry "my own" { true; }\n%s\n%s\n# user line\n' "$GE" "$(grub_custom_entry pve-patchpilot-rollback r /a /b o "")")
+eq "grub_custom_strip: removes only that block, keeps the user's entries and the other block" \
+   'menuentry "my own" { true; }|# user line|1|0' \
+   "$(grub_custom_strip pve-patchpilot-trial <<<"$UC" | grep -v pve-patchpilot | grep -vE '^[[:space:]]|^}' | paste -sd'|')|$(grub_custom_strip pve-patchpilot-trial <<<"$UC" | grep -c 'id pve-patchpilot-rollback')|$(grub_custom_strip pve-patchpilot-trial <<<"$UC" | grep -c 'pve-patchpilot-trial')"
 eq "sdboot entry" "title    T|version  7.0.1-1-pve|options  root=x|linux    /a|initrd   /b" "$(sdboot_entry T 7.0.1-1-pve root=x /a /b | paste -sd'|')"
 eq "marker profile accepts the ZFS + sdboot keys" "0" "$(f=$(mktemp); printf "SNAP_DS='rpool/ROOT/pve-1'\nBACKEND='sdboot'\nPANIC_ADDED='1'\nOWN_PIN='7.0.14-30-pve'\n" >"$f"; python3 -I "$LIB/ppconf.py" marker "$f" >/dev/null; echo $?; rm -f "$f")"
 
@@ -1157,6 +1225,15 @@ zt() { # run host-snapshot code with a ZFS root; rollback readiness + ESP room s
     ( export STUB_FINDMNT='rpool/ROOT/pve-1 zfs'; : >"$PP_STATE_DIR/stub.log"
       log() { echo "LOG $*"; }; zfs_rollback_ready() { [ -z "${ZT_NOTREADY:-}" ] || { log "not ready"; return 1; }; }; esp_each() { return 0; }; running_guest_ids() { echo 100; }; host_failed_units() { :; }
       "$@"; echo "rc=$?"; cat "$PP_STATE_DIR/stub.log"; [ -r "$SNAPINFO" ] && grep -E '^(SNAP_DS|ESP_BACKUP)=' "$SNAPINFO" ) | paste -sd'|'; }
+zr() { ( eval "$(hfn zfs_rollback_ready)"; log() { echo "$*"; }; mountpoint() { return 1; }; PBT_MODE=grub PP_CMDLINE=$(mktemp); echo "$1" >"$PP_CMDLINE"
+         zfs() { case $1 in get) echo off ;; list) echo rpool/ROOT/pve-1 ;; esac; }; zfs_rollback_ready rpool/ROOT/pve-1; echo "rc=$?"; rm -f "$PP_CMDLINE" ) | paste -sd'|'; }
+HOST_ZFS_SNAP=${HOST_ZFS_SNAP:-pve-patchpilot-pre-update}
+eq "zfs_rollback_ready, GRUB: normal boot" "rc=0" "$(zr 'BOOT_IMAGE=/vmlinuz-x root=ZFS=rpool/ROOT/pve-1 ro quiet')"
+eq "zfs_rollback_ready, GRUB: still ready in the boot that rolled back (root=...@snapshot)" "rc=0|rc=0" \
+   "$(zr "BOOT_IMAGE=/EFI/pp-rollback/vmlinuz root=ZFS=rpool/ROOT/pve-1@$HOST_ZFS_SNAP ro rollback=on")|$(zr "ro root=ZFS=rpool/ROOT/pve-1@$HOST_ZFS_SNAP")"
+eq "zfs_rollback_ready, GRUB: another root or snapshot -> not ready" "1 1" \
+   "$(zr 'root=ZFS=rpool/ROOT/pve-2 ro' | grep -c 'rc=1') $(zr 'root=ZFS=rpool/ROOT/pve-1@other ro' | grep -c 'rc=1')"
+unset -f zr
 eq "snap kind: LVM root"  "lvm" "$(STUB_LVS_ROOT='pve root linear' snap_kind)"
 eq "snap kind: ZFS root"  "zfs" "$(STUB_FINDMNT='rpool/ROOT/pve-1 zfs' snap_kind)"
 eq "snap kind: neither"   ""    "$(STUB_FINDMNT='/dev/sda2 ext4' snap_kind)"
@@ -1787,6 +1864,31 @@ printf '100\tCT\tsolo\t3221225472\tlocal-lvm\n' >"$DW/g2"; : >"$DW/j2"
 eq "coverage: no job, no backup -> says where the only copy is" "CT100 solo: no backup and no backup job (its data, 3.0 GiB used, exists only on local-lvm)" "$($DP coverage "$DW/g2" /dev/null "$DW/j2" "$N0" 8 | cut -f3)"
 printf '102\tlocal:backup/old\t%s\t10\tlocal\town\n' $((N0 - 10 * 86400)) >"$DW/b3"
 eq "coverage: job but newest backup too old -> old" "old" "$($DP coverage "$DW/g" "$DW/b3" "$DW/j" "$N0" 8 | awk -F'\t' '$1==102 {print $2}')"
+# Proxmox Backup Server: content entries carry "verification": {"state": "ok"|"failed", "upid": ...}
+printf 'pbs\t[{"volid":"pbs:backup/ct/102/2026-11-30T02:00:00Z","vmid":102,"ctime":%s,"size":9,"content":"backup","verification":{"state":"ok","upid":"x"}},{"volid":"pbs:backup/ct/104/a","vmid":104,"ctime":%s,"size":9,"content":"backup","verification":{"state":"failed"}},{"volid":"pbs:backup/ct/105/a","vmid":105,"ctime":%s,"size":9,"content":"backup","verification":"odd"}]\n' \
+    $((N0 - 86400)) $((N0 - 86400)) $((N0 - 86400)) | $DP backups "pve-patchpilot" >"$DW/bv"
+eq "drill backups: PBS verification state per backup (ok, failed, none)" "102 ok|104 failed|105 none" "$(awk -F'\t' '{print $1, $7}' "$DW/bv" | paste -sd'|')"
+eq "coverage: newest backup failed verification -> badverify" "badverify" "$($DP coverage "$DW/g" "$DW/bv" "$DW/j" "$N0" 8 | awk -F'\t' '$1==104 {print $2}')"
+eq "coverage: a verified backup says so" "1" "$($DP coverage "$DW/g" "$DW/bv" "$DW/j" "$N0" 8 | awk -F'\t' '$1==102' | grep -c ', verified)')"
+gate() { $DP gate "$1" "$N0" "$2" "${3:-0}" <"$DW/gb" | cut -f1; }
+{ printf '201\tpbs:a\t%s\t9\tpbs\town\tok\n' $((N0 - 86400))
+  printf '202\tpbs:new\t%s\t9\tpbs\town\tfailed\n202\tpbs:old\t%s\t9\tpbs\town\tok\n' $((N0 - 3600)) $((N0 - 2 * 86400))
+  printf '203\tpbs:a\t%s\t9\tpbs\town\tfailed\n' $((N0 - 3600))
+  printf '204\tnas:a\t%s\t9\tnas\town\tnone\n' $((N0 - 86400))
+  printf '205\tnas:a\t%s\t9\tnas\town\tnone\n' $((N0 - 5 * 86400))
+  printf '206\tlocal:upd\t%s\t9\tlocal\tupdate\tnone\n' $((N0 - 3600)); } >"$DW/gb"
+eq "gate: recent verified backup -> pass" "pass" "$(gate 201 2)"
+eq "gate: newest failed verification, an older one within the window passed -> pass" "pass" "$(gate 202 3)"
+eq "gate: ...but that older one is outside the window -> block" "block" "$(gate 202 1)"
+eq "gate: the only recent backup failed verification -> block" "block|every backup of the last 2 day(s) failed verification (1, newest 2026-11-30)" \
+   "$($DP gate 203 "$N0" 2 0 <"$DW/gb" | tr '\t' '|' | sed -E 's/newest [0-9-]+/newest 2026-11-30/')"
+eq "gate: a recent backup on storage without verification -> pass; with BACKUP_GATE_VERIFIED=1 -> block" "pass block" "$(gate 204 2) $(gate 204 2 1)"
+eq "gate: too old -> block, says how old" "block|no backup in the last 2 day(s)" "$($DP gate 205 "$N0" 2 0 <"$DW/gb" | tr '\t' '|' | cut -d: -f1)"
+eq "gate: pve-patchpilot's own update backup doesn't count" "block|no backup at all" "$($DP gate 206 "$N0" 2 0 <"$DW/gb" | tr '\t' '|' | cut -d' ' -f1-4)"
+eq "gate: unknown guest -> block" "block" "$(gate 299 30)"
+eq "gate: verified required, 1 failed + 1 unverified -> says so" "1" "$(printf '207\tp:a\t%s\t9\tp\town\tfailed\n207\tp:b\t%s\t9\tp\town\tnone\n' $N0 $N0 | $DP gate 207 "$N0" 2 1 | grep -c '2 recent, 1 failed verification, 1 not verified yet')"
+eq "gate: six-column lines (older callers) still read as unverified" "pass" "$(printf '208\tl:a\t%s\t9\tl\town\n' $N0 | $DP gate 208 "$N0" 2 0 | cut -f1)"
+unset -f gate
 rm -rf "$DW"
 
 echo "== migrate-from-autoupdate.sh (in a ROOT= sandbox)"

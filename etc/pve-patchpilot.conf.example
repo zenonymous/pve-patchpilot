@@ -5,7 +5,9 @@
 # --- notifications ---
 NTFY_URL=""                 # e.g. "https://ntfy.sh/<secret-topic>" or a self-hosted "http://<ntfy-host>/<topic>"; "" = see NOTIFY_BACKENDS
 NTFY_TOKEN=""  # ntfy access token (tk_...), sent as "Authorization: Bearer"
-NOTIFY_BACKENDS=auto        # auto = ntfy if NTFY_URL set (+ webhook if WEBHOOK_URL set), else PVE-native | or a list: "ntfy pve webhook" | none
+NOTIFY_BACKENDS=auto        # auto = ntfy if NTFY_URL set (+ webhook if WEBHOOK_URL set), else PVE-native (Backup Server / Mail
+                            # Gateway hosts: mail) | or a list: "ntfy pve webhook mail" | none
+MAIL_TO=root                # the mail backend's recipient(s), handed to the local sendmail
                             # pve = PVE notification system (Datacenter -> Notifications); matchers can use match-field exact:type=pve-patchpilot
 WEBHOOK_URL=""              # generic JSON POST: {"title","message","priority","severity","tags","host"}
 WEBHOOK_AUTH_HEADER=""      # optional, e.g. "Authorization: Bearer <token>"
@@ -66,6 +68,8 @@ IMMICH_ACK=""               # = PIN_ACK_IMMICH_VERSION. After reviewing flagged 
 
 # --- host ---
 HOST_REBOOT=1               # reboot automatically when a newer kernel is installed
+ROOT_UNLOCK_UNATTENDED=0    # an encrypted root that asks for a passphrase at boot holds the reboot (you're told); set 1 if
+                            # yours unlocks by itself (TPM, Tang/clevis, a key file in the initramfs)
 NEXT_DEBIAN_CODENAME=""     # "" = derive from the host (trixie -> forky); set a codename to override
 ALLOW_CLUSTER=0             # 1 (or --allow-cluster): run on a cluster node in per-node mode: this node's guests only,
                             # HA guests skipped, host reboots only with quorum to spare, one node at a time (docs/cluster.md)
@@ -110,6 +114,9 @@ CANARY_MAX_DROP_PCT=5       # data checks (CANARIES in guests.d): a count that d
 COMPOSE_PREFLIGHT=1         # check each new Docker image still fits its compose file before switching to it
 HISTORY=1                   # keep each guest's config (secrets masked) in a local git repository: pve-patchpilot history ID
 BACKUP_MAX_AGE_DAYS=8       # warn when a guest's newest backup is older than this (pve-patchpilot backups)
+BACKUP_GATE_DAYS=0          # >0: only update a guest that has a backup at most this many days old (made by a backup job or by
+                            # hand; on a Proxmox Backup Server: not failed verification); otherwise skip it and tell you. 0 = off
+BACKUP_GATE_VERIFIED=0      # 1: ...and that backup must have passed verification on a Proxmox Backup Server
 RESTORE_DRILL=0             # 1: monthly, restore each guest's newest backup offline and check it boots (pve-patchpilot restore-drill ID)
 RESTORE_DRILL_MAX_GB=50     # ...for backups up to this size
 IP_WATCH=1                  # notice when a guest's address changed since the last nightly run (DHCP); doctor lists DHCP guests

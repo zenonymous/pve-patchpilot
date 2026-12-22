@@ -31,8 +31,13 @@ if [ "$1" = configure ]; then
         # an upgrade: timers that were enabled keep running the new version (nothing to restart: oneshot services)
     fi
     if [ -z "$2" ]; then
-        echo "pve-patchpilot: next: pve-patchpilot doctor; pve-patchpilot guests --dry-run; then"
-        echo "  systemctl enable --now pve-patchpilot-guests.timer pve-patchpilot-guests-stopped.timer pve-patchpilot-host.timer"
+        if command -v pveversion >/dev/null 2>&1; then
+            echo "pve-patchpilot: next: pve-patchpilot doctor; pve-patchpilot guests --dry-run; then"
+            echo "  systemctl enable --now pve-patchpilot-guests.timer pve-patchpilot-guests-stopped.timer pve-patchpilot-host.timer"
+        else   # Backup Server / Mail Gateway: the host routine only
+            echo "pve-patchpilot: next: pve-patchpilot doctor; pve-patchpilot host --dry-run; then"
+            echo "  systemctl enable --now pve-patchpilot-host.timer"
+        fi
     fi
 fi
 exit 0

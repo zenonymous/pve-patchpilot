@@ -11,11 +11,50 @@ export PATH=${PP_TEST_PATH:+$PP_TEST_PATH:}/usr/local/sbin:/usr/local/bin:/usr/s
 # Output of lvs/pvesm/apt/zpool... is parsed: never in a translated locale or with decimal commas (guests: GSH_ENV)
 export LANG=C.UTF-8 LC_ALL=C.UTF-8; unset LANGUAGE
 
+# ---- which Proxmox product this host runs: pve (VE), pbs (Backup Server), pmg (Mail Gateway). Proxmox VE wins: a
+# Backup Server installed next to it is still a PVE host. On pbs/pmg only the host routine (host, doctor, status,
+# check-config) applies: there are no guests. ----
+host_product() {
+    if command -v pveversion >/dev/null 2>&1; then echo pve
+    elif command -v pmgversion >/dev/null 2>&1; then echo pmg
+    elif command -v proxmox-backup-manager >/dev/null 2>&1; then echo pbs; fi
+}
+PRODUCT=${PP_PRODUCT:-$(host_product)}
+# product_info KEY [PRODUCT] -> name | tag (notification titles) | pkg (its version) | repo (download.proxmox.com/debian/
+# REPO, also the pveXtoY-style checker's prefix) | services (must run after a reboot) | protected (a full-upgrade that
+# would remove one is refused)   (pure, unit-tested)
+product_info() {
+    case "${2:-$PRODUCT}:$1" in
+        pve:name) echo "Proxmox VE" ;;            pbs:name) echo "Proxmox Backup Server" ;;  pmg:name) echo "Proxmox Mail Gateway" ;;
+        pve:tag|pve:repo) echo pve ;;             pbs:tag|pbs:repo) echo pbs ;;              pmg:tag|pmg:repo) echo pmg ;;
+        pve:pkg) echo pve-manager ;;              pbs:pkg) echo proxmox-backup-server ;;     pmg:pkg) echo pmg-api ;;
+        pve:services) echo "pve-cluster pvedaemon pveproxy pvestatd" ;;
+        pbs:services) echo "proxmox-backup proxmox-backup-proxy" ;;
+        pmg:services) echo "pmgproxy pmgdaemon pmgpolicy pmg-smtp-filter postfix" ;;
+        pve:protected) echo "proxmox-ve pve-manager qemu-server pve-container pve-cluster pve-qemu-kvm" ;;
+        pbs:protected) echo "proxmox-backup-server proxmox-backup" ;;
+        pmg:protected) echo "proxmox-mailgateway pmg-api postfix" ;;
+        *:tag) echo host ;;
+    esac
+}
+# services_down -> the product's services that are not running, one per line
+services_down() { local s; for s in $(product_info services); do systemctl is-active --quiet "$s" || echo "$s"; done; }
+# services_lost DOWN-BEFORE [DOWN-NOW] -> of those down now, the ones that were not down before   (pure with both, unit-tested)
+services_lost() {
+    local s; for s in ${2-$(services_down)}; do [[ " $1 " == *" $s "* ]] || echo "$s"; done
+}
+# product_version -> "pve-manager 9.3.1" (the product's main package and its installed version)
+product_version() { local p; p=$(product_info pkg); [ -n "$p" ] && printf '%s %s' "$p" "$(dpkg-query -W -f '${Version}' "$p" 2>/dev/null)"; }
+# product_major -> the installed major version (9 for PVE 9.x, 4 for PBS 4.x)
+product_major() { product_version | awk '{split($2, v, "."); print v[1]}'; }
+PT=$(product_info tag)   # notification titles: "pve host: ...", "pbs host: ...", "pmg host: ..."
+
 # ---- defaults (override in /etc/pve-patchpilot/pve-patchpilot.conf) ----
 NTFY_URL=""
 NTFY_TOKEN=""
 NTFY_MAX_BYTES=3900
-NOTIFY_BACKENDS=auto        # auto = ntfy if NTFY_URL set, webhook if WEBHOOK_URL set, else pve | a list: "ntfy pve webhook" | none
+NOTIFY_BACKENDS=auto        # auto = ntfy if NTFY_URL set, webhook if WEBHOOK_URL set, else pve (else mail) | a list: "ntfy pve webhook mail" | none
+MAIL_TO=root                # mail backend: recipient(s), handed to the local sendmail (Backup Server / Mail Gateway hosts)
 WEBHOOK_URL=""              # generic JSON POST: {"title","message","priority","severity","tags","host"}
 WEBHOOK_AUTH_HEADER=""      # optional extra header, e.g. "Authorization: Bearer <token>"
 NOTIFY_ON_NOOP=1
@@ -71,6 +110,7 @@ IMMICH_ACK=""
 LOCK_WAIT_GUESTS=3600
 LOCK_WAIT_HOST=14400
 HOST_REBOOT=1
+ROOT_UNLOCK_UNATTENDED=0    # 1: an encrypted root unlocks by itself at boot (TPM, Tang/clevis, key file): reboots are not held
 NEXT_DEBIAN_CODENAME=""     # "" = derived from the host's codename (next_debian_codename); set to override
 ALLOW_CLUSTER=0             # 1 (or --allow-cluster): run on a cluster node, per node (see docs/cluster.md)
 CLUSTER_LOCK_WAIT_MIN=90    # cluster: how long a node that needs a reboot waits while another node holds the reboot lock
@@ -103,6 +143,9 @@ FAILED_UNITS_IGNORE=""      # unit globs left out of the "had already failed bef
 LINK_PATHS=""               # extra files/folders (in the guests) to read for links
 HISTORY=1                   # each run copies guests' /etc + app configs (secrets masked) into a local git repository
 BACKUP_MAX_AGE_DAYS=8       # doctor/backups: a guest whose newest backup is older than this (while a job covers it) -> warning
+BACKUP_GATE_DAYS=0          # >0: a guest is only updated with a backup (a job's or by hand) at most this many days old that did
+                            # not fail verification (Proxmox Backup Server); otherwise skipped with a notice. 0 = off
+BACKUP_GATE_VERIFIED=0      # 1: ...and that backup must have passed verification (only Proxmox Backup Server verifies)
 RESTORE_DRILL=0             # 1: the monthly stopped-guest run restores each guest's newest backup offline and checks it boots
 RESTORE_DRILL_MAX_GB=50     # ...for backups up to this size
 IP_WATCH=1                  # nightly run: notice when a running guest's address changed (DHCP after a reboot breaks links)
@@ -151,7 +194,10 @@ notify_backends() {
     local any=0
     [ -n "$NTFY_URL" ] && { echo ntfy; any=1; }
     [ -n "$WEBHOOK_URL" ] && { echo webhook; any=1; }
-    [ "$any" = 0 ] && [ -e "${PP_PVE_NOTIFY_PM:-/usr/share/perl5/PVE/Notify.pm}" ] && echo pve
+    if [ "$any" = 0 ]; then
+        if [ -e "${PP_PVE_NOTIFY_PM:-/usr/share/perl5/PVE/Notify.pm}" ]; then echo pve
+        elif command -v "${PP_SENDMAIL:-sendmail}" >/dev/null 2>&1; then echo mail; fi   # PBS / PMG: no PVE notification system
+    fi
     return 0
 }
 # pve_severity PRIORITY -> PVE notification severity (ntfy priority names/numbers in; pure, unit-tested)
@@ -181,6 +227,7 @@ notify() { # title priority tags body [attachment file (ntfy; NOTIFY_ATTACH=1)]
             ntfy)    notify_ntfy "$title" "$prio" "$tags" "$body" "$att" || outbox_put ntfy "$title" "$prio" "$tags" "$body" ;;
             pve)     notify_pve "$title" "$prio" "$body" ;;
             webhook) notify_webhook "$title" "$prio" "$tags" "$body" || outbox_put webhook "$title" "$prio" "$tags" "$body" ;;
+            mail)    notify_mail "$title" "$prio" "$body" ;;
             *)       log "WARN: unknown notification backend '$b' (NOTIFY_BACKENDS)" ;;
         esac
     done
@@ -222,6 +269,19 @@ notify_pve() { # title priority body
         PVE::Notify::notify($ENV{AUN_SEV}, $ENV{AUN_TPL}, $d,
             { type => "pve-patchpilot", job => $ENV{AUN_JOB}, hostname => $d->{hostname} });' >/dev/null 2>&1 ||
         log "WARN: PVE notification failed for: $1"
+}
+# mail_message TITLE PRIORITY BODY TO -> an RFC 5322 message for sendmail -t   (pure, unit-tested)
+mail_message() {
+    python3 -I -c 'import sys, socket
+from email.message import EmailMessage
+t, p, b, to = sys.argv[1:5]
+m = EmailMessage(); m["To"] = to; m["From"] = "pve-patchpilot <root@" + socket.getfqdn() + ">"; m["Subject"] = t
+if p in ("urgent", "max", "5", "high", "4"): m["X-Priority"] = "1"; m["Importance"] = "high"
+m["X-Mailer"] = "pve-patchpilot"; m.set_content(b + "\n")
+sys.stdout.write(m.as_string())' "$1" "$2" "$3" "$4"
+}
+notify_mail() { # title priority body
+    mail_message "$1" "$2" "$3" "$MAIL_TO" | "${PP_SENDMAIL:-sendmail}" -t -oi >/dev/null 2>&1 || log "WARN: mail delivery failed for: $1"
 }
 # webhook_json TITLE PRIORITY TAGS BODY -> JSON payload   (pure, unit-tested)
 webhook_json() {
@@ -387,6 +447,61 @@ guest_storages() {
         sed -nE 's/^(rootfs|mp[0-9]+|(scsi|virtio|sata|ide)[0-9]+|efidisk0|tpmstate0): ([^,]+).*/\3/p' |
         grep -v '^/' | grep -vx none | cut -d: -f1 | sort -u
 }
+# root_unlock_prompt -> rc 0 (UNLOCK_WHY set) if booting this host waits for someone to type a passphrase: a ZFS root
+# whose encryption root has keylocation=prompt, or a root on LUKS whose crypttab entry has no key file. An automatic
+# reboot would hang there; ROOT_UNLOCK_UNATTENDED=1 says it unlocks by itself (TPM, Tang/clevis, a key in the initramfs).
+root_unlock_prompt() {
+    local src fs er kl n key
+    UNLOCK_WHY=""
+    [ "${ROOT_UNLOCK_UNATTENDED:-0}" = 1 ] && return 1
+    read -r src fs < <(findmnt -n -o SOURCE,FSTYPE / 2>/dev/null)
+    if [ "$fs" = zfs ]; then
+        er=$(zfs get -H -o value encryptionroot "$src" 2>/dev/null)
+        [ -n "$er" ] && [ "$er" != - ] || return 1
+        kl=$(zfs get -H -o value keylocation "$er" 2>/dev/null)
+        [ "$kl" = prompt ] || return 1
+        UNLOCK_WHY="the root dataset $src is encrypted and $er asks for its passphrase at boot"; return 0
+    fi
+    for n in $(lsblk -n -s -o NAME,TYPE "$src" 2>/dev/null | awk '$2 == "crypt" {sub(/^[^[:alnum:]]+/, "", $1); print $1}'); do
+        key=$(awk -v n="$n" '$1 == n {print $3}' "${PP_CRYPTTAB:-/etc/crypttab}" 2>/dev/null)
+        case $key in ""|none|-) UNLOCK_WHY="the root filesystem is on the encrypted device $n, unlocked with a passphrase at boot (/etc/crypttab)"; return 0 ;; esac
+    done
+    return 1
+}
+# storage_dir STORAGE -> the folder of a directory storage (its disks are files in it), or nothing
+storage_dir() {
+    pvesh get "/storage/$1" --output-format json 2>/dev/null | python3 -I -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit()
+if d.get("type")=="dir": print(d.get("path",""))'
+}
+# path_locked_key PATH -> "dataset<TAB>encryption root" if PATH is on a ZFS dataset (the one with the longest mountpoint
+# above it) whose key is not loaded; nothing otherwise
+path_locked_key() {
+    zfs list -H -t filesystem -o name,mountpoint,keystatus,encryptionroot 2>/dev/null | awk -F'\t' -v p="${1%/}/" '
+        $2 ~ /^\// { m = $2; sub(/\/$/, "", m); m = m "/"; if (index(p, m) == 1 && length(m) >= best) { best = length(m); st = $3; d = $1 "\t" $4 } }
+        END { if (st == "unavailable") print d }'
+}
+# guest_locked_keys ID -> "dataset (key of ENCRYPTIONROOT not loaded)" per ZFS volume, directory-storage volume or bind
+# mount of the guest whose encryption key is not loaded (an encrypted data dataset whose key is loaded by hand after
+# boot): the guest can't start until then, or would start on an empty folder
+guest_locked_keys() {
+    local st vol ds root
+    while IFS=: read -r st vol; do
+        if [[ $st == /* ]]; then ds=""; vol=$st; else ds=$(zfs_storage_dataset "$st"); vol=${vol##*/}; fi   # (linked clone: base-.../vm-...)
+        if [ -z "$ds" ]; then
+            [[ $st == /* ]] || vol=$(storage_dir "$st"); [ -n "$vol" ] || continue
+            IFS=$'\t' read -r ds root < <(path_locked_key "$vol") || continue
+            printf '%s (key of %s not loaded)\n' "$ds" "${root:-?}"; continue
+        fi
+        [ "$(zfs get -H -o value keystatus "$ds/$vol" 2>/dev/null)" = unavailable ] || continue
+        root=$(zfs get -H -o value encryptionroot "$ds/$vol" 2>/dev/null)
+        printf '%s (key of %s not loaded)\n' "$ds/$vol" "${root:-?}"
+    done < <(g_cfg "$1" | sed '/^\[/,$d' | grep -v 'media=cdrom' |
+             sed -nE 's/^(rootfs|mp[0-9]+|(scsi|virtio|sata|ide)[0-9]+|efidisk0|tpmstate0): ([^,]+).*/\3/p' | grep -E '^/|:')
+}
+# key_roots < guest_locked_keys output -> the unique encryption roots, space-separated   (pure)
+key_roots() { sed -nE 's/.*\(key of (.*) not loaded\)$/\1/p' | sort -u | paste -sd' '; }
 # guest_pools_ok ID -> rc 1 if any pool backing the guest is over its limit; sets THIN_MSG, and POOL_WARNS
 # (one "KIND:NAME<TAB>text" line per pool at a warning level; empty if none)
 guest_pools_ok() {
@@ -578,6 +693,27 @@ zfs_rollback_cmdline() {
 }
 # sdboot_entry TITLE VERSION OPTIONS LINUX INITRD -> a systemd-boot (Boot Loader Specification type #1) entry   (pure)
 sdboot_entry() { printf 'title    %s\nversion  %s\noptions  %s\nlinux    %s\ninitrd   %s\n' "$@"; }
+# ---- GRUB managed by proxmox-boot-tool (legacy BIOS): grub.cfg, grubenv and custom.cfg live on every ESP. Our one-time
+# entries go into custom.cfg (sourced by grub.cfg's 41_custom, untouched by proxmox-boot-tool refresh), between markers;
+# GRUB boots next_entry from grubenv once and clears it (save_env) before starting the kernel. ----
+# grub_linux_opts KERNEL < grub.cfg -> the options of KERNEL's normal (not recovery) entry; rc 1 if none   (pure, unit-tested)
+grub_linux_opts() {
+    awk -v k="/vmlinuz-$1" '
+        /^[ \t]*menuentry / { rec = ($0 ~ /recovery mode/) }
+        $1 == "linux" && $2 == k && !rec { out = ""; for (i = 3; i <= NF; i++) out = out (out == "" ? "" : " ") $i; print out; found = 1; exit }
+        END { exit !found }'
+}
+# grub_custom_entry ID TITLE LINUX INITRD OPTIONS ESP-UUID -> a custom.cfg block, between "# pve-patchpilot:ID" markers   (pure)
+grub_custom_entry() {
+    printf '# pve-patchpilot:%s begin (written and removed by pve-patchpilot)\n' "$1"
+    printf "menuentry '%s' --id %s {\n" "${2//\'/}" "$1"
+    printf '\tinsmod part_gpt\n\tinsmod part_msdos\n\tinsmod fat\n'
+    [ -n "$6" ] && printf '\tsearch --no-floppy --fs-uuid --set=root %s\n' "$6"
+    printf '\tlinux\t%s %s\n\tinitrd\t%s\n}\n' "$3" "$5" "$4"
+    printf '# pve-patchpilot:%s end\n' "$1"
+}
+# grub_custom_strip ID < custom.cfg -> the same without our block for ID (everything else kept)   (pure, unit-tested)
+grub_custom_strip() { awk -v b="# pve-patchpilot:$1 begin" -v e="# pve-patchpilot:$1 end" 'index($0, b) == 1 { skip = 1 } !skip { print } index($0, e) == 1 { skip = 0 }'; }
 # cmdline_panic < cmdline -> the arguments with panic=30 added unless a panic= is there (a panicking kernel reboots
 # instead of hanging, so systemd-boot's one-shot entry falls back to the default)   (pure, unit-tested)
 cmdline_panic() { awk 'NR == 1 { out = ""; p = 0; for (i = 1; i <= NF; i++) { if ($i ~ /^panic=/) p = 1; out = out (out == "" ? "" : " ") $i }; print out (p ? "" : " panic=30") }'; }
