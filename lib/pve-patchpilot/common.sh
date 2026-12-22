@@ -104,6 +104,9 @@ FAILED_UNITS_IGNORE=""      # unit globs left out of the "had already failed bef
 LINK_PATHS=""               # extra files/folders (in the guests) to read for links
 HISTORY=1                   # each run copies guests' /etc + app configs (secrets masked) into a local git repository
 BACKUP_MAX_AGE_DAYS=8       # doctor/backups: a guest whose newest backup is older than this (while a job covers it) -> warning
+BACKUP_GATE_DAYS=0          # >0: a guest is only updated with a backup (a job's or by hand) at most this many days old that did
+                            # not fail verification (Proxmox Backup Server); otherwise skipped with a notice. 0 = off
+BACKUP_GATE_VERIFIED=0      # 1: ...and that backup must have passed verification (only Proxmox Backup Server verifies)
 RESTORE_DRILL=0             # 1: the monthly stopped-guest run restores each guest's newest backup offline and checks it boots
 RESTORE_DRILL_MAX_GB=50     # ...for backups up to this size
 IP_WATCH=1                  # nightly run: notice when a running guest's address changed (DHCP after a reboot breaks links)
@@ -634,6 +637,27 @@ zfs_rollback_cmdline() {
 }
 # sdboot_entry TITLE VERSION OPTIONS LINUX INITRD -> a systemd-boot (Boot Loader Specification type #1) entry   (pure)
 sdboot_entry() { printf 'title    %s\nversion  %s\noptions  %s\nlinux    %s\ninitrd   %s\n' "$@"; }
+# ---- GRUB managed by proxmox-boot-tool (legacy BIOS): grub.cfg, grubenv and custom.cfg live on every ESP. Our one-time
+# entries go into custom.cfg (sourced by grub.cfg's 41_custom, untouched by proxmox-boot-tool refresh), between markers;
+# GRUB boots next_entry from grubenv once and clears it (save_env) before starting the kernel. ----
+# grub_linux_opts KERNEL < grub.cfg -> the options of KERNEL's normal (not recovery) entry; rc 1 if none   (pure, unit-tested)
+grub_linux_opts() {
+    awk -v k="/vmlinuz-$1" '
+        /^[ \t]*menuentry / { rec = ($0 ~ /recovery mode/) }
+        $1 == "linux" && $2 == k && !rec { out = ""; for (i = 3; i <= NF; i++) out = out (out == "" ? "" : " ") $i; print out; found = 1; exit }
+        END { exit !found }'
+}
+# grub_custom_entry ID TITLE LINUX INITRD OPTIONS ESP-UUID -> a custom.cfg block, between "# pve-patchpilot:ID" markers   (pure)
+grub_custom_entry() {
+    printf '# pve-patchpilot:%s begin (written and removed by pve-patchpilot)\n' "$1"
+    printf "menuentry '%s' --id %s {\n" "${2//\'/}" "$1"
+    printf '\tinsmod part_gpt\n\tinsmod part_msdos\n\tinsmod fat\n'
+    [ -n "$6" ] && printf '\tsearch --no-floppy --fs-uuid --set=root %s\n' "$6"
+    printf '\tlinux\t%s %s\n\tinitrd\t%s\n}\n' "$3" "$5" "$4"
+    printf '# pve-patchpilot:%s end\n' "$1"
+}
+# grub_custom_strip ID < custom.cfg -> the same without our block for ID (everything else kept)   (pure, unit-tested)
+grub_custom_strip() { awk -v b="# pve-patchpilot:$1 begin" -v e="# pve-patchpilot:$1 end" 'index($0, b) == 1 { skip = 1 } !skip { print } index($0, e) == 1 { skip = 0 }'; }
 # cmdline_panic < cmdline -> the arguments with panic=30 added unless a panic= is there (a panicking kernel reboots
 # instead of hanging, so systemd-boot's one-shot entry falls back to the default)   (pure, unit-tested)
 cmdline_panic() { awk 'NR == 1 { out = ""; p = 0; for (i = 1; i <= NF; i++) { if ($i ~ /^panic=/) p = 1; out = out (out == "" ? "" : " ") $i }; print out (p ? "" : " panic=30") }'; }

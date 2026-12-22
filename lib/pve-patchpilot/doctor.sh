@@ -102,8 +102,8 @@ doctor_main() {
     done
     n=$(vgs --noheadings --units g --nosuffix -o vg_free pve 2>/dev/null | tr -d ' ')
     [ -n "$n" ] && info "volume group pve: ${n%.*} GB free (room for a future host-root snapshot needs a few GB)"
-    if [ -r "$PP_STATE_DIR/kernel-trial.conf" ]; then ok "kernel trial set up: new kernels boot once first ($(if grep -q '^BACKEND=.sdboot' "$PP_STATE_DIR/kernel-trial.conf"; then echo "systemd-boot one-shot"; else sed -n 's/^BOOTNUM=//p' "$PP_STATE_DIR/kernel-trial.conf" | tr -d "\"'" | sed 's/^/UEFI Boot/'; fi))"
-    elif [ -d /sys/firmware/efi ]; then info "kernel trial not set up (pve-patchpilot host --setup-kernel-trial): a new kernel becomes the default right away"; fi
+    if [ -r "$PP_STATE_DIR/kernel-trial.conf" ]; then ok "kernel trial set up: new kernels boot once first ($(if grep -q '^BACKEND=.sdboot' "$PP_STATE_DIR/kernel-trial.conf"; then echo "systemd-boot one-shot"; elif grep -q '^BACKEND=.pbtgrub' "$PP_STATE_DIR/kernel-trial.conf"; then echo "GRUB next_entry"; else sed -n 's/^BOOTNUM=//p' "$PP_STATE_DIR/kernel-trial.conf" | tr -d "\"'" | sed 's/^/UEFI Boot/'; fi))"
+    elif [ -d /sys/firmware/efi ] || { [ -s /etc/kernel/proxmox-boot-uuids ] && proxmox-boot-tool status 2>/dev/null | grep -q 'configured with: grub'; }; then info "kernel trial not set up (pve-patchpilot host --setup-kernel-trial): a new kernel becomes the default right away"; fi
     [ -r "$PP_STATE_DIR/kernel-held" ] && warn "kernel $(cut -d' ' -f1 "$PP_STATE_DIR/kernel-held") failed its trial boot and is held back" "wait for a newer kernel, or remove $PP_STATE_DIR/kernel-held to try it again"
     [ -e "$PP_STATE_DIR/host-hold" ] && warn "host updates are on hold: $(cat "$PP_STATE_DIR/host-hold")" "pve-patchpilot host --release-hold"
     if root_unlock_prompt; then warn "host reboots are held: $UNLOCK_WHY" "reboot by hand when you can type it; ROOT_UNLOCK_UNATTENDED=1 if it unlocks by itself. Simpler: an unencrypted root with only the guest data encrypted (docs/safety-model.md)"; fi
@@ -238,6 +238,16 @@ except Exception: pass')
             l=$(drill_last "$id"); [ -n "$l" ] && info "  last restore drill: $l"
         done <<<"$cov"
     fi
+    if [ "${BACKUP_GATE_DAYS:-0}" -gt 0 ]; then
+        local bl gr gt nb=0
+        bl=$(backups_list)
+        while IFS=$'\t' read -r id _; do
+            [ -n "$id" ] || continue
+            IFS=$'\t' read -r gr gt < <(python3 -I "$PP_LIB_DIR/drill.py" gate "$id" "$(date +%s)" "$BACKUP_GATE_DAYS" "${BACKUP_GATE_VERIFIED:-0}" <<<"$bl")
+            [ "$gr" = pass ] || { nb=$((nb + 1)); warn "backup gate: $id would NOT be updated tonight: $gt" "check its backup job: pve-patchpilot backups (a guests.d/$id.conf can set its own BACKUP_GATE_DAYS, or 0)"; }
+        done <<<"$cov"
+        [ "$nb" = 0 ] && ok "backup gate on (a backup at most $BACKUP_GATE_DAYS day(s) old$([ "${BACKUP_GATE_VERIFIED:-0}" = 1 ] && echo ", verified")): every guest passes"
+    else info "backup gate: off (BACKUP_GATE_DAYS=N: don't update a guest without a backup at most N days old)"; fi
     [ "${RESTORE_DRILL:-0}" = 1 ] || info "restore drills: off (RESTORE_DRILL=1 for monthly drills; once: pve-patchpilot restore-drill ID)"
 
     section "Links between services (last nightly run)"

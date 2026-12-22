@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       layouts:
-        description: "host layouts to test (JSON list: zfs, zfs-mirror, ext4)"
-        default: '["zfs", "zfs-mirror", "ext4"]'
+        description: "host layouts to test (JSON list: zfs, zfs-mirror, zfs-bios, ext4)"
+        default: '["zfs", "zfs-mirror", "zfs-bios", "ext4"]'
       suites:
         description: "suites (unit host enc byhand e2e:SCENARIOS)"
-        default: "unit host enc byhand e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman"
+        default: "unit host enc byhand e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman,pbs"
 permissions:
   contents: read
 concurrency:
@@ -29,10 +29,10 @@ jobs:
       fail-fast: false
       max-parallel: 1             # one test VM at a time
       matrix:
-        layout: ${{ fromJSON(github.event.inputs.layouts || '["zfs", "zfs-mirror", "ext4"]') }}
+        layout: ${{ fromJSON(github.event.inputs.layouts || '["zfs", "zfs-mirror", "zfs-bios", "ext4"]') }}
     env:
       NT_OUT: ${{ github.workspace }}/../../nested-out/${{ github.run_id }}-${{ matrix.layout }}
-      SUITES: ${{ github.event.inputs.suites || 'unit host enc byhand e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman' }}
+      SUITES: ${{ github.event.inputs.suites || 'unit host enc byhand e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman,pbs' }}
     steps:
       - uses: actions/checkout@v4
       - name: Build the test VM (${{ matrix.layout }})
