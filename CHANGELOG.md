@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+**Metrics**
+- The Prometheus textfile also has, per guest, when it last ended `updated` or `ok`
+  (`pve_patchpilot_guest_last_success_timestamp_seconds`, kept while later runs fail: alert on a guest that hasn't been
+  updated for a week), and the host run's own result: `pve_patchpilot_host_status`, `_host_pending_updates`,
+  `_host_security_updates` and `_host_kernel_outdated`. Before, the host run wrote only its timestamp.
+
 ## 0.2.0 (2026-12-22)
 
 A signed apt repository, Podman fixes found by new real-host tests, a clear message for rolling back ZFS by hand,
