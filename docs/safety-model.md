@@ -210,6 +210,8 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   reboot, a guest that was running but can't start because its key isn't loaded is reported (with the `zfs load-key`
   to run), not counted as a failed boot, so the host is not rolled back for it; the guest run skips such a guest
   (`status=skipped reason=key-not-loaded`, with a notice); `doctor` lists the datasets whose key isn't loaded.
+  Tested with real reboots (nested PVE 9.3.1, ZFS RAID0, an encrypted dataset with a container on it, 2026-12-22): the host
+  passes its check after boot, a forced rollback still works, and the guest run and `doctor` name the missing key.
   An encrypted root: no root snapshot or rollback (see above). If it asks for a passphrase at boot (ZFS
   `keylocation=prompt`, or LUKS without a key file in `/etc/crypttab`), the host run **holds the reboot** and tells you
   (an automatic reboot would wait at the prompt), and the self-tests refuse; `ROOT_UNLOCK_UNATTENDED=1` if yours
