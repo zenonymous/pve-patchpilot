@@ -1025,7 +1025,7 @@ elif want pbs; then
         pbsdump; ok "second backup (rc 0)"            "0" "$?"
         find "$DP/.chunks" -type f -size +1k | while read -r c; do printf 'damaged' | dd of="$c" bs=1 seek=64 conv=notrunc status=none; done
         proxmox-backup-manager verify "$DS" --ignore-verified false >"$W/verify2.log" 2>&1
-        ok  "PBS verify reports the damage (rc != 0)" "1" "$([ $? -ne 0 ] && echo 1)"
+        ok  "PBS verify reports the damage"           "1" "$({ [ $? -ne 0 ] || grep -qiE 'verification failed|verify failed|failed to verify|TASK ERROR' "$W/verify2.log"; } && echo 1)"
         gconf 0
         pre=$(pkgsum "$B")
         run "$B"

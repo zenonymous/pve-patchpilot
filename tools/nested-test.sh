@@ -336,7 +336,9 @@ fi
 systemctl is-active --quiet proxmox-backup-proxy || systemctl start proxmox-backup-proxy
 proxmox-backup-manager datastore list --output-format json | grep -q '"pp-e2e"' || { mkdir -p /var/lib/pp-pbs; proxmox-backup-manager datastore create pp-e2e /var/lib/pp-pbs >/dev/null; }
 proxmox-backup-manager user delete-token root@pam pp-e2e >/dev/null 2>&1 || true
-tok=$(proxmox-backup-manager user generate-token root@pam pp-e2e --output-format json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["value"])')
+# (generate-token has no --output-format: it prints "Result: {...}"; the secret is the only UUID in it)
+tok=$(proxmox-backup-manager user generate-token root@pam pp-e2e | grep -oE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | head -n 1)
+[ -n "$tok" ] || { echo "no API token secret in generate-token's output" >&2; exit 1; }
 proxmox-backup-manager acl update /datastore/pp-e2e DatastoreAdmin --auth-id 'root@pam!pp-e2e'
 fp=$(proxmox-backup-manager cert info | sed -n 's/^Fingerprint (sha256): //p')
 pvesm remove "$S" 2>/dev/null || true
@@ -419,7 +421,7 @@ run() {
             e2e:*)
                 local sc=${s#e2e:} gst lg fst="" pst=""; lg=$NT_OUT/e2e-${sc//,/-}.log; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
                 if [[ ,$sc, == *,qcow2,* ]]; then nfs_on && fst="dir $NFS_STORE" || { result "e2e $sc" "FAILED: NFS setup"; rc=1; continue; }; fi
-                if [[ ,$sc, == *,pbs,* ]]; then pbs_on && pst=$PBS_STORE || { result "e2e $sc" "FAILED: Proxmox Backup Server setup"; rc=1; [ -z "$fst" ] || nfs_off; continue; }; fi
+                if [[ ,$sc, == *,pbs,* ]]; then pbs_on >"$NT_OUT/pbs-setup.log" 2>&1 && pst=$PBS_STORE || { result "e2e $sc" "FAILED: Proxmox Backup Server setup (log: $NT_OUT/pbs-setup.log): $(tail -n 1 "$NT_OUT/pbs-setup.log")"; rc=1; [ -z "$fst" ] || nfs_off; continue; }; fi
                 if on "cd /root/pve-patchpilot && E2E_STORAGE=$gst E2E_FILE_STORAGES='$fst' E2E_PBS_STORAGE='$pst' E2E_BRIDGE=vmbr1 tests/e2e.sh --only $sc" >"$lg" 2>&1; then
                     result "e2e $sc" "passed ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1))"
                 else result "e2e $sc" "FAILED ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1); log: $lg)"; rc=1; fi
