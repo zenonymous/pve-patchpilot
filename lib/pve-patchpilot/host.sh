@@ -67,14 +67,26 @@ kv() { # FILE KEY=VALUE... -> strict-syntax file for conf_load. Single quotes: t
     local f=$1 a; shift
     for a in "$@"; do printf "%s='%s'\n" "${a%%=*}" "$(tr -d "'\n" <<<"${a#*=}")"; done >"$f"
 }
-# busy_wait -> rc 0 once no vzdump backup is running (waits up to REBOOT_BUSY_WAIT_MIN, 60): a reboot deferred to next
-# week would go without the root snapshot taken for this upgrade. (A guest run can't be active here: this run holds the
-# run lock, so a guest run that started meanwhile is only waiting for it.)
+# busy_wait -> rc 0 once nothing is running that a reboot would break (waits up to REBOOT_BUSY_WAIT_MIN, 60): on PVE a
+# vzdump backup, on a Backup Server its running tasks (a backup into it, verify, garbage collection, sync). A reboot
+# deferred to next week would go without the root snapshot taken for this upgrade. (A guest run can't be active here:
+# this run holds the run lock, so a guest run that started meanwhile is only waiting for it.)
+host_busy() { # -> what is running, or nothing
+    case $PRODUCT in
+        pbs) proxmox-backup-manager task list --output-format json 2>/dev/null | python3 -I -c 'import json, sys
+try: t = json.load(sys.stdin)
+except ValueError: t = []
+r = [x.get("worker_type", "?") for x in t if isinstance(x, dict) and not x.get("endtime")]
+if r: print("Backup Server task(s): " + ", ".join(sorted(set(r))))' ;;
+        *) pgrep -x vzdump >/dev/null && echo "a vzdump backup" ;;
+    esac
+    return 0
+}
 busy_wait() {
-    local i
+    local i b
     for ((i = 0; i <= ${REBOOT_BUSY_WAIT_MIN:-60}; i++)); do
-        pgrep -x vzdump >/dev/null || return 0
-        [ "$i" = 0 ] && log "reboot waits for a running vzdump backup (up to ${REBOOT_BUSY_WAIT_MIN:-60} min)"
+        b=$(host_busy); [ -n "$b" ] || return 0
+        [ "$i" = 0 ] && log "reboot waits for $b (up to ${REBOOT_BUSY_WAIT_MIN:-60} min)"
         [ "${DRY_RUN:-0}" = 1 ] && return 1
         sleep 60
     done
@@ -233,7 +245,7 @@ host_snap_rollback() {
         ESP=$esp esp_evidence "$reason" || log "WARN: could not write the rollback log to the EFI partition"
     fi
     log "ROLLBACK host root: merging $vg/$HOST_SNAP_NAME at the next boot ($reason)"
-    notify "pve host: ROLLING BACK ($(hostname))" high rotating_light \
+    notify "$PT host: ROLLING BACK ($(hostname))" high rotating_light \
         "The check after the update failed: $reason"$'\n'"The root filesystem is merged back to its pre-update state; rebooting now. Host updates will be on hold afterwards."
     sleep 5
     KEEP_CLUSTER_LOCK=1   # cluster: the reboot lock stays ours until the post-boot check after the rollback
@@ -244,10 +256,15 @@ host_snap_rollback() {
 # the snapshot is about to be erased, the EFI partition is not
 esp_evidence() {
     kv "$ESP/$ESP_NOTE" "REASON=$1" "REBOOT_AT=$(date -Is)" "KERNEL_BEFORE=$(uname -r)" || return 1
-    {   echo "pve-patchpilot: host rollback at $(date -Is) -- $1"; echo "kernel $(uname -r); $(pveversion)"
+    {   echo "pve-patchpilot: host rollback at $(date -Is) -- $1"; echo "kernel $(uname -r); $(product_version)"
         echo; echo "--- failed units"; systemctl --failed --no-pager 2>&1
-        echo; echo "--- PVE services"; systemctl status --no-pager -n 5 pve-cluster pvedaemon pveproxy pvestatd 2>&1 | head -n 80
-        echo; echo "--- guests"; pct list 2>&1; qm list 2>&1
+        echo; echo "--- $(product_info name) services"; # shellcheck disable=SC2046
+        systemctl status --no-pager -n 5 $(product_info services) 2>&1 | head -n 80
+        case $PRODUCT in
+            pve) echo; echo "--- guests"; pct list 2>&1; qm list 2>&1 ;;
+            pbs) echo; echo "--- datastores"; proxmox-backup-manager datastore list 2>&1 ;;
+            pmg) echo; echo "--- mail queue"; postqueue -p 2>&1 | tail -n 1 ;;
+        esac
         echo; echo "--- journal of this boot (last 2000 lines)"; journalctl -b --no-pager 2>&1 | tail -n 2000
     } | head -c 2000000 >"$ESP/$ESP_LOG" 2>/dev/null
 }
@@ -340,7 +357,7 @@ zfs_snap_rollback() { # REASON -> arm the one-shot rollback boot and reboot. Doe
         log "ERROR: could not arm the one-shot rollback boot; nothing changed"; return 1
     fi
     log "ROLLBACK host root: the next boot (only) rolls $ds back to @$HOST_ZFS_SNAP, kernel $KERNEL_BEFORE ($reason)"
-    notify "pve host: ROLLING BACK ($(hostname))" high rotating_light \
+    notify "$PT host: ROLLING BACK ($(hostname))" high rotating_light \
         "The check after the update failed: $reason"$'\n'"The root filesystem is rolled back to its pre-update snapshot during the next boot; rebooting now. Host updates will be on hold afterwards."
     sleep 5
     systemctl reboot
@@ -469,8 +486,8 @@ test_start() {
     host_snap_create || { log "TEST: could not take a root snapshot"; return 1; }
     [ "$1" = fail ] && echo "written after the snapshot; must be gone after the rollback" >/root/pve-patchpilot-rollback-test
     kv "$MARKER" "EXPECTED_KERNEL=$(uname -r)" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-        "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "TEST=$1"
-    notify "pve host: root snapshot test ($1), rebooting" default test_tube "Snapshot taken; rebooting now to check the path after boot."
+        "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "TEST=$1"
+    notify "$PT host: root snapshot test ($1), rebooting" default test_tube "Snapshot taken; rebooting now to check the path after boot."
     log "TEST root snapshot ($1): rebooting"
     sleep 5; systemctl reboot; exit 0
 }
@@ -590,8 +607,8 @@ EOF
         kt_arm "$other" || die "could not arm the trial"
         kv "$KT_PLAN" "STEP=one-shot" "TRIAL_KERNEL=$other" "OLD_KERNEL=$(uname -r)"
         kv "$MARKER" "EXPECTED_KERNEL=$other" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-            "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "TEST=kernel" "TRIAL_KERNEL=$other" "OLD_KERNEL=$(uname -r)"
-        notify "pve host: kernel trial test, rebooting" default test_tube "Step 1/3: one-time boot of $other."
+            "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "TEST=kernel" "TRIAL_KERNEL=$other" "OLD_KERNEL=$(uname -r)"
+        notify "$PT host: kernel trial test, rebooting" default test_tube "Step 1/3: one-time boot of $other."
         sleep 5; systemctl reboot; exit 0 ;;
     check)
         take_lock 0
@@ -647,7 +664,7 @@ if [ "$POST_BOOT" = 1 ]; then
     # cluster: the check is done when this exits (unless it rolls back and reboots again): free the reboot lock
     is_cluster_node && trap '[ "${KEEP_CLUSTER_LOCK:-0}" = 1 ] || cluster_lock_release' EXIT
     if [ -r "$MARKER" ]; then
-        EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" TEST=""
+        EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" DOWN_BEFORE="" TEST=""
         TRIAL_KERNEL="" OLD_KERNEL=""
         conf_load marker "$MARKER" || log "WARN: unreadable $MARKER: $CONF_ERR"
         rm -f "$MARKER"
@@ -688,8 +705,8 @@ if [ "$POST_BOOT" = 1 ]; then
             esac
             rm -f "$KT_PLAN"; kt_clean
             for id in $RUNNING_BEFORE; do [ "$("$(g_cli "$id")" status "$id" 2>/dev/null | awk '{print $2}')" = running ] || "$(g_cli "$id")" start "$id" 9>&- || true; done
-            if [ "$kok" = 1 ]; then kreport "ALL PASSED"; notify "pve host: kernel trial test PASSED" default white_check_mark "$(cat "$KT_REPORT")"
-            else kreport "FAILED"; notify "pve host: kernel trial test FAILED" high rotating_light "$(cat "$KT_REPORT")"; fi
+            if [ "$kok" = 1 ]; then kreport "ALL PASSED"; notify "$PT host: kernel trial test PASSED" default white_check_mark "$(cat "$KT_REPORT")"
+            else kreport "FAILED"; notify "$PT host: kernel trial test FAILED" high rotating_light "$(cat "$KT_REPORT")"; fi
             exit 0
         fi
         # a real kernel trial: did the new kernel come up?
@@ -701,7 +718,7 @@ if [ "$POST_BOOT" = 1 ]; then
             else
                 printf '%s %s\n' "$TRIAL_KERNEL" "$(date -Is)" >"$KT_HELD"
                 kt_set_default "$OLD_KERNEL" || true
-                notify "pve host: kernel $TRIAL_KERNEL did not boot" high rotating_light \
+                notify "$PT host: kernel $TRIAL_KERNEL did not boot" high rotating_light \
                     "The one-time trial boot of $TRIAL_KERNEL did not come up (panic or hang + reset); the host is back on $(uname -r), which stays the default."$'\n'"$TRIAL_KERNEL is held back; a newer kernel will be tried when one is installed."
                 log "kernel trial FAILED for $TRIAL_KERNEL: back on $(uname -r); held"
                 EXPECTED_KERNEL=$(uname -r)   # judge the rest of the host on the kernel it is running
@@ -710,9 +727,10 @@ if [ "$POST_BOOT" = 1 ]; then
         body="Rebooted at $REBOOT_AT for kernel $EXPECTED_KERNEL; now running $(uname -r)."$'\n'
         bad=0; why=""
         [ "$(uname -r)" = "$EXPECTED_KERNEL" ] || { bad=1; why+="kernel $(uname -r) instead of $EXPECTED_KERNEL; "; }
-        for s in pve-cluster pvedaemon pveproxy pvestatd; do
-            systemctl is-active --quiet "$s" || { bad=1; why+="$s not running; "; }
-        done
+        # a service that was already down before (switched off by the admin, say): reported, but no reason to roll back
+        down=$(services_down | paste -sd' ')
+        for s in $(services_lost "$DOWN_BEFORE" "$down"); do bad=1; why+="$s not running; "; done
+        for s in $down; do [[ " $DOWN_BEFORE " == *" $s "* ]] && body+="$s: not running, as before the reboot"$'\n'; done
         for id in $RUNNING_BEFORE; do
             L=$(g_label "$id")
             st=$("$(g_cli "$id")" status "$id" 2>/dev/null | awk '{print $2}')
@@ -738,9 +756,9 @@ if [ "$POST_BOOT" = 1 ]; then
                 body+="kernel $KT_PROMOTE passed its trial boot and is now the default"$'\n'
             fi
             [ "$(snap_now)" != none ] && { host_snap_drop "the host is fine"; body+="root snapshot dropped (the host is fine)"$'\n'; }
-            body+="pve-manager: $(pveversion | cut -d/ -f2)"
-            if [ -n "${TEST:-}" ]; then notify "pve host: reboot OK ($(uname -r)) [test $TEST]" default white_check_mark "$body"
-            else notify_or_digest "pve host: reboot OK ($(uname -r))" default white_check_mark "$body"; fi
+            body+="$(product_version)"
+            if [ -n "${TEST:-}" ]; then notify "$PT host: reboot OK ($(uname -r)) [test $TEST]" default white_check_mark "$body"
+            else notify_or_digest "$PT host: reboot OK ($(uname -r))" default white_check_mark "$body"; fi
             log "POSTBOOT ok $(tr '\n' ' ' <<<"$body")"
             if [ "$TEST" = good ] && [ -r "$PLAN" ]; then
                 report "test 1/2 PASSED: rebooted, check ok, snapshot dropped ($(snap_now))"
@@ -748,16 +766,16 @@ if [ "$POST_BOOT" = 1 ]; then
                 report "test 2/2: snapshot, forced failure, expect an automatic rollback"
                 test_start fail
                 report "test 2/2 could not start (no snapshot)"; rm -f "$PLAN"
-                notify "pve host: root snapshot test FAILED" high rotating_light "$(cat "$REPORT")"
+                notify "$PT host: root snapshot test FAILED" high rotating_light "$(cat "$REPORT")"
             fi
             exit 0
         fi
         log "POSTBOOT bad: $why"
         if [ "$HOST_ROLLBACK" = 1 ] && [ "$(snap_now)" = snapshot ]; then host_snap_rollback "$why"; fi
-        body+="PROBLEMS: $why"$'\n'"pve-manager: $(pveversion | cut -d/ -f2)"
+        body+="PROBLEMS: $why"$'\n'"$(product_version)"
         [ -n "${KT_PROMOTE:-}" ] && body+=$'\n'"kernel $KT_PROMOTE booted but the host is not healthy: it was NOT made the default (the next reboot uses $OLD_KERNEL)"
         [ "$(snap_now)" = snapshot ] && body+=$'\n'"root snapshot kept: pve-patchpilot host --rollback-root (reboots) or --drop-root-snapshot"
-        notify "pve host: PROBLEMS after reboot" high rotating_light "$body"
+        notify "$PT host: PROBLEMS after reboot" high rotating_light "$body"
         exit 1
     fi
     if [ -r "$SNAPINFO" ]; then   # no marker but snapshot info: either we were rolled back, or an update was interrupted
@@ -770,7 +788,7 @@ if [ "$POST_BOOT" = 1 ]; then
             date -Is | tr -d '\n' >"$HOLD"; printf ' root rollback did not happen (root snapshot kept)\n' >>"$HOLD"
             log "POSTBOOT: the rollback boot did not happen ($REASON); root snapshot kept, host updates on hold"
             if [ -r "$PLAN" ]; then rm -f "$PLAN"; report "test FAILED: the rollback boot did not happen (snapshot kept, hold set)"; fi
-            notify "pve host: rollback did NOT happen" high rotating_light \
+            notify "$PT host: rollback did NOT happen" high rotating_light \
                 "A root rollback was set up ($REASON), but this boot is not rolled back (the one-shot boot entry was skipped or failed; it is not tried again)."$'\n'"${EVD:+Log of the failed boot: $EVD/failed-boot.log}"$'\n'"Go back: pve-patchpilot host --rollback-root (reboots). Keep this state: --drop-root-snapshot. Then --release-hold."
             exit 1
         fi
@@ -818,24 +836,24 @@ if [ "$POST_BOOT" = 1 ]; then
                 report "running kernel $(uname -r) (before: $KERNEL_BEFORE); guests running: $(running_guest_ids | paste -sd' ')"
                 if [ "$ok" = 1 ]; then
                     rm -f "$HOLD"; report "test 2/2 PASSED; hold released (it was a test). ALL PASSED"
-                    notify "pve host: root snapshot test PASSED" default white_check_mark "$(cat "$REPORT")"
+                    notify "$PT host: root snapshot test PASSED" default white_check_mark "$(cat "$REPORT")"
                 else
                     report "FAILED; host updates stay on hold"
-                    notify "pve host: root snapshot test FAILED" high rotating_light "$(cat "$REPORT")"
+                    notify "$PT host: root snapshot test FAILED" high rotating_light "$(cat "$REPORT")"
                 fi
                 exit 0
             fi
-            notify "pve host: rolled back to the pre-update state" high rotating_light \
+            notify "$PT host: rolled back to the pre-update state" high rotating_light \
                 "The check after the update failed: $REASON"$'\n'"The root filesystem is back to $SNAP_CREATED; running kernel $(uname -r). ${merged:-}"$'\n'"${evd:+Log of the failed boot: $evd/failed-boot.log}"$'\n'"Host updates are ON HOLD until you look at it: pve-patchpilot host --release-hold"
             exit 0
         fi
         if [ -e "$HOLD" ]; then   # e.g. a failed full-upgrade already kept the snapshot and said why
-            notify "pve host: updates still on hold" default pause_button \
+            notify "$PT host: updates still on hold" default pause_button \
                 "$(cat "$HOLD")"$'\n'"Root snapshot from $SNAP_CREATED kept. Keep the current state: pve-patchpilot host --drop-root-snapshot"$'\n'"Go back: pve-patchpilot host --rollback-root (reboots); then --release-hold"
             log "POSTBOOT: root snapshot kept, host updates on hold: $(cat "$HOLD")"; exit 1
         fi
         date -Is | tr -d '\n' >"$HOLD"; printf ' interrupted update (root snapshot kept)\n' >>"$HOLD"
-        notify "pve host: an update was interrupted" high warning \
+        notify "$PT host: an update was interrupted" high warning \
             "A root snapshot from $SNAP_CREATED exists, but the update never reached its reboot check (crash or power loss?)."$'\n'"Keep the current state: pve-patchpilot host --drop-root-snapshot"$'\n'"Go back: pve-patchpilot host --rollback-root (reboots)"$'\n'"Host updates are on hold until then (pve-patchpilot host --release-hold)."
         log "POSTBOOT interrupted update: root snapshot kept, hold set"; exit 1
     fi
@@ -848,23 +866,24 @@ outbox_flush
 if [ -e "$HOLD" ]; then
     log "host updates are on hold: $(cat "$HOLD")"
     if notify_due "host-hold"; then
-        notify "pve host: updates on hold" default pause_button "$(cat "$HOLD")"$'\n'"Look at it, then: pve-patchpilot host --release-hold (or: pve-patchpilot approve host)"
+        notify "$PT host: updates on hold" default pause_button "$(cat "$HOLD")"$'\n'"Look at it, then: pve-patchpilot host --release-hold (or: pve-patchpilot approve host)"
     fi
     exit 0
 fi
 if away_active; then   # away mode: no host upgrades or reboots while nobody is around
     log "away mode until $AWAY_TO: host updates paused"
     away_record host - "host run skipped"
-    ping_send "${PING_URL_HOST:-}" success "pve host: paused (away mode until $AWAY_TO)"
+    ping_send "${PING_URL_HOST:-}" success "$PT host: paused (away mode until $AWAY_TO)"
     exit 0
 fi
-body=""; prio=low; tags=white_check_mark; title="pve host: no updates"; rc=0
+body=""; prio=low; tags=white_check_mark; title="$PT host: no updates"; rc=0
 APT_OPTS=(-q -y -o Dpkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 export DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none
 
 started=$(date +%FT%T%z)
-log "pve-patchpilot host start: dry_run=$DRY_RUN $(pveversion)"
+log "pve-patchpilot host start: dry_run=$DRY_RUN $(product_version)"
 FAILED_PRE=$(host_failed_units | paste -sd' ')
+DOWN_PRE=$(services_down | paste -sd' ')
 ping_send "$PING_URL_HOST" start "pve-patchpilot host started"
 if ! apt-get -q update >/dev/null; then
     rc=1; body+="apt-get update FAILED"$'\n'
@@ -878,6 +897,8 @@ log "pending: $npk package(s), $nsec security${pkgs:+: $(tr '\n' ' ' <<<"$pkgs")
 [ -n "$removals" ] && log "would remove: $(tr '\n' ' ' <<<"$removals")"
 
 guard=""
+# the default list is Proxmox VE's; on a Backup Server / Mail Gateway host its own main packages, unless set
+[ "$PRODUCT" != pve ] && [ "$PROTECTED_HOST_PKGS" = "$(product_info protected pve)" ] && PROTECTED_HOST_PKGS=$(product_info protected)
 for p in $PROTECTED_HOST_PKGS; do grep -qx "$p" <<<"$removals" && guard+="$p "; done
 
 if [ -n "$guard" ]; then
@@ -919,32 +940,32 @@ fi
 log "kernel running=$running_k newest=$newest_k pinned=${pinned:-none} need_reboot=$need_reboot"
 
 # ---------- major release detection (notify-only) ----------
-cur_major=$(pveversion | sed -n 's|^pve-manager/\([0-9]*\)\..*|\1|p')
+cur_major=$(product_major); prepo=$(product_info repo)
 if [ -z "$NEXT_DEBIAN_CODENAME" ]; then
     host_codename=$(. /etc/os-release; echo "${VERSION_CODENAME:-}")
     NEXT_DEBIAN_CODENAME=$(next_debian_codename "$host_codename")
     [ -z "$NEXT_DEBIAN_CODENAME" ] && log "WARN: no known successor for Debian '$host_codename'; set NEXT_DEBIAN_CODENAME (major check skipped)"
 fi
 next_major=$((cur_major + 1))
-code=none; [ -n "$NEXT_DEBIAN_CODENAME" ] && code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' "http://download.proxmox.com/debian/pve/dists/$NEXT_DEBIAN_CODENAME/Release")
-log "major check: PVE $next_major suite '$NEXT_DEBIAN_CODENAME' -> HTTP $code"
+code=none; [ -n "$NEXT_DEBIAN_CODENAME" ] && [ -n "$cur_major" ] && code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' "http://download.proxmox.com/debian/$prepo/dists/$NEXT_DEBIAN_CODENAME/Release")
+log "major check: $(product_info name) $next_major suite '$NEXT_DEBIAN_CODENAME' -> HTTP $code"
 if [ "$code" = 200 ]; then
-    checker="pve${cur_major}to${next_major}"
-    if notify_due "pve-major:$next_major"; then
-        msg="Proxmox VE $next_major repo ($NEXT_DEBIAN_CODENAME) is live. NOT upgrading (manual only)."
+    checker="${prepo}${cur_major}to${next_major}"
+    if notify_due "$prepo-major:$next_major"; then
+        msg="$(product_info name) $next_major repo ($NEXT_DEBIAN_CODENAME) is live. NOT upgrading (manual only)."
         if command -v "$checker" >/dev/null; then
             chk=$("$checker" --full 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
             msg+=$'\n'"$checker --full summary:"$'\n'"$(grep -E '^(= SUMMARY|TOTAL|PASSED|SKIPPED|WARNINGS|FAILURES)' <<<"$chk")"$'\n'"$(grep -E '^(FAIL|WARN):' <<<"$chk" | head -n 25)"
         else
-            msg+=$'\n'"$checker not installed yet (comes with a later pve-manager $cur_major.x update)."
+            msg+=$'\n'"$checker not installed yet (comes with a later $(product_info pkg) $cur_major.x update)."
         fi
-        notify "pve host: PVE $next_major available (notify-only)" default arrow_up "$msg"
+        notify "$PT host: $(product_info name) $next_major available (notify-only)" default arrow_up "$msg"
     fi
 fi
 
 # ---------- summary + reboot ----------
-if [ $rc -ne 0 ]; then title="pve host: update FAILED"; prio=high; tags=rotating_light
-elif [ "$npk" -gt 0 ]; then title="pve host: $npk package(s) $([ "$DRY_RUN" = 1 ] && echo pending || echo upgraded)"; prio=default; tags=package; fi
+if [ $rc -ne 0 ]; then title="$PT host: update FAILED"; prio=high; tags=rotating_light
+elif [ "$npk" -gt 0 ]; then title="$PT host: $npk package(s) $([ "$DRY_RUN" = 1 ] && echo pending || echo upgraded)"; prio=default; tags=package; fi
 
 do_reboot=0
 if [ "$need_reboot" = 1 ]; then
@@ -955,7 +976,7 @@ if [ "$need_reboot" = 1 ]; then
         [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback"$'\n'
         [ "$prio" = low ] && prio=default; by_hand=1
     elif ! busy_wait; then
-        body+="reboot needed ($why) but a vzdump backup was still running after ${REBOOT_BUSY_WAIT_MIN:-60} min; deferred to next run"$'\n'
+        body+="reboot needed ($why) but $(host_busy | sed 's/^$/something/') was still running after ${REBOOT_BUSY_WAIT_MIN:-60} min; deferred to next run"$'\n'
         [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback (the kernel trial still applies)"$'\n'
     elif is_cluster_node && ! cluster_reboot_check; then
         body+="reboot needed ($why) but deferred to the next run: $CLUSTER_WHY"$'\n'
@@ -1002,7 +1023,7 @@ if [ "$do_reboot" = 1 ]; then
         else log "WARN: could not make $target_k the default; expecting $running_k after the reboot"; target_k=$running_k; fi
     fi
     kv "$MARKER" "EXPECTED_KERNEL=$target_k" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-        "FAILED_BEFORE=${FAILED_PRE:-}" "TRIAL_KERNEL=$trial" "OLD_KERNEL=$running_k"
+        "FAILED_BEFORE=${FAILED_PRE:-}" "DOWN_BEFORE=${DOWN_PRE:-}" "TRIAL_KERNEL=$trial" "OLD_KERNEL=$running_k"
     log "rebooting host: $why"
     sleep 5
     systemctl reboot

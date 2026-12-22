@@ -11,11 +11,50 @@ export PATH=${PP_TEST_PATH:+$PP_TEST_PATH:}/usr/local/sbin:/usr/local/bin:/usr/s
 # Output of lvs/pvesm/apt/zpool... is parsed: never in a translated locale or with decimal commas (guests: GSH_ENV)
 export LANG=C.UTF-8 LC_ALL=C.UTF-8; unset LANGUAGE
 
+# ---- which Proxmox product this host runs: pve (VE), pbs (Backup Server), pmg (Mail Gateway). Proxmox VE wins: a
+# Backup Server installed next to it is still a PVE host. On pbs/pmg only the host routine (host, doctor, status,
+# check-config) applies: there are no guests. ----
+host_product() {
+    if command -v pveversion >/dev/null 2>&1; then echo pve
+    elif command -v pmgversion >/dev/null 2>&1; then echo pmg
+    elif command -v proxmox-backup-manager >/dev/null 2>&1; then echo pbs; fi
+}
+PRODUCT=${PP_PRODUCT:-$(host_product)}
+# product_info KEY [PRODUCT] -> name | tag (notification titles) | pkg (its version) | repo (download.proxmox.com/debian/
+# REPO, also the pveXtoY-style checker's prefix) | services (must run after a reboot) | protected (a full-upgrade that
+# would remove one is refused)   (pure, unit-tested)
+product_info() {
+    case "${2:-$PRODUCT}:$1" in
+        pve:name) echo "Proxmox VE" ;;            pbs:name) echo "Proxmox Backup Server" ;;  pmg:name) echo "Proxmox Mail Gateway" ;;
+        pve:tag|pve:repo) echo pve ;;             pbs:tag|pbs:repo) echo pbs ;;              pmg:tag|pmg:repo) echo pmg ;;
+        pve:pkg) echo pve-manager ;;              pbs:pkg) echo proxmox-backup-server ;;     pmg:pkg) echo pmg-api ;;
+        pve:services) echo "pve-cluster pvedaemon pveproxy pvestatd" ;;
+        pbs:services) echo "proxmox-backup proxmox-backup-proxy" ;;
+        pmg:services) echo "pmgproxy pmgdaemon pmgpolicy pmg-smtp-filter postfix" ;;
+        pve:protected) echo "proxmox-ve pve-manager qemu-server pve-container pve-cluster pve-qemu-kvm" ;;
+        pbs:protected) echo "proxmox-backup-server proxmox-backup" ;;
+        pmg:protected) echo "proxmox-mailgateway pmg-api postfix" ;;
+        *:tag) echo host ;;
+    esac
+}
+# services_down -> the product's services that are not running, one per line
+services_down() { local s; for s in $(product_info services); do systemctl is-active --quiet "$s" || echo "$s"; done; }
+# services_lost DOWN-BEFORE [DOWN-NOW] -> of those down now, the ones that were not down before   (pure with both, unit-tested)
+services_lost() {
+    local s; for s in ${2-$(services_down)}; do [[ " $1 " == *" $s "* ]] || echo "$s"; done
+}
+# product_version -> "pve-manager 9.3.1" (the product's main package and its installed version)
+product_version() { local p; p=$(product_info pkg); [ -n "$p" ] && printf '%s %s' "$p" "$(dpkg-query -W -f '${Version}' "$p" 2>/dev/null)"; }
+# product_major -> the installed major version (9 for PVE 9.x, 4 for PBS 4.x)
+product_major() { product_version | awk '{split($2, v, "."); print v[1]}'; }
+PT=$(product_info tag)   # notification titles: "pve host: ...", "pbs host: ...", "pmg host: ..."
+
 # ---- defaults (override in /etc/pve-patchpilot/pve-patchpilot.conf) ----
 NTFY_URL=""
 NTFY_TOKEN=""
 NTFY_MAX_BYTES=3900
-NOTIFY_BACKENDS=auto        # auto = ntfy if NTFY_URL set, webhook if WEBHOOK_URL set, else pve | a list: "ntfy pve webhook" | none
+NOTIFY_BACKENDS=auto        # auto = ntfy if NTFY_URL set, webhook if WEBHOOK_URL set, else pve (else mail) | a list: "ntfy pve webhook mail" | none
+MAIL_TO=root                # mail backend: recipient(s), handed to the local sendmail (Backup Server / Mail Gateway hosts)
 WEBHOOK_URL=""              # generic JSON POST: {"title","message","priority","severity","tags","host"}
 WEBHOOK_AUTH_HEADER=""      # optional extra header, e.g. "Authorization: Bearer <token>"
 NOTIFY_ON_NOOP=1
@@ -155,7 +194,10 @@ notify_backends() {
     local any=0
     [ -n "$NTFY_URL" ] && { echo ntfy; any=1; }
     [ -n "$WEBHOOK_URL" ] && { echo webhook; any=1; }
-    [ "$any" = 0 ] && [ -e "${PP_PVE_NOTIFY_PM:-/usr/share/perl5/PVE/Notify.pm}" ] && echo pve
+    if [ "$any" = 0 ]; then
+        if [ -e "${PP_PVE_NOTIFY_PM:-/usr/share/perl5/PVE/Notify.pm}" ]; then echo pve
+        elif command -v "${PP_SENDMAIL:-sendmail}" >/dev/null 2>&1; then echo mail; fi   # PBS / PMG: no PVE notification system
+    fi
     return 0
 }
 # pve_severity PRIORITY -> PVE notification severity (ntfy priority names/numbers in; pure, unit-tested)
@@ -185,6 +227,7 @@ notify() { # title priority tags body [attachment file (ntfy; NOTIFY_ATTACH=1)]
             ntfy)    notify_ntfy "$title" "$prio" "$tags" "$body" "$att" || outbox_put ntfy "$title" "$prio" "$tags" "$body" ;;
             pve)     notify_pve "$title" "$prio" "$body" ;;
             webhook) notify_webhook "$title" "$prio" "$tags" "$body" || outbox_put webhook "$title" "$prio" "$tags" "$body" ;;
+            mail)    notify_mail "$title" "$prio" "$body" ;;
             *)       log "WARN: unknown notification backend '$b' (NOTIFY_BACKENDS)" ;;
         esac
     done
@@ -226,6 +269,19 @@ notify_pve() { # title priority body
         PVE::Notify::notify($ENV{AUN_SEV}, $ENV{AUN_TPL}, $d,
             { type => "pve-patchpilot", job => $ENV{AUN_JOB}, hostname => $d->{hostname} });' >/dev/null 2>&1 ||
         log "WARN: PVE notification failed for: $1"
+}
+# mail_message TITLE PRIORITY BODY TO -> an RFC 5322 message for sendmail -t   (pure, unit-tested)
+mail_message() {
+    python3 -I -c 'import sys, socket
+from email.message import EmailMessage
+t, p, b, to = sys.argv[1:5]
+m = EmailMessage(); m["To"] = to; m["From"] = "pve-patchpilot <root@" + socket.getfqdn() + ">"; m["Subject"] = t
+if p in ("urgent", "max", "5", "high", "4"): m["X-Priority"] = "1"; m["Importance"] = "high"
+m["X-Mailer"] = "pve-patchpilot"; m.set_content(b + "\n")
+sys.stdout.write(m.as_string())' "$1" "$2" "$3" "$4"
+}
+notify_mail() { # title priority body
+    mail_message "$1" "$2" "$3" "$MAIL_TO" | "${PP_SENDMAIL:-sendmail}" -t -oi >/dev/null 2>&1 || log "WARN: mail delivery failed for: $1"
 }
 # webhook_json TITLE PRIORITY TAGS BODY -> JSON payload   (pure, unit-tested)
 webhook_json() {

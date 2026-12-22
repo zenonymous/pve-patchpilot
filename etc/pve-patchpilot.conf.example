@@ -5,7 +5,9 @@
 # --- notifications ---
 NTFY_URL=""                 # e.g. "https://ntfy.sh/<secret-topic>" or a self-hosted "http://<ntfy-host>/<topic>"; "" = see NOTIFY_BACKENDS
 NTFY_TOKEN=""  # ntfy access token (tk_...), sent as "Authorization: Bearer"
-NOTIFY_BACKENDS=auto        # auto = ntfy if NTFY_URL set (+ webhook if WEBHOOK_URL set), else PVE-native | or a list: "ntfy pve webhook" | none
+NOTIFY_BACKENDS=auto        # auto = ntfy if NTFY_URL set (+ webhook if WEBHOOK_URL set), else PVE-native (Backup Server / Mail
+                            # Gateway hosts: mail) | or a list: "ntfy pve webhook mail" | none
+MAIL_TO=root                # the mail backend's recipient(s), handed to the local sendmail
                             # pve = PVE notification system (Datacenter -> Notifications); matchers can use match-field exact:type=pve-patchpilot
 WEBHOOK_URL=""              # generic JSON POST: {"title","message","priority","severity","tags","host"}
 WEBHOOK_AUTH_HEADER=""      # optional, e.g. "Authorization: Bearer <token>"

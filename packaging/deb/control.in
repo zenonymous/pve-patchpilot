@@ -2,7 +2,7 @@ Package: pve-patchpilot
 Version: @VERSION@
 Architecture: all
 Maintainer: pve-patchpilot maintainers <zenonymous@users.noreply.github.com>
-Depends: bash (>= 5), python3 (>= 3.9), curl, pve-manager (>= 9)
+Depends: bash (>= 5), python3 (>= 3.9), curl, pve-manager (>= 9) | proxmox-backup-server (>= 4) | pmg-api (>= 9)
 Recommends: efibootmgr
 Section: admin
 Priority: optional

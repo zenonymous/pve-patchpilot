@@ -7,7 +7,7 @@
 #   --prefix DIR  : program files go to DIR/sbin and DIR/lib/pve-patchpilot (default /usr/local)
 #   --enable      : also enable + start the timers (default: print how to, after you have reviewed the config)
 #   --destdir DIR : stage into DIR instead of / (packaging, tests); no systemctl, no root or PVE check
-#   --force       : install on a machine without pveversion (not useful outside tests)
+#   --force       : install on a machine that is no Proxmox VE, Backup Server or Mail Gateway host (tests only)
 set -euo pipefail
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -35,11 +35,16 @@ ETC=$DESTDIR/etc/pve-patchpilot
 UNITS=$DESTDIR/etc/systemd/system
 STATE=$DESTDIR/var/lib/pve-patchpilot
 TIMERS="pve-patchpilot-guests.timer pve-patchpilot-guests-stopped.timer pve-patchpilot-host.timer"
+# a Backup Server / Mail Gateway host has no guests: the host routine only
+if ! command -v pveversion >/dev/null 2>&1 && { command -v proxmox-backup-manager >/dev/null 2>&1 || command -v pmgversion >/dev/null 2>&1; }; then
+    TIMERS="pve-patchpilot-host.timer"
+fi
 LIVE=0; [ -z "$DESTDIR" ] && LIVE=1
 
 if [ "$LIVE" = 1 ]; then
     [ "$(id -u)" = 0 ] || die "run as root (or use --destdir to stage)"
-    command -v pveversion >/dev/null || [ "$FORCE" = 1 ] || die "pveversion not found: this is not a Proxmox VE host (--force to install anyway)"
+    command -v pveversion >/dev/null || command -v proxmox-backup-manager >/dev/null || command -v pmgversion >/dev/null || [ "$FORCE" = 1 ] ||
+        die "not a Proxmox VE, Backup Server or Mail Gateway host (--force to install anyway)"
 fi
 sysd() { if [ "$LIVE" = 1 ]; then systemctl "$@"; else echo "  (skipped: systemctl $*)"; fi; }
 
