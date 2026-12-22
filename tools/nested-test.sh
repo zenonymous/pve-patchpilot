@@ -388,6 +388,9 @@ run() {
                 on 'pve-patchpilot host --check-root-snapshot' >"$NT_OUT/check-root-snapshot.log" 2>&1 \
                     && result check-root-snapshot "ok" || { result check-root-snapshot "FAILED (log: $NT_OUT/check-root-snapshot.log)"; rc=1; }
                 host_test root-snapshot "pve-patchpilot host --test-root-snapshot all" /var/lib/pve-patchpilot/host-test-report.txt || rc=1
+                # still in the boot that rolled back: the next upgrade must be able to take a root snapshot again
+                on 'cat /proc/cmdline; pve-patchpilot host --check-root-snapshot' >"$NT_OUT/check-after-rollback.log" 2>&1 \
+                    && result check-after-rollback "ok" || { result check-after-rollback "FAILED (log: $NT_OUT/check-after-rollback.log)"; rc=1; }
                 if [ "$(on 'ls /boot/vmlinuz-* | wc -l')" -ge 2 ]; then
                     on 'pve-patchpilot host --setup-kernel-trial --yes' >"$NT_OUT/setup-kernel-trial.log" 2>&1 \
                         || { result kernel-trial "FAILED: setup (log: $NT_OUT/setup-kernel-trial.log)"; rc=1; continue; }
