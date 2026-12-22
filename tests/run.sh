@@ -362,7 +362,20 @@ eq "provision report: no pools, no output" "" "$(thin_provision_calc <<<'V|pve||
 eq "provision report: zero-size pool skipped" "" "$(thin_provision_calc <<<'P|x|y|0|1')"
 
 echo "== notification backends"
-nb() { ( NTFY_URL=$1 WEBHOOK_URL=$2 NOTIFY_BACKENDS=$3 PP_PVE_NOTIFY_PM=$4 notify_backends | paste -sd' ' ); }
+nb() { ( NTFY_URL=$1 WEBHOOK_URL=$2 NOTIFY_BACKENDS=$3 PP_PVE_NOTIFY_PM=$4 PP_SENDMAIL=${5:-/nonexistent/sendmail} notify_backends | paste -sd' ' ); }
+eq "auto: no PVE::Notify but a sendmail (Backup Server / Mail Gateway) -> mail" "mail" "$(nb "" "" auto /nonexistent true)"
+eq "auto: PVE::Notify wins over sendmail" "pve" "$(nb "" "" auto /dev/null true)"
+eq "mail_message: To, Subject, high priority, body" "To: root ops@x|Subject: pbs host: reboot OK|X-Priority: 1|line 1" \
+   "$(mail_message "pbs host: reboot OK" high $'line 1\nline 2' "root ops@x" | grep -E '^(To|Subject|X-Priority):|^line 1' | paste -sd'|')"
+eq "mail_message: default priority has no X-Priority" "0" "$(mail_message T default b root | grep -c '^X-Priority')"
+eq "product_info: tag, package, repo, services per product" \
+   "pve pve-manager pve|pbs proxmox-backup-server pbs|pmg pmg-api pmg|proxmox-backup proxmox-backup-proxy|host" \
+   "$(for p in pve pbs pmg; do printf '%s %s %s|' "$(product_info tag $p)" "$(product_info pkg $p)" "$(product_info repo $p)"; done)$(product_info services pbs)|$(product_info tag none)"
+eq "host_product: PVE wins over a Backup Server next to it" "pve|pbs|pmg|" \
+   "$(d=$(mktemp -d); for c in pveversion proxmox-backup-manager pmgversion; do printf '#!/bin/sh\n' >"$d/$c"; chmod +x "$d/$c"; done
+      r1=$(PATH=$d host_product); rm "$d/pveversion" "$d/pmgversion"; r2=$(PATH=$d host_product)
+      rm "$d/proxmox-backup-manager"; printf '#!/bin/sh\n' >"$d/pmgversion"; chmod +x "$d/pmgversion"; r3=$(PATH=$d host_product); rm "$d/pmgversion"; r4=$(PATH=$d host_product)
+      rm -rf "$d"; echo "$r1|$r2|$r3|$r4")"
 eq "auto: ntfy only"               "ntfy"         "$(nb http://n "" auto /dev/null)"
 eq "auto: ntfy + webhook"          "ntfy webhook" "$(nb http://n http://w auto /dev/null)"
 eq "auto: nothing set -> pve"      "pve"          "$(nb "" "" auto /dev/null)"
@@ -380,7 +393,7 @@ nd() { ( SENT=$(mktemp); DRY_RUN=0; log() { printf 'LOG %s\n' "$*" >>"$SENT"; }
          notify_webhook() { printf 'webhook %s|%s|%s|%s\n' "$1" "$2" "$3" "${#4}" >>"$SENT"; }
          NOTIFY_BACKENDS=$1 NTFY_MAX_BYTES=5 notify "T" high tag "0123456789"; paste -sd';' "$SENT"; rm -f "$SENT" ); }
 eq "notify fans out + truncates" "ntfy T|high|tag|5;pve T|high|5;webhook T|high|tag|5" "$(nd "ntfy pve webhook")"
-eq "notify: unknown backend warns" "LOG WARN: unknown notification backend 'mail' (NOTIFY_BACKENDS)" "$(nd mail)"
+eq "notify: unknown backend warns" "LOG WARN: unknown notification backend 'pager' (NOTIFY_BACKENDS)" "$(nd pager)"
 eq "notify: no backend warns" "1" "$(nd "" | grep -c 'no notification backend')"
 eq "dry-run names backends" "DRY-RUN: would notify [prio=low via=pve webhook] T" "$( (DRY_RUN=1; NOTIFY_BACKENDS="pve webhook"; log() { echo "$*"; }; notify T low x b) | head -1)"
 ( rm -rf "$PP_PVE_DIR/notification-templates"; pve_templates_ensure )

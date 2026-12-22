@@ -1,4 +1,4 @@
-# Real-host tests in a throwaway nested Proxmox VE VM (tools/nested-test.sh), on the project's self-hosted runner
+# Real-host tests in a throwaway nested Proxmox VE / Backup Server / Mail Gateway VM (tools/nested-test.sh), on the project's self-hosted runner
 # (label pve-nested). Never on pull requests: the runner sits next to a real PVE host, so only reviewed code on main
 # (schedule) or a maintainer (workflow_dispatch) starts it. The runner's API token can only touch its own pool.
 # Only the summary is printed here (job logs are public); the full logs stay on the runner in ~/nested-out/.
@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       layouts:
-        description: "host layouts to test (JSON list: zfs, zfs-mirror, ext4)"
-        default: '["zfs", "zfs-mirror", "ext4"]'
+        description: "host layouts to test (JSON list: zfs, zfs-mirror, ext4; Backup Server: pbs, pbs-zfs; Mail Gateway: pmg)"
+        default: '["zfs", "zfs-mirror", "ext4", "pbs", "pmg"]'
       suites:
-        description: "suites (unit host e2e:SCENARIOS)"
-        default: "unit host e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman"
+        description: "suites (unit host hostrun e2e:SCENARIOS; e2e is skipped on pbs/pmg)"
+        default: "unit host hostrun e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman"
 permissions:
   contents: read
 concurrency:
@@ -29,10 +29,10 @@ jobs:
       fail-fast: false
       max-parallel: 1             # one test VM at a time
       matrix:
-        layout: ${{ fromJSON(github.event.inputs.layouts || '["zfs", "zfs-mirror", "ext4"]') }}
+        layout: ${{ fromJSON(github.event.inputs.layouts || '["zfs", "zfs-mirror", "ext4", "pbs", "pmg"]') }}
     env:
       NT_OUT: ${{ github.workspace }}/../../nested-out/${{ github.run_id }}-${{ matrix.layout }}
-      SUITES: ${{ github.event.inputs.suites || 'unit host e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman' }}
+      SUITES: ${{ github.event.inputs.suites || 'unit host hostrun e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman' }}
     steps:
       - uses: actions/checkout@v4
       - name: Build the test VM (${{ matrix.layout }})

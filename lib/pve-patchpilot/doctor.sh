@@ -74,11 +74,21 @@ doctor_main() {
 
     section "Host"
     [ "$(id -u)" = 0 ] && ok "running as root" || bad "not running as root" "run as root on the PVE host"
-    if command -v pveversion >/dev/null; then
-        pv=$(pveversion | head -n 1); pm=$(pve_major "$pv")
-        if [ -n "$pm" ] && [ "$pm" -lt 9 ]; then warn "$pv: Proxmox VE $pm is not supported (PVE 9 only)" "upgrade the host to PVE 9 (Proxmox's upgrade guide)"
-        else ok "$pv"; fi
-    else bad "pveversion not found: not a Proxmox VE host"; fi
+    case $PRODUCT in
+        pve)
+            pv=$(pveversion | head -n 1); pm=$(pve_major "$pv")
+            if [ -n "$pm" ] && [ "$pm" -lt 9 ]; then warn "$pv: Proxmox VE $pm is not supported (PVE 9 only)" "upgrade the host to PVE 9 (Proxmox's upgrade guide)"
+            else ok "$pv"; fi ;;
+        pbs|pmg)
+            local need; need=$([ "$PRODUCT" = pbs ] && echo 4 || echo 9)
+            if [ "$(product_major)" -lt "$need" ] 2>/dev/null; then warn "$(product_info name) $(product_version | cut -d' ' -f2) is not supported ($need.x only)" "upgrade it (Proxmox's upgrade guide)"
+            else ok "$(product_info name) $(product_version | cut -d' ' -f2): the host routine only (weekly upgrade, root snapshot, kernel trial, check after boot); no guests here"; fi
+            if [ "$PRODUCT" = pbs ]; then info "datastores: $(proxmox-backup-manager datastore list --output-format json 2>/dev/null | python3 -I -c 'import json,sys
+try: print(", ".join(d["name"] + " (" + d.get("path", "?") + ")" for d in json.load(sys.stdin)) or "none")
+except Exception: print("?")')"
+            else info "mail queue: $(postqueue -p 2>/dev/null | tail -n 1)"; fi ;;
+        *) bad "not a Proxmox VE, Backup Server or Mail Gateway host (no pveversion, proxmox-backup-manager or pmgversion)" ;;
+    esac
     if is_cluster_node; then
         if [ "$ALLOW_CLUSTER" = 1 ]; then
             ok "cluster node, per-node mode (ALLOW_CLUSTER=1): only this node's guests are updated"
@@ -121,7 +131,8 @@ doctor_main() {
     fi
 
     section "Schedule"
-    for t in guests:nightly guests-stopped:monthly host:weekly; do
+    local tl="guests:nightly guests-stopped:monthly host:weekly"; [ "$PRODUCT" = pve ] || tl="host:weekly"
+    for t in $tl; do
         u="$UNIT_PREFIX-${t%%:*}.timer"
         if [ "$(systemctl is-enabled "$u" 2>/dev/null)" = enabled ]; then
             ok "$u enabled (${t#*:}; next: $(systemctl show -p NextElapseUSecRealtime --value "$u" 2>/dev/null | sed '/^$/d'))"
@@ -131,7 +142,7 @@ doctor_main() {
     done
     [ "$(systemctl is-enabled "$UNIT_PREFIX-postboot.service" 2>/dev/null)" = enabled ] && ok "post-boot check enabled" ||
         warn "$UNIT_PREFIX-postboot.service not enabled: no verification after a host reboot" "systemctl enable $UNIT_PREFIX-postboot.service"
-    for t in guests host; do
+    for t in $([ "$PRODUCT" = pve ] && echo guests) host; do
         f="$PP_STATE_DIR/last-run-$t.json"
         [ -s "$f" ] || { info "no $t run yet"; continue; }
         s=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("started",""))' "$f" 2>/dev/null)
@@ -151,6 +162,9 @@ doctor_main() {
                 if grep -q '"healthy":true' <<<"$t"; then ok "ntfy server reachable ($(ntfy_base "$NTFY_URL"))"
                 else bad "ntfy server not reachable at $(ntfy_base "$NTFY_URL")" "check NTFY_URL and that the server runs"; fi ;;
             webhook) ok "webhook configured (${WEBHOOK_URL%%\?*}); not tested (doctor --send-test sends one)" ;;
+            mail)
+                if command -v "${PP_SENDMAIL:-sendmail}" >/dev/null 2>&1; then ok "mail to $MAIL_TO through the local sendmail; not tested (doctor --send-test sends one; check root's forwarding in /etc/aliases)"
+                else bad "mail backend selected but there is no sendmail" "apt install postfix (local only), or use NTFY_URL / WEBHOOK_URL"; fi ;;
             pve)
                 t=$(pvesh get /cluster/notifications/matchers --output-format json 2>/dev/null | python3 -I -c 'import json,sys
 m=[x for x in json.load(sys.stdin) if not x.get("disable")]
@@ -184,6 +198,7 @@ print(len(m), ", ".join("%s -> %s" % (x["name"], "/".join(x.get("target") or [])
         info "test notification sent via: ${backends:-nothing}"
     fi
 
+    if [ "$PRODUCT" = pve ]; then   # the rest is about guests
     section "Storage"
     while read -r t; do [ -n "$t" ] && info "$t"; done < <(thin_provision_lines)
     local seen=" " kindname
@@ -271,6 +286,7 @@ except Exception: pass')
     section "Guests"
     [ ${#sel[@]} -gt 0 ] || mapfile -t sel < <(all_guest_ids)
     for id in "${sel[@]}"; do doctor_guest "$id"; done
+    fi
 
     section "Summary"
     doctor_verdict "$N_OK" "$N_WARN" "$N_BAD"

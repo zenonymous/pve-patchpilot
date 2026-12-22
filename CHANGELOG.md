@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**Backup Server and Mail Gateway hosts**
+- The host routine (weekly upgrade, root snapshot and rollback, kernel trial, check after boot) now also runs on a
+  Proxmox Backup Server 4 or Mail Gateway 9 host. The check after boot looks at that product's services, a Backup
+  Server's reboot waits for its running tasks, its own main packages are protected from removal, and its next major
+  is reported. Guest commands say they don't apply. The `.deb` depends on PVE 9, PBS 4 or PMG 9.
+- New notification backend `mail` (the local `sendmail`, to `MAIL_TO`): the default on hosts without PVE's
+  notification system.
+
 **Releases**
 - Every release file (tarball, `get.sh`, `.deb`, `SHA256SUMS`) gets a signed build provenance attestation (Sigstore,
   keyless): `gh attestation verify FILE -R zenonymous/pve-patchpilot` shows it was built by the release workflow from

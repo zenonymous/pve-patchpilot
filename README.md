@@ -37,6 +37,8 @@ new major version, edit your `docker-compose.yml`, or delete snapshots and backu
 The full list of what is tested, what should work and what is skipped: [docs/compatibility.md](docs/compatibility.md).
 
 - Proxmox VE 9 (PVE 8 is not supported), single node, or a cluster node in per-node mode ([docs/cluster.md](docs/cluster.md), opt-in), run as root on the host.
+- Also on a Proxmox Backup Server 4 or Mail Gateway 9 host, for the host routine only (weekly upgrade, root snapshot,
+  kernel trial, check after boot): [docs/operations.md](docs/operations.md#backup-server-and-mail-gateway-hosts).
 - Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken (to `VZDUMP_STORAGE`,
   a Proxmox Backup Server storage works) and rollback is manual. Updates are refused when the storage is nearly full:
   thin pool / zpool limits, and `pvesm status` usage for every other storage type.

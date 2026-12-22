@@ -1,10 +1,13 @@
 #!/bin/bash
 # tools/nested-test.sh -- real-host tests in a throwaway nested Proxmox VE VM.
 #
-#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | zfs-mirror | ext4) into a new test VM from an auto-install ISO,
+#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | zfs-mirror | ext4), a Proxmox Backup Server (pbs: ext4,
+#                                    pbs-zfs) or a Mail Gateway (pmg: ext4) into a new test VM from an auto-install ISO,
 #                                    switch it to the no-subscription repo, upgrade, snapshot `clean-install`
 #   nested-test.sh prepare           copy THIS checkout into it, install, add test guests, snapshot `prepared`
-#   nested-test.sh run SUITE...      unit | host | e2e:SCENARIOS (e.g. e2e:debian,rehearse); reports in NT_OUT.
+#   nested-test.sh run SUITE...      unit | host | hostrun | e2e:SCENARIOS (e.g. e2e:debian,rehearse); reports in NT_OUT.
+#                                    hostrun: a real `pve-patchpilot host` (no reboot), doctor without ✗, a test mail on
+#                                    Backup Server / Mail Gateway hosts. Guest suites are skipped on those.
 #                                    e2e:...qcow2... also runs on a loopback NFS storage, added for the run only
 #   nested-test.sh ssh [CMD]         a shell (or CMD) in the test VM
 #   nested-test.sh status | destroy
@@ -25,6 +28,7 @@
 #                                         dnsmasq, NAT out): they never take addresses on the outer network
 #   NT_ISO_URL NT_ISO_SHA256              the PVE installer ISO; without a checksum it is checked against the
 #                                         SHA256SUMS next to it on the download server
+#   NT_PBS_ISO_URL NT_PMG_ISO_URL         the Backup Server / Mail Gateway installer ISOs (checked the same way)
 #   NT_SSH_KEY (~/.ssh/id_ed25519)        private key; its .pub goes into the VM
 #   NT_CACHE (/var/cache/pp-nested-test) NT_OUT (./nested-out)
 #   NT_API (https://host:8006) NT_TOKEN ('user@realm!id=secret') NT_CA (CA file for the API's certificate)
@@ -48,6 +52,8 @@ NT_GUEST_NET=${NT_GUEST_NET:-10.99.0}
 NT_CORES=${NT_CORES:-4} NT_MEM=${NT_MEM:-8192} NT_DISK_GB=${NT_DISK_GB:-64} NT_MIN_FREE_GB=${NT_MIN_FREE_GB:-150}
 NT_ISO_URL=${NT_ISO_URL:-https://enterprise.proxmox.com/iso/proxmox-ve_9.3-1.iso}
 NT_ISO_SHA256=${NT_ISO_SHA256:-}
+NT_PBS_ISO_URL=${NT_PBS_ISO_URL:-https://enterprise.proxmox.com/iso/proxmox-backup-server_4.2-1.iso}
+NT_PMG_ISO_URL=${NT_PMG_ISO_URL:-https://enterprise.proxmox.com/iso/proxmox-mail-gateway_9.1-1.iso}
 NT_SSH_KEY=${NT_SSH_KEY:-$HOME/.ssh/id_ed25519} NT_CACHE=${NT_CACHE:-/var/cache/pp-nested-test} NT_OUT=${NT_OUT:-$PWD/nested-out}
 NT_TAGS=${NT_TAGS:-} NT_API=${NT_API:-} NT_TOKEN=${NT_TOKEN:-} NT_CA=${NT_CA:-}
 TAG=pp-nested-test
@@ -145,8 +151,10 @@ serial_stop() { [ -n "$SERIAL_PID" ] && kill "$SERIAL_PID" 2>/dev/null; SERIAL_P
 trap serial_stop EXIT
 
 # ---------- build ----------
+lay_product() { case $1 in pbs*) echo pbs ;; pmg*) echo pmg ;; *) echo pve ;; esac; }   # LAYOUT -> pve | pbs | pmg
+lay_fs() { case $1 in ext4|pbs|pmg) echo ext4 ;; *) echo zfs ;; esac; }                # LAYOUT -> ext4 | zfs
 answer() { # LAYOUT PASSWORD PUBKEY -> answer.toml for the automated installer
-    local fs=${1%-mirror} disks='"sda"'; [ "$1" = zfs-mirror ] && disks='"sda", "sdb"' 
+    local fs disks='"sda"'; fs=$(lay_fs "$1"); [ "$1" = zfs-mirror ] && disks='"sda", "sdb"' 
     cat <<EOF
 [global]
 keyboard = "en-us"
@@ -169,7 +177,7 @@ filter.ID_NET_NAME = "en*"
 filesystem = "$fs"
 disk-list = [$disks]
 EOF
-    [ "$1" = zfs ] && echo 'zfs.raid = "raid0"'
+    [ "$fs" = zfs ] && [ "$1" != zfs-mirror ] && echo 'zfs.raid = "raid0"'
     [ "$1" = zfs-mirror ] && echo 'zfs.raid = "raid1"'      # two ESPs kept in sync by proxmox-boot-tool
     [ "$fs" = ext4 ] && echo 'lvm.minfree = 16'      # free space in the VG: the host root snapshot needs it
     return 0
@@ -186,7 +194,8 @@ iso_upload() { # LOCAL-FILE NAME
 iso_present() { api get "/nodes/$NODE/storage/$NT_ISO_STORAGE/content" content=iso | grep -q "\"$NT_ISO_STORAGE:iso/$1\""; }
 
 build() {
-    local layout=$1 disk2=(); [[ $layout =~ ^(zfs|zfs-mirror|ext4)$ ]] || die "LAYOUT is zfs, zfs-mirror or ext4"
+    local layout=$1 disk2=() prod url; [[ $layout =~ ^(zfs|zfs-mirror|ext4|pbs|pbs-zfs|pmg)$ ]] || die "LAYOUT is zfs, zfs-mirror, ext4, pbs, pbs-zfs or pmg"
+    prod=$(lay_product "$layout"); case $prod in pbs) url=$NT_PBS_ISO_URL ;; pmg) url=$NT_PMG_ISO_URL ;; *) url=$NT_ISO_URL ;; esac
     [ "$layout" = zfs-mirror ] && disk2=(scsi1="$NT_STORAGE:$NT_DISK_GB,discard=on")
     need proxmox-auto-install-assistant curl ssh python3
     [ -n "${NT_IP:-}" ] && [ -n "${NT_GW:-}" ] && [ -n "${NT_DNS:-}" ] || die "NT_IP, NT_GW and NT_DNS must be set (see $CONF)"
@@ -197,12 +206,12 @@ build() {
     [ -n "$free" ] && [ $(( free / 1073741824 )) -ge "$NT_MIN_FREE_GB" ] \
         || die "$NT_STORAGE has $(( ${free:-0} / 1073741824 )) GB free, less than NT_MIN_FREE_GB ($NT_MIN_FREE_GB): refusing to build"
 
-    local base=$NT_CACHE/${NT_ISO_URL##*/}
+    local base=$NT_CACHE/${url##*/}
     if [ ! -s "$base" ]; then
-        log "downloading ${NT_ISO_URL##*/}"; curl -fL --retry 3 -o "$base.part" "$NT_ISO_URL"; mv "$base.part" "$base"; fi
-    local sum=$NT_ISO_SHA256
-    [ -n "$sum" ] || sum=$(curl -fsS "${NT_ISO_URL%/*}/SHA256SUMS" | awk -v f="${NT_ISO_URL##*/}" '$2 == f || $2 == "*" f {print $1}')
-    [ -n "$sum" ] || die "no checksum for ${NT_ISO_URL##*/} (set NT_ISO_SHA256)"
+        log "downloading ${url##*/}"; curl -fL --retry 3 -o "$base.part" "$url"; mv "$base.part" "$base"; fi
+    local sum=""; [ "$prod" = pve ] && sum=$NT_ISO_SHA256
+    [ -n "$sum" ] || sum=$(curl -fsS "${url%/*}/SHA256SUMS" | awk -v f="${url##*/}" '$2 == f || $2 == "*" f {print $1}')
+    [ -n "$sum" ] || die "no checksum for ${url##*/} (set NT_ISO_SHA256)"
     echo "$sum  $base" | sha256sum -c --quiet || { rm -f "$base"; die "ISO checksum mismatch"; }
     local pass; pass=$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9'); printf '%s\n' "$pass" >"$NT_CACHE/root-password-$VMID"
     answer "$layout" "$pass" "$(cat "$NT_SSH_KEY.pub")" >"$NT_CACHE/answer-$VMID.toml"
@@ -230,18 +239,19 @@ build() {
     api delete "/nodes/$NODE/storage/$NT_ISO_STORAGE/content/$NT_ISO_STORAGE:iso/$name" >/dev/null 2>&1 || true
 
     log "no-subscription repo, upgrade, tools"
-    on "LAYOUT=$layout GN=$NT_GUEST_NET bash -s" <<'EOS'
+    on "LAYOUT=$layout PRODUCT=$prod FS=$(lay_fs "$layout") GN=$NT_GUEST_NET bash -s" <<'EOS'
 set -e
 # errors with a timestamp, like log lines: the workflow shows only those
 exec 2> >(while IFS= read -r l; do printf '%s %s\n' "$(date '+%F %T')" "$l" >&2; done)
 export DEBIAN_FRONTEND=noninteractive
 cd /etc/apt/sources.list.d
-for f in pve-enterprise.sources ceph.sources; do [ -e $f ] && ! grep -q '^Enabled: false' $f && echo 'Enabled: false' >>$f; done
+for f in *enterprise*.sources ceph.sources; do [ -e $f ] && ! grep -q '^Enabled: false' $f && echo 'Enabled: false' >>$f; done
 . /etc/os-release
-printf 'Types: deb\nURIs: http://download.proxmox.com/debian/pve\nSuites: %s\nComponents: pve-no-subscription\nSigned-By: /usr/share/keyrings/proxmox-archive-keyring.gpg\n' "$VERSION_CODENAME" >proxmox.sources
+printf "Types: deb\nURIs: http://download.proxmox.com/debian/$PRODUCT\nSuites: %s\nComponents: $PRODUCT-no-subscription\nSigned-By: /usr/share/keyrings/proxmox-archive-keyring.gpg\n" "$VERSION_CODENAME" >proxmox.sources
 apt-get -q update >/dev/null
 apt-get -q -y -o Dpkg::Options::=--force-confold full-upgrade >/dev/null
 apt-get -q -y install git make shellcheck python3 bc curl efibootmgr jq rsync socat >/dev/null
+if [ "$PRODUCT" = pve ]; then   # (a Backup Server / Mail Gateway has no guests)
 # the test guests' own network: vmbr1 with DHCP (dnsmasq, on vmbr1 only) and NAT out through vmbr0. On vmbr0 every
 # throwaway guest took a lease from the outer network's DHCP server, and a busy day of runs ran its pool dry.
 grep -q '^auto vmbr1' /etc/network/interfaces || cat >>/etc/network/interfaces <<NET
@@ -266,7 +276,8 @@ apt-get -q -y install dnsmasq >/dev/null || { rm -f /usr/sbin/policy-rc.d; echo 
 rm -f /usr/sbin/policy-rc.d
 systemctl enable dnsmasq >/dev/null 2>&1
 systemctl restart dnsmasq || { echo "dnsmasq did not start:" >&2; journalctl -u dnsmasq -n 15 --no-pager >&2; ip -br addr >&2; exit 1; }
-if [ "${LAYOUT%-mirror}" = zfs ]; then
+fi
+if [ "$FS" = zfs ]; then
     grep -q console=ttyS0 /etc/kernel/cmdline || sed -i 's/$/ console=ttyS0,115200 console=tty0/' /etc/kernel/cmdline
     proxmox-boot-tool refresh >/dev/null 2>&1
 else
@@ -276,18 +287,23 @@ fi
 echo "kernels: $(ls /boot/vmlinuz-* | sed 's|/boot/vmlinuz-||' | paste -sd' ')"
 EOS
     on systemctl reboot || true; sleep 20; wait_ssh 600 || die "no ssh after the first reboot"
-    snap clean-install "PVE $layout, upgraded, tools installed"
-    log "built: VM $VMID, $(on 'pveversion; uname -r' | paste -sd' ')"
+    snap clean-install "$prod $layout, upgraded, tools installed"
+    log "built: VM $VMID, $(on 'dpkg-query -W -f "\${Package} \${Version}\n" pve-manager proxmox-backup-server pmg-api 2>/dev/null; uname -r' | paste -sd' ')"
 }
 
 # ---------- prepare: this checkout + test guests ----------
+prod_on() { on 'if command -v pveversion >/dev/null; then echo pve; elif command -v pmgversion >/dev/null; then echo pmg; else echo pbs; fi'; }
 prepare() {
     guard; need rsync
-    local gst; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
-    [ -n "$gst" ] || die "no guest storage in the test VM"
+    local gst="" prod; prod=$(prod_on)
+    if [ "$prod" = pve ]; then
+        gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
+        [ -n "$gst" ] || die "no guest storage in the test VM"
+    fi
     rsync -a --delete -e "${SSH[*]}" "$REPO/" "root@$IP:/root/pve-patchpilot/"
-    on "GST=$gst bash -s" <<'EOS'
+    on "GST=$gst PRODUCT=$prod bash -s" <<'EOS'
 set -e
+mkdir -p /var/lib/vz   # logs the tests read (on PVE a separate dataset, not part of a root rollback)
 git config --global --add safe.directory /root/pve-patchpilot
 cd /root/pve-patchpilot && ./install.sh >/dev/null
 cat >/usr/local/sbin/pp-webhook-catcher <<"PY"
@@ -307,6 +323,7 @@ printf '[Unit]\nDescription=test-only webhook catcher\nBefore=pve-patchpilot-pos
     >/etc/systemd/system/pp-webhook-catcher.service
 systemctl daemon-reload; systemctl enable --now pp-webhook-catcher.service >/dev/null 2>&1
 sed -i 's|^WEBHOOK_URL=.*|WEBHOOK_URL="http://127.0.0.1:8099/"|; s|^NOTIFY_BACKENDS=.*|NOTIFY_BACKENDS=webhook|' /etc/pve-patchpilot/pve-patchpilot.conf
+[ "$PRODUCT" = pve ] || exit 0   # no guests on a Backup Server / Mail Gateway
 pveam update >/dev/null
 T=$(pveam available --section system | awk '/debian-13-standard.*amd64/ {print $2}' | sort -V | tail -n 1)
 pveam list local | grep -q "$T" || pveam download local "$T" >/dev/null
@@ -315,7 +332,7 @@ pct create 100 "local:vztmpl/$T" --hostname ct-onboot --rootfs "$GST:2" --memory
 pct create 101 "local:vztmpl/$T" --hostname ct-noboot --rootfs "$GST:2" --memory 256 --net0 name=eth0,bridge=vmbr1,ip=dhcp --onboot 0 --unprivileged 1 --features nesting=1 >/dev/null
 pct start 100; pct start 101
 EOS
-    snap prepared "checkout $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?') installed, CT100 + CT101"
+    snap prepared "checkout $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?') installed$([ "$prod" = pve ] && echo ", CT100 + CT101")"
     log "prepared: $(on 'cd /root/pve-patchpilot && git log --oneline -1')"
 }
 
@@ -366,10 +383,23 @@ host_test() { # NAME COMMAND REPORT-FILE: a self-test that reboots the VM; snaps
     result "$name" "FAILED (report: $NT_OUT/$name-report.txt)"; return 1
 }
 run() {
-    guard; local s rc=0
+    guard; local s rc=0 prod; prod=$(prod_on)
     on 'cd /root/pve-patchpilot && git log --oneline -1' >"$NT_OUT/commit.txt" || true
     for s in "$@"; do
+        if [ "$prod" != pve ] && [[ $s == e2e:* ]]; then result "$s" "skipped: no guests on a $prod host"; continue; fi
         case $s in
+            hostrun)
+                # a real host run (without the reboot: the self-tests cover that), then doctor, then (no PVE
+                # notification system there) a test mail through the local sendmail
+                local hl hr hd hm
+                hl=$NT_OUT/hostrun.log
+                on 'rm -rf /tmp/pp-hr && cp -a /etc/pve-patchpilot /tmp/pp-hr && printf "HOST_REBOOT=0\nNOTIFY_BACKENDS=\"webhook mail\"\n" >>/tmp/pp-hr/pve-patchpilot.conf &&
+                    PP_CONF_DIR=/tmp/pp-hr pve-patchpilot host' >"$hl" 2>&1; hr=$?
+                hd=$(on 'PP_CONF_DIR=/tmp/pp-hr pve-patchpilot doctor 2>&1' | tee "$NT_OUT/doctor.log" | grep -c '✗')
+                hm=$(on 'PP_CONF_DIR=/tmp/pp-hr pve-patchpilot doctor --send-test >/dev/null 2>&1; sleep 5; journalctl --since -2min --no-pager 2>/dev/null | grep -c "postfix/pickup.*uid=0"')
+                if [ "$hr" = 0 ] && grep -q 'SUMMARY' "$hl" && ! grep -q 'mail delivery failed' "$hl" && [ "${hd:-1}" = 0 ] && { [ "$prod" = pve ] || [ "${hm:-0}" -ge 1 ]; }; then
+                    result hostrun "passed ($(grep -o 'SUMMARY .*' "$hl" | tail -n 1); doctor: no ✗$([ "$prod" = pve ] || echo "; test mail taken by postfix"))"
+                else result hostrun "FAILED (rc $hr, doctor ✗: $hd, mails: $hm; logs: $hl $NT_OUT/doctor.log)"; rc=1; fi ;;
             unit)
                 if on 'cd /root/pve-patchpilot && make check' >"$NT_OUT/unit.log" 2>&1; then result unit "passed ($(grep -E 'passed=' "$NT_OUT/unit.log" | paste -sd' '))"
                 else result unit "FAILED (log: $NT_OUT/unit.log)"; rc=1; fi ;;
@@ -393,7 +423,7 @@ run() {
         esac
     done
     { echo "pve-patchpilot nested test, $(date -Is)"; echo "commit: $(cat "$NT_OUT/commit.txt")"
-      echo "host: $(on 'pveversion; uname -r; proxmox-boot-tool status 2>/dev/null | grep -iE "configured with|uefi|legacy" | head -n 2' | paste -sd' ')"
+      echo "host: $(on 'pveversion 2>/dev/null || dpkg-query -W -f "\${Package} \${Version}\n" proxmox-backup-server pmg-api 2>/dev/null; uname -r; proxmox-boot-tool status 2>/dev/null | grep -iE "configured with|uefi|legacy" | head -n 2' | paste -sd' ')"
       printf '%s\n' "${RESULTS[@]}"; } | tee "$NT_OUT/summary.txt"
     return $rc
 }
