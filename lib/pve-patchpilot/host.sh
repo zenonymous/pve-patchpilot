@@ -55,6 +55,9 @@ HOLD=$PP_STATE_DIR/host-hold                  # host updates paused (after a rol
 ESP_NOTE=pve-patchpilot-rollback.txt          # on the EFI partition, which a root rollback does not touch
 ESP_LOG=pve-patchpilot-rollback.log           # the failed boot's journal etc.: the rollback erases it from /
 [ "$POST_BOOT" = 1 ] || cluster_guard || exit 3
+case ${ACTION:-} in   # the self-tests reboot several times, unattended
+    test|kt-test) if root_unlock_prompt; then die "$UNLOCK_WHY: the self-test's reboots would wait at that prompt (ROOT_UNLOCK_UNATTENDED=1 if it unlocks by itself)"; fi ;;
+esac
 
 kv() { # FILE KEY=VALUE... -> strict-syntax file for conf_load. Single quotes: taken literally (unit names like
     # mnt-nas\x2dbackup.mount keep their backslash); only ' and newlines can't be stored and are dropped.
@@ -611,6 +614,12 @@ if [ "$POST_BOOT" = 1 ]; then
         for id in $RUNNING_BEFORE; do
             L=$(g_label "$id")
             st=$("$(g_cli "$id")" status "$id" 2>/dev/null | awk '{print $2}')
+            if [ "$st" != running ] && lk=$(guest_locked_keys "$id") && [ -n "$lk" ]; then
+                # an encrypted data dataset whose key is loaded by hand after boot: not the update's fault
+                log "$L$id was running before reboot; not started: encryption key not loaded ($(key_roots <<<"$lk"))"
+                body+="$L$id: not started, its storage is encrypted and the key is not loaded yet: zfs load-key $(key_roots <<<"$lk"), then start it"$'\n'
+                continue
+            fi
             if [ "$st" != running ]; then
                 log "$L$id was running before reboot, now '$st'; starting it"
                 if "$(g_cli "$id")" start "$id" 9>&-; then body+="$L$id: was not auto-started (no onboot?), started it"$'\n'
@@ -839,6 +848,9 @@ do_reboot=0
 if [ "$need_reboot" = 1 ]; then
     if [ "$rc" -ne 0 ]; then body+="reboot needed ($why) but SKIPPED because the update failed"$'\n'
     elif [ "$HOST_REBOOT" != 1 ]; then body+="reboot needed ($why); HOST_REBOOT=0, reboot manually"$'\n'
+    elif root_unlock_prompt; then
+        body+="reboot needed ($why), NOT done: $UNLOCK_WHY, so an automatic reboot would wait there. Reboot by hand when you can type it (ROOT_UNLOCK_UNATTENDED=1 if it unlocks by itself)"$'\n'
+        [ "$prio" = low ] && prio=default
     elif ! busy_wait; then
         body+="reboot needed ($why) but a vzdump backup was still running after ${REBOOT_BUSY_WAIT_MIN:-60} min; deferred to next run"$'\n'
         [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback (the kernel trial still applies)"$'\n'

@@ -190,6 +190,18 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   refused by `--setup-kernel-trial`.
   Undo: `pve-patchpilot host --remove-kernel-trial`. Try it: `pve-patchpilot host --check-root-snapshot` (no
   reboot), `--test-root-snapshot all` (3 reboots, unattended, reports the result).
+- **Encryption.** Recommended: leave the root unencrypted and encrypt the guest data instead, for example an encrypted
+  dataset (`zfs create -o encryption=on -o keyformat=passphrase rpool/enc`) added as a ZFS storage for the guests whose
+  data matters, with its key loaded by hand after a boot (`zfs load-key rpool/enc`, then start those guests). The host
+  then reboots and rolls back unattended as usual, and the root holds nothing the guests' data doesn't (mind
+  `/etc/pve/priv`: storage passwords and API tokens are there). pve-patchpilot handles the locked state: after a host
+  reboot, a guest that was running but can't start because its key isn't loaded is reported (with the `zfs load-key`
+  to run), not counted as a failed boot, so the host is not rolled back for it; the guest run skips such a guest
+  (`status=skipped reason=key-not-loaded`, with a notice); `doctor` lists the datasets whose key isn't loaded.
+  An encrypted root: no root snapshot or rollback (see above). If it asks for a passphrase at boot (ZFS
+  `keylocation=prompt`, or LUKS without a key file in `/etc/crypttab`), the host run **holds the reboot** and tells you
+  (an automatic reboot would wait at the prompt), and the self-tests refuse; `ROOT_UNLOCK_UNATTENDED=1` if yours
+  unlocks by itself (TPM, Tang/clevis, a key in the initramfs).
 - A new Proxmox VE major is reported, never installed.
 
 ## Approvals and the phone buttons

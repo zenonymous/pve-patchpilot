@@ -5,6 +5,9 @@
 #                                    switch it to the no-subscription repo, upgrade, snapshot `clean-install`
 #   nested-test.sh prepare           copy THIS checkout into it, install, add test guests, snapshot `prepared`
 #   nested-test.sh run SUITE...      unit | host | e2e:SCENARIOS (e.g. e2e:debian,rehearse); reports in NT_OUT.
+#                                    enc: (ZFS hosts) a running container on an encrypted dataset whose key is not
+#                                    loaded after a reboot: the root snapshot self-test must still pass (not roll back),
+#                                    the guest run skips it, doctor names the dataset
 #                                    e2e:...qcow2... also runs on a loopback NFS storage, added for the run only
 #   nested-test.sh ssh [CMD]         a shell (or CMD) in the test VM
 #   nested-test.sh status | destroy
@@ -382,6 +385,26 @@ run() {
                         || { result kernel-trial "FAILED: setup (log: $NT_OUT/setup-kernel-trial.log)"; rc=1; continue; }
                     host_test kernel-trial "pve-patchpilot host --test-kernel-trial" /var/lib/pve-patchpilot/kernel-test-report.txt || rc=1
                 else result kernel-trial "skipped: only one kernel installed"; fi ;;
+            enc)
+                on 'zfs list -H rpool >/dev/null 2>&1' || { result enc "skipped: no ZFS pool rpool"; continue; }
+                if ! on 'bash -s' >"$NT_OUT/enc-setup.log" 2>&1 <<'EOS'; then result enc "FAILED: setup (log: $NT_OUT/enc-setup.log)"; rc=1; continue; fi
+set -e
+echo pp-nested-passphrase | zfs create -o encryption=on -o keyformat=passphrase -o keylocation=prompt rpool/pp-enc
+pvesm add zfspool pp-enc --pool rpool/pp-enc --content rootdir,images
+t=$(pveam list local | awk 'NR > 1 && /debian-13-standard/ {print $1}' | head -n 1)
+if [ -z "$t" ]; then n=$(pveam available --section system | awk '{print $2}' | grep '^debian-13-standard' | sort -V | tail -n 1); pveam download local "$n" >/dev/null; t=local:vztmpl/$n; fi
+pct create 9950 "$t" --hostname pp-enc --rootfs pp-enc:2 --memory 512 --unprivileged 1 --net0 name=eth0,bridge=vmbr1,ip=dhcp --onboot 1 >/dev/null
+pct start 9950
+EOS
+                host_test enc-root-snapshot "pve-patchpilot host --test-root-snapshot all" /var/lib/pve-patchpilot/host-test-report.txt || rc=1
+                local ej er ed
+                ej=$(on 'journalctl -t pve-patchpilot-host --no-pager | grep -c "CT9950 was running before reboot; not started: encryption key not loaded (rpool/pp-enc)"')
+                er=$(on 'pve-patchpilot guests --guest 9950 2>&1 | grep -o "RESULT .*" | tail -n 1')
+                ed=$(on 'pve-patchpilot doctor 2>&1 | grep -c "with the key not loaded: rpool/pp-enc"')
+                { echo "post-boot journal lines: $ej"; echo "guest run: $er"; echo "doctor lines: $ed"; } >"$NT_OUT/enc-checks.txt"
+                if [ "${ej:-0}" -ge 1 ] && [[ $er == *status=skipped*reason=key-not-loaded* ]] && [ "${ed:-0}" -ge 1 ]; then result enc-checks "passed (post-boot, guest run, doctor)"
+                else result enc-checks "FAILED ($(paste -sd';' "$NT_OUT/enc-checks.txt"))"; rc=1; fi
+                on 'echo pp-nested-passphrase | zfs load-key rpool/pp-enc 2>/dev/null; pct stop 9950 >/dev/null 2>&1; pct destroy 9950 --purge >/dev/null 2>&1; pvesm remove pp-enc; zfs destroy -r rpool/pp-enc' >/dev/null 2>&1 || true ;;
             e2e:*)
                 local sc=${s#e2e:} gst lg fst=""; lg=$NT_OUT/e2e-${sc//,/-}.log; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
                 if [[ ,$sc, == *,qcow2,* ]]; then nfs_on && fst="dir $NFS_STORE" || { result "e2e $sc" "FAILED: NFS setup"; rc=1; continue; }; fi

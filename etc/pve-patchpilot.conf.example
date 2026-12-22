@@ -66,6 +66,8 @@ IMMICH_ACK=""               # = PIN_ACK_IMMICH_VERSION. After reviewing flagged 
 
 # --- host ---
 HOST_REBOOT=1               # reboot automatically when a newer kernel is installed
+ROOT_UNLOCK_UNATTENDED=0    # an encrypted root that asks for a passphrase at boot holds the reboot (you're told); set 1 if
+                            # yours unlocks by itself (TPM, Tang/clevis, a key file in the initramfs)
 NEXT_DEBIAN_CODENAME=""     # "" = derive from the host (trixie -> forky); set a codename to override
 ALLOW_CLUSTER=0             # 1 (or --allow-cluster): run on a cluster node in per-node mode: this node's guests only,
                             # HA guests skipped, host reboots only with quorum to spare, one node at a time (docs/cluster.md)

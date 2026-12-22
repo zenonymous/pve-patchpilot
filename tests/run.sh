@@ -1116,6 +1116,29 @@ eq "zfs rollback cmdline: drops initrd= and an old rollback=" "root=ZFS=rpool/RO
 eq "zfs rollback cmdline: other root -> nothing, rc 1" "|1" "$(echo 'root=ZFS=rpool/ROOT/pve-2 boot=zfs' | zfs_rollback_cmdline rpool/ROOT/pve-1 s; echo "|$?")"
 eq "zfs rollback cmdline: no prefix confusion" "|1" "$(echo 'root=ZFS=rpool/ROOT/pve-10 boot=zfs' | zfs_rollback_cmdline rpool/ROOT/pve-1 s; echo "|$?")"
 eq "cmdline_panic adds panic=30" "root=ZFS=rpool/ROOT/pve-1 boot=zfs panic=30" "$(echo 'root=ZFS=rpool/ROOT/pve-1 boot=zfs ' | cmdline_panic)"
+# encrypted storage: passphrase roots hold reboots; guests on a dataset whose key isn't loaded are not the update's fault
+ru() { ( findmnt() { printf '%s\n' "$RU_MNT"; }; zfs() { case "$5 $6" in "encryptionroot "*) echo "$RU_ER" ;; "keylocation "*) echo "$RU_KL" ;; esac; }
+         lsblk() { printf '%s\n' "${RU_LS:-}"; }; PP_CRYPTTAB=$RU_CT; ROOT_UNLOCK_UNATTENDED=${RU_UN:-0}
+         if root_unlock_prompt; then echo "held: $UNLOCK_WHY"; else echo free; fi ); }
+RU_CT=$(mktemp); printf 'cryptroot UUID=x none luks,discard\ncryptdata UUID=y /root/key luks\n' >"$RU_CT"
+eq "root_unlock_prompt: ZFS root, encryption root with keylocation=prompt -> held" "held: the root dataset rpool/ROOT/pve-1 is encrypted and rpool/ROOT asks for its passphrase at boot" \
+   "$(RU_MNT='rpool/ROOT/pve-1 zfs' RU_ER=rpool/ROOT RU_KL=prompt ru)"
+eq "root_unlock_prompt: ...ROOT_UNLOCK_UNATTENDED=1 -> free" "free" "$(RU_MNT='rpool/ROOT/pve-1 zfs' RU_ER=rpool/ROOT RU_KL=prompt RU_UN=1 ru)"
+eq "root_unlock_prompt: ZFS root with a key file -> free; unencrypted -> free" "free free" \
+   "$(RU_MNT='rpool/ROOT/pve-1 zfs' RU_ER=rpool/ROOT RU_KL=file:///etc/zfs/k ru) $(RU_MNT='rpool/ROOT/pve-1 zfs' RU_ER=- RU_KL=none ru)"
+eq "root_unlock_prompt: LVM root on LUKS, crypttab key none -> held" "held: the root filesystem is on the encrypted device cryptroot, unlocked with a passphrase at boot (/etc/crypttab)" \
+   "$(RU_MNT='/dev/mapper/pve-root ext4' RU_LS=$'pve-root lvm\n└─cryptroot crypt\n  └─sda3 part\n    └─sda disk' ru)"
+eq "root_unlock_prompt: LUKS with a key file, plain LVM -> free" "free free" \
+   "$(RU_MNT='/dev/mapper/pve-root ext4' RU_LS=$'pve-root lvm\n└─cryptdata crypt' ru) $(RU_MNT='/dev/mapper/pve-root ext4' RU_LS=$'pve-root lvm\n└─sda3 part' ru)"
+rm -f "$RU_CT"; unset -f ru
+eq "guest_locked_keys: only volumes whose key is unavailable, with their encryption root" \
+   "tank/enc/vm-100-disk-0 (key of tank/enc not loaded)|tank/enc|tank/enc/vm-100-disk-0 (key of tank/enc not loaded),rpool/data/vm-100-disk-1 (key of rpool/data not loaded)" \
+   "$( g_cfg() { printf 'rootfs: enc:vm-100-disk-0,size=8G\nmp0: plain:subvol-100-disk-0,mp=/x\nmp1: /srv,mp=/srv\nide2: local:iso/a.iso,media=cdrom\nscsi1: rdata:vm-100-disk-1,size=1G\n'; }
+       zfs_storage_dataset() { case $1 in enc) echo tank/enc ;; plain) echo rpool/plain ;; rdata) echo rpool/data ;; esac; }
+       zfs() { case "$5 $6" in "keystatus tank/enc/"*) echo unavailable ;; "keystatus rpool/plain/"*) echo - ;; "keystatus rpool/data/"*) echo unavailable ;;
+               "encryptionroot tank/"*) echo tank/enc ;; "encryptionroot rpool/"*) echo rpool/data ;; esac; }
+       l=$(guest_locked_keys 100); printf '%s|%s|%s' "$(head -n 1 <<<"$l")" "$(head -n 1 <<<"$l" | key_roots)" "$(paste -sd, <<<"$l")" )"
+eq "key_roots: unique, space-separated" "a/b c/d" "$(printf 'x (key of c/d not loaded)\ny (key of a/b not loaded)\nz (key of c/d not loaded)\n' | key_roots)"
 eq "cmdline_panic keeps a panic="  "root=x panic=10" "$(echo 'root=x panic=10' | cmdline_panic)"
 eq "sdboot entry" "title    T|version  7.0.1-1-pve|options  root=x|linux    /a|initrd   /b" "$(sdboot_entry T 7.0.1-1-pve root=x /a /b | paste -sd'|')"
 eq "marker profile accepts the ZFS + sdboot keys" "0" "$(f=$(mktemp); printf "SNAP_DS='rpool/ROOT/pve-1'\nBACKEND='sdboot'\nPANIC_ADDED='1'\nOWN_PIN='7.0.14-30-pve'\n" >"$f"; python3 -I "$LIB/ppconf.py" marker "$f" >/dev/null; echo $?; rm -f "$f")"
