@@ -1130,6 +1130,21 @@ eq "zfs rollback cmdline: other root -> nothing, rc 1" "|1" "$(echo 'root=ZFS=rp
 eq "zfs rollback cmdline: no prefix confusion" "|1" "$(echo 'root=ZFS=rpool/ROOT/pve-10 boot=zfs' | zfs_rollback_cmdline rpool/ROOT/pve-1 s; echo "|$?")"
 eq "cmdline_panic adds panic=30" "root=ZFS=rpool/ROOT/pve-1 boot=zfs panic=30" "$(echo 'root=ZFS=rpool/ROOT/pve-1 boot=zfs ' | cmdline_panic)"
 eq "cmdline_panic keeps a panic="  "root=x panic=10" "$(echo 'root=x panic=10' | cmdline_panic)"
+GC=$PP_FIXTURES/grub/pbt-bios-grub.cfg   # proxmox-boot-tool + GRUB, legacy BIOS (nested PVE 9.3.1, 2026-12-22)
+eq "grub_linux_opts: the normal entry's options, not recovery mode's" \
+   "root=ZFS=rpool/ROOT/pve-1 ro console=ttyS0,115200 console=tty0 root=ZFS=rpool/ROOT/pve-1 boot=zfs quiet" "$(grub_linux_opts 7.0.14-30-pve <"$GC")"
+eq "grub_linux_opts: unknown kernel -> nothing, rc 1" "|1" "$(grub_linux_opts 6.8.12-1-pve <"$GC"; echo "|$?")"
+eq "grub_linux_opts | zfs_rollback_cmdline: both root= get the snapshot" \
+   "root=ZFS=rpool/ROOT/pve-1@s ro console=ttyS0,115200 console=tty0 root=ZFS=rpool/ROOT/pve-1@s boot=zfs quiet rollback=on" \
+   "$(grub_linux_opts 7.0.14-36-pve <"$GC" | zfs_rollback_cmdline rpool/ROOT/pve-1 s)"
+GE=$(grub_custom_entry pve-patchpilot-trial "pve-patchpilot trial 'x'" /vmlinuz-7.0.14-36-pve /initrd.img-7.0.14-36-pve "root=ZFS=r/p boot=zfs panic=30" 75C1-57C7)
+eq "grub_custom_entry: one menuentry with our id, kernel, options and the ESP" \
+   "menuentry 'pve-patchpilot trial x' --id pve-patchpilot-trial {|search --no-floppy --fs-uuid --set=root 75C1-57C7|linux /vmlinuz-7.0.14-36-pve root=ZFS=r/p boot=zfs panic=30|initrd /initrd.img-7.0.14-36-pve" \
+   "$(grep -E "^menuentry|search|linux|initrd" <<<"$GE" | sed 's/^\t//; s/\t/ /' | paste -sd'|')"
+UC=$(printf 'menuentry "my own" { true; }\n%s\n%s\n# user line\n' "$GE" "$(grub_custom_entry pve-patchpilot-rollback r /a /b o "")")
+eq "grub_custom_strip: removes only that block, keeps the user's entries and the other block" \
+   'menuentry "my own" { true; }|# user line|1|0' \
+   "$(grub_custom_strip pve-patchpilot-trial <<<"$UC" | grep -v pve-patchpilot | grep -vE '^[[:space:]]|^}' | paste -sd'|')|$(grub_custom_strip pve-patchpilot-trial <<<"$UC" | grep -c 'id pve-patchpilot-rollback')|$(grub_custom_strip pve-patchpilot-trial <<<"$UC" | grep -c 'pve-patchpilot-trial')"
 eq "sdboot entry" "title    T|version  7.0.1-1-pve|options  root=x|linux    /a|initrd   /b" "$(sdboot_entry T 7.0.1-1-pve root=x /a /b | paste -sd'|')"
 eq "marker profile accepts the ZFS + sdboot keys" "0" "$(f=$(mktemp); printf "SNAP_DS='rpool/ROOT/pve-1'\nBACKEND='sdboot'\nPANIC_ADDED='1'\nOWN_PIN='7.0.14-30-pve'\n" >"$f"; python3 -I "$LIB/ppconf.py" marker "$f" >/dev/null; echo $?; rm -f "$f")"
 
@@ -1142,6 +1157,15 @@ zt() { # run host-snapshot code with a ZFS root; rollback readiness + ESP room s
     ( export STUB_FINDMNT='rpool/ROOT/pve-1 zfs'; : >"$PP_STATE_DIR/stub.log"
       log() { echo "LOG $*"; }; zfs_rollback_ready() { [ -z "${ZT_NOTREADY:-}" ] || { log "not ready"; return 1; }; }; esp_each() { return 0; }; running_guest_ids() { echo 100; }; host_failed_units() { :; }
       "$@"; echo "rc=$?"; cat "$PP_STATE_DIR/stub.log"; [ -r "$SNAPINFO" ] && grep -E '^(SNAP_DS|ESP_BACKUP)=' "$SNAPINFO" ) | paste -sd'|'; }
+zr() { ( eval "$(hfn zfs_rollback_ready)"; log() { echo "$*"; }; mountpoint() { return 1; }; PBT_MODE=grub PP_CMDLINE=$(mktemp); echo "$1" >"$PP_CMDLINE"
+         zfs() { case $1 in get) echo off ;; list) echo rpool/ROOT/pve-1 ;; esac; }; zfs_rollback_ready rpool/ROOT/pve-1; echo "rc=$?"; rm -f "$PP_CMDLINE" ) | paste -sd'|'; }
+HOST_ZFS_SNAP=${HOST_ZFS_SNAP:-pve-patchpilot-pre-update}
+eq "zfs_rollback_ready, GRUB: normal boot" "rc=0" "$(zr 'BOOT_IMAGE=/vmlinuz-x root=ZFS=rpool/ROOT/pve-1 ro quiet')"
+eq "zfs_rollback_ready, GRUB: still ready in the boot that rolled back (root=...@snapshot)" "rc=0|rc=0" \
+   "$(zr "BOOT_IMAGE=/EFI/pp-rollback/vmlinuz root=ZFS=rpool/ROOT/pve-1@$HOST_ZFS_SNAP ro rollback=on")|$(zr "ro root=ZFS=rpool/ROOT/pve-1@$HOST_ZFS_SNAP")"
+eq "zfs_rollback_ready, GRUB: another root or snapshot -> not ready" "1 1" \
+   "$(zr 'root=ZFS=rpool/ROOT/pve-2 ro' | grep -c 'rc=1') $(zr 'root=ZFS=rpool/ROOT/pve-1@other ro' | grep -c 'rc=1')"
+unset -f zr
 eq "snap kind: LVM root"  "lvm" "$(STUB_LVS_ROOT='pve root linear' snap_kind)"
 eq "snap kind: ZFS root"  "zfs" "$(STUB_FINDMNT='rpool/ROOT/pve-1 zfs' snap_kind)"
 eq "snap kind: neither"   ""    "$(STUB_FINDMNT='/dev/sda2 ext4' snap_kind)"

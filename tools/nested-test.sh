@@ -1,8 +1,9 @@
 #!/bin/bash
 # tools/nested-test.sh -- real-host tests in a throwaway nested Proxmox VE VM.
 #
-#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | zfs-mirror | ext4), a Proxmox Backup Server (pbs: ext4,
-#                                    pbs-zfs) or a Mail Gateway (pmg: ext4) into a new test VM from an auto-install ISO,
+#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | zfs-mirror | zfs-bios | ext4), a Proxmox Backup Server
+#                                    (pbs: ext4, pbs-zfs) or a Mail Gateway (pmg: ext4) into a new test VM from an
+#                                    auto-install ISO (zfs-bios: legacy BIOS, so GRUB managed by proxmox-boot-tool),
 #                                    switch it to the no-subscription repo, upgrade, snapshot `clean-install`
 #   nested-test.sh prepare           copy THIS checkout into it, install, add test guests, snapshot `prepared`
 #   nested-test.sh run SUITE...      unit | host | hostrun | e2e:SCENARIOS (e.g. e2e:debian,rehearse); reports in NT_OUT.
@@ -25,7 +26,7 @@
 #   NT_IP (CIDR) NT_GW NT_DNS             the test VM's static address (required)
 #   NT_VMID (9001) NT_VMID_MIN (9000) NT_VMID_MAX (9099) NT_POOL (pp-ci) NT_NODE (this host's name)
 #   NT_STORAGE (local-lvm) NT_ISO_STORAGE (local) NT_BRIDGE (vmbr0) NT_TAGS (more tags, e.g. one that keeps
-#   an updater away) NT_CORES (4) NT_MEM (8192) NT_DISK_GB (64) NT_MIN_FREE_GB (150)
+#   an updater away) NT_CORES (4) NT_MEM (8192) NT_DISK_GB (64; ext4: 96) NT_MIN_FREE_GB (150)
 #   NT_GUEST_NET (10.99.0)                the test guests' private /24 inside the test VM (bridge vmbr1, DHCP from
 #                                         dnsmasq, NAT out): they never take addresses on the outer network
 #   NT_ISO_URL NT_ISO_SHA256              the PVE installer ISO; without a checksum it is checked against the
@@ -51,7 +52,7 @@ NT_VMID=${NT_VMID:-9001} NT_VMID_MIN=${NT_VMID_MIN:-9000} NT_VMID_MAX=${NT_VMID_
 NT_STORAGE=${NT_STORAGE:-local-lvm} NT_ISO_STORAGE=${NT_ISO_STORAGE:-local} NT_BRIDGE=${NT_BRIDGE:-vmbr0}
 NT_GUEST_NET=${NT_GUEST_NET:-10.99.0}
 [[ $NT_GUEST_NET =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || { echo "NT_GUEST_NET must be the first three octets, e.g. 10.99.0" >&2; exit 1; }
-NT_CORES=${NT_CORES:-4} NT_MEM=${NT_MEM:-8192} NT_DISK_GB=${NT_DISK_GB:-64} NT_MIN_FREE_GB=${NT_MIN_FREE_GB:-150}
+NT_CORES=${NT_CORES:-4} NT_MEM=${NT_MEM:-8192} NT_DISK_GB=${NT_DISK_GB:-} NT_MIN_FREE_GB=${NT_MIN_FREE_GB:-150}
 NT_ISO_URL=${NT_ISO_URL:-https://enterprise.proxmox.com/iso/proxmox-ve_9.3-1.iso}
 NT_ISO_SHA256=${NT_ISO_SHA256:-}
 NT_PBS_ISO_URL=${NT_PBS_ISO_URL:-https://enterprise.proxmox.com/iso/proxmox-backup-server_4.2-1.iso}
@@ -196,9 +197,14 @@ iso_upload() { # LOCAL-FILE NAME
 iso_present() { api get "/nodes/$NODE/storage/$NT_ISO_STORAGE/content" content=iso | grep -q "\"$NT_ISO_STORAGE:iso/$1\""; }
 
 build() {
-    local layout=$1 disk2=() prod url; [[ $layout =~ ^(zfs|zfs-mirror|ext4|pbs|pbs-zfs|pmg)$ ]] || die "LAYOUT is zfs, zfs-mirror, ext4, pbs, pbs-zfs or pmg"
+    local layout=$1 disk2=() fw prod url
+    [[ $layout =~ ^(zfs|zfs-mirror|zfs-bios|ext4|pbs|pbs-zfs|pmg)$ ]] || die "LAYOUT is zfs, zfs-mirror, zfs-bios, ext4, pbs, pbs-zfs or pmg"
     prod=$(lay_product "$layout"); case $prod in pbs) url=$NT_PBS_ISO_URL ;; pmg) url=$NT_PMG_ISO_URL ;; *) url=$NT_ISO_URL ;; esac
+    # ext4: the guests get only what root, swap and the free VG space leave (a thin pool that all e2e scenarios fill)
+    [ -n "$NT_DISK_GB" ] || { NT_DISK_GB=64; [ "$layout" != ext4 ] || NT_DISK_GB=96; }
     [ "$layout" = zfs-mirror ] && disk2=(scsi1="$NT_STORAGE:$NT_DISK_GB,discard=on")
+    fw=(bios=ovmf efidisk0="$NT_STORAGE:1,efitype=4m,pre-enrolled-keys=0")
+    [ "$layout" = zfs-bios ] && fw=(bios=seabios)   # legacy BIOS: the installer puts GRUB under proxmox-boot-tool
     need proxmox-auto-install-assistant curl ssh python3
     [ -n "${NT_IP:-}" ] && [ -n "${NT_GW:-}" ] && [ -n "${NT_DNS:-}" ] || die "NT_IP, NT_GW and NT_DNS must be set (see $CONF)"
     [ -r "$NT_SSH_KEY.pub" ] || die "no public key $NT_SSH_KEY.pub"
@@ -229,8 +235,8 @@ build() {
     api set "$Q/config" tags="$(printf '%s' "$TAG;$NT_TAGS" | sed 's/;$//')" >/dev/null \
         || { task delete "$Q" purge=1; die "could not tag VM $VMID (removed it again)"; }
     task create "$Q/config" name="pp-nested-$layout" \
-        tags="$(printf '%s' "$TAG;$NT_TAGS" | sed 's/;$//')" ostype=l26 machine=q35 bios=ovmf \
-        efidisk0="$NT_STORAGE:1,efitype=4m,pre-enrolled-keys=0" cpu=host cores="$NT_CORES" memory="$NT_MEM" \
+        tags="$(printf '%s' "$TAG;$NT_TAGS" | sed 's/;$//')" ostype=l26 machine=q35 "${fw[@]}" \
+        cpu=host cores="$NT_CORES" memory="$NT_MEM" \
         scsihw=virtio-scsi-single scsi0="$NT_STORAGE:$NT_DISK_GB,discard=on" "${disk2[@]}" net0="virtio,bridge=$NT_BRIDGE" \
         serial0=socket ide2="$NT_ISO_STORAGE:iso/$name,media=cdrom" boot="order=scsi0;ide2" onboot=0 \
         description="Throwaway nested PVE for pve-patchpilot tests (tools/nested-test.sh). Safe to destroy." || die "could not configure VM $VMID"
@@ -250,6 +256,9 @@ cd /etc/apt/sources.list.d
 for f in *enterprise*.sources ceph.sources; do [ -e $f ] && ! grep -q '^Enabled: false' $f && echo 'Enabled: false' >>$f; done
 . /etc/os-release
 printf "Types: deb\nURIs: http://download.proxmox.com/debian/$PRODUCT\nSuites: %s\nComponents: $PRODUCT-no-subscription\nSigned-By: /usr/share/keyrings/proxmox-archive-keyring.gpg\n" "$VERSION_CODENAME" >proxmox.sources
+# a freshly installed host may still be refreshing its package lists (first boot): wait for it, up to 10 minutes
+for _ in $(seq 1 120); do pgrep -x 'apt-get|apt|unattended-upgr' >/dev/null || break; sleep 5; done
+echo 'DPkg::Lock::Timeout "600";' >/etc/apt/apt.conf.d/90pp-lock-wait
 apt-get -q update >/dev/null
 apt-get -q -y -o Dpkg::Options::=--force-confold full-upgrade >/dev/null
 apt-get -q -y install git make shellcheck python3 bc curl efibootmgr jq rsync socat >/dev/null
@@ -279,7 +288,10 @@ rm -f /usr/sbin/policy-rc.d
 systemctl enable dnsmasq >/dev/null 2>&1
 systemctl restart dnsmasq || { echo "dnsmasq did not start:" >&2; journalctl -u dnsmasq -n 15 --no-pager >&2; ip -br addr >&2; exit 1; }
 fi
-if [ "$FS" = zfs ]; then
+if [ "$LAYOUT" = zfs-bios ]; then   # GRUB under proxmox-boot-tool: options from /etc/default/grub, written to every ESP
+    sed -i 's/^GRUB_CMDLINE_LINUX="\(.*\)"/GRUB_CMDLINE_LINUX="\1 console=ttyS0,115200 console=tty0"/' /etc/default/grub
+    proxmox-boot-tool refresh >/dev/null 2>&1
+elif [ "$FS" = zfs ]; then
     grep -q console=ttyS0 /etc/kernel/cmdline || sed -i 's/$/ console=ttyS0,115200 console=tty0/' /etc/kernel/cmdline
     proxmox-boot-tool refresh >/dev/null 2>&1
 else
@@ -443,6 +455,9 @@ run() {
                 on 'pve-patchpilot host --check-root-snapshot' >"$NT_OUT/check-root-snapshot.log" 2>&1 \
                     && result check-root-snapshot "ok" || { result check-root-snapshot "FAILED (log: $NT_OUT/check-root-snapshot.log)"; rc=1; }
                 host_test root-snapshot "pve-patchpilot host --test-root-snapshot all" /var/lib/pve-patchpilot/host-test-report.txt || rc=1
+                # still in the boot that rolled back: the next upgrade must be able to take a root snapshot again
+                on 'cat /proc/cmdline; pve-patchpilot host --check-root-snapshot' >"$NT_OUT/check-after-rollback.log" 2>&1 \
+                    && result check-after-rollback "ok" || { result check-after-rollback "FAILED (log: $NT_OUT/check-after-rollback.log)"; rc=1; }
                 if [ "$(on 'ls /boot/vmlinuz-* | wc -l')" -ge 2 ]; then
                     on 'pve-patchpilot host --setup-kernel-trial --yes' >"$NT_OUT/setup-kernel-trial.log" 2>&1 \
                         || { result kernel-trial "FAILED: setup (log: $NT_OUT/setup-kernel-trial.log)"; rc=1; continue; }
