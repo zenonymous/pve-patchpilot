@@ -131,6 +131,8 @@ for x in json.load(sys.stdin): print(x["volid"])'); do   # every backup there of
     if [ "$KEEP_TMPL" = 0 ] && [ -s "$W/downloaded" ]; then
         while read -r v; do pveam remove "$v" >/dev/null && info "removed template $v"; done <"$W/downloaded"
     fi
+    # E2E_LOG_DIR: keep the full log of every pve-patchpilot run when a check failed (the nested tests collect them)
+    if [ -n "${E2E_LOG_DIR:-}" ] && [ "${fail:-0}" -gt 0 ]; then mkdir -p "$E2E_LOG_DIR" && cp "$W"/*.log "$E2E_LOG_DIR"/ 2>/dev/null; fi
     rm -rf "$W"
 }
 trap cleanup EXIT
@@ -934,6 +936,7 @@ if want immich; then
 
     # the registry is unreachable: nothing changes, and above all no rollback (it would restart a healthy guest)
     iconf 60; ids() { gexec "$I" 'docker inspect -f "{{.Id}} {{.State.StartedAt}}" $(docker ps -q) | sort | sha256sum | cut -c1-12; cut -d" " -f22 /proc/1/stat'; }   # containers and their start times, the guest's own start
+    info "wants a reboot before the run: $(gexec "$I" '[ -f /run/reboot-required ] && echo "yes ($(paste -sd" " /run/reboot-required.pkgs 2>/dev/null))" || echo no')"
     X0=$(ids); gexec "$I" 'cp /etc/hosts /etc/hosts.pp; echo "127.0.0.1 ghcr.io" >>/etc/hosts'
     run "$I"
     ok  "registry down -> not rolled back"         "ok" "$(field "$RES" status)"
