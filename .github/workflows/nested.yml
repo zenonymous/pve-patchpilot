@@ -10,7 +10,7 @@ on:
     inputs:
       layouts:
         description: "host layouts to test (JSON list: zfs, zfs-mirror, zfs-bios, ext4)"
-        default: '["zfs", "zfs-mirror", "ext4"]'
+        default: '["zfs", "zfs-mirror", "zfs-bios", "ext4"]'
       suites:
         description: "suites (unit host e2e:SCENARIOS)"
         default: "unit host e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman"
