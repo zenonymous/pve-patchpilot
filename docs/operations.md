@@ -163,8 +163,27 @@ says when `podman-restart.service` is off. Use `restart: always` for apps that m
 
 `podman-compose` is not enough: it lacks `compose ls`, `ps -a`, `pull -q` and `config --format json`, which project
 discovery, the image preflight and old-image cleanup rely on. A guest using it gets a notice and its compose apps are
-skipped (the OS update still runs); `doctor` and `discover` say what to install. Containers managed by Quadlet or
-`podman auto-update` are not updated by pve-patchpilot (their systemd units are still health-checked).
+skipped (the OS update still runs); `doctor` and `discover` say what to install.
+
+**Quadlet and `podman auto-update`** (`APPS=("podman-auto")`): for containers that are systemd units (Quadlet
+`.container` files, or `podman generate systemd`) with auto-update turned on, pve-patchpilot runs Podman's own updater
+inside its snapshot and health check, instead of Podman's daily timer outside them:
+
+```ini
+# /etc/containers/systemd/web.container (rootful) or ~/.config/containers/systemd/web.container (rootless)
+[Container]
+Image=docker.io/library/nginx:stable
+AutoUpdate=registry
+```
+
+Rootless containers belong to a user with lingering (`loginctl enable-linger alice`, so they run without a login);
+pve-patchpilot asks root and every such user, each as itself. `podman-auto:alice` limits it to the users named (`root`
+= the rootful containers). The plan (dry run, notify-only) lists the containers with a newer image; the real run lets
+Podman pull, restart each unit and put back the old image if the unit doesn't come up, and treats that as a failed
+update (the guest's snapshot is rolled back). Turn off `podman-auto-update.timer` (`systemctl disable --now
+podman-auto-update.timer`, rootless: `systemctl --user -M alice@ disable --now podman-auto-update.timer`), or it keeps
+updating outside the snapshot: a notice reminds you. Rootless containers and failed user units are part of the
+health check for every guest, with or without `podman-auto`.
 
 ## Data checks (CANARIES)
 Counts that must not drop during an update, measured before the update and after the health check passed. A drop of

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**Podman**
+- New app `podman-auto`: Podman's own updater (`podman auto-update`) for Quadlet units with `AutoUpdate=registry` and
+  other units with the `io.containers.autoupdate` label, rootful and rootless (each user with lingering, as that user),
+  run inside pve-patchpilot's snapshot and health check. A container Podman had to roll back fails the update, so the
+  guest is rolled back too. `discover` suggests it; an enabled `podman-auto-update.timer` gets a notice.
+- Rootless containers count in the health check: failed systemd user units (`USER:unit`) and running containers
+  (`USER/NAME`) of users with lingering.
+
 **Releases**
 - Every release file (tarball, `get.sh`, `.deb`, `SHA256SUMS`) gets a signed build provenance attestation (Sigstore,
   keyless): `gh attestation verify FILE -R zenonymous/pve-patchpilot` shows it was built by the release workflow from

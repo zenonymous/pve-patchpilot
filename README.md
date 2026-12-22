@@ -47,7 +47,8 @@ The full list of what is tested, what should work and what is skipped: [docs/com
   `proxmox-boot-tool` (Secure Boot, legacy BIOS) or an encrypted ZFS root: there the host is updated and checked after
   the reboot, without automatic rollback. Details: [safety model](docs/safety-model.md#the-host).
 - Compose apps: Docker with the compose plugin, or Podman with docker-compose as its compose provider and `podman.socket`
-  enabled ([docs/operations.md](docs/operations.md#podman-instead-of-docker)).
+  enabled ([docs/operations.md](docs/operations.md#podman-instead-of-docker)); Quadlet and other auto-update units,
+  rootful or rootless, through Podman's own updater (`podman-auto`).
 - Guest OS packages via apt, dnf/yum or apk (Debian, Ubuntu, Fedora/RHEL family, Alpine, ...). A guest without one of
   these (Arch, openSUSE, ...) gets a notice that its OS is not updated; snapshots, apps and health checks still run.
   Windows VMs are skipped (Windows Update's job).

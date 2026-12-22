@@ -122,7 +122,13 @@ g_ip()     { gsh "$1" 'ip -4 -o route get 1.1.1.1 2>/dev/null' | sed -n 's/.* sr
 failed_units_filter() { awk '$2!="not-found"{print $1}' | sort; }
 stale_units_filter()  { awk '$2=="not-found"{print $1}' | sort; }
 # Non-systemd guests with OpenRC (Alpine): crashed services take the place of failed units ("<svc> openrc crashed").
+# Rootless containers run as systemd user units: failed ones of users with lingering count too, as USER:unit.
 GUEST_FAILED_SH='if command -v systemctl >/dev/null 2>&1; then systemctl --failed --plain --no-legend --no-pager 2>/dev/null
+    for l in /var/lib/systemd/linger/*; do
+        [ -e "$l" ] || continue; u=${l##*/}; uid=$(id -u "$u" 2>/dev/null) || continue; [ -S "/run/user/$uid/bus" ] || continue
+        (cd / && runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+            systemctl --user --failed --plain --no-legend --no-pager 2>/dev/null) | sed "s|^|$u:|"
+    done
 elif command -v rc-status >/dev/null 2>&1; then rc-status --crashed 2>/dev/null | sed "/^\$/d; s/\$/ openrc crashed/"; fi; exit 0'
 g_failed_raw()   { gsh "$1" "$GUEST_FAILED_SH"; }
 g_failed_units() { g_failed_raw "$1" | failed_units_filter; }

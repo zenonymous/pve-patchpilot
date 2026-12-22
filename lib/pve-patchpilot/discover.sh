@@ -158,6 +158,18 @@ discover_guest() { # id -> draft on stdout
     # --- Pi-hole
     if gsh "$id" '[ -x /usr/local/bin/pihole ] || command -v pihole >/dev/null 2>&1'; then apps+=(pihole); fi
 
+    # --- Podman's own updater: Quadlet / generate-systemd units with the autoupdate label, rootful and rootless
+    if gsh "$id" 'command -v podman >/dev/null 2>&1'; then
+        local pa pk pu
+        pa=$(gsh "$id" "$PODAUTO_SH" dry | python3 -I "$PP_LIB_DIR/podauto.py" plan)
+        if [ "${pa%%$'\t'*}" != none ]; then
+            apps+=(podman-auto); notes+=("$(sed -n 2p <<<"$pa"): updated by Podman's own updater, inside pve-patchpilot's snapshot and health check")
+        fi
+        while IFS=$'\t' read -r pk pu _; do
+            [ "$pk" = timer ] && notes+=("podman-auto-update.timer is enabled for $pu: it updates outside pve-patchpilot's snapshot; with podman-auto, disable it ($([ "$pu" = root ] && echo "systemctl disable --now podman-auto-update.timer" || echo "systemctl --user -M $pu@ disable --now podman-auto-update.timer"))")
+        done < <(tail -n +3 <<<"$pa")
+    fi
+
     # --- health checks from listening ports
     gsh "$id" 'ss -Htlnp 2>/dev/null' | parse_listeners >"$tmp/ports"
     while read -r port proc; do
