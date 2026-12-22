@@ -52,9 +52,9 @@ What pve-patchpilot supports, what has been tested, and what it refuses or skips
 | | Status |
 |---|---|
 | Docker Compose stacks (`compose:<dir>`) | ✅ tested (e2e `docker`) |
-| Version pins in a compose `.env` (`pin:...`, Immich preset) | 🟡 unit-tested |
-| community-scripts helper apps (`helper`) | 🟡 unit-tested against real script formats |
-| Pi-hole (`pihole`) | 🟡 unit-tested |
+| Version pins in a compose `.env` (`pin:...`, Immich preset) | ✅ e2e `immich`: Immich 3.3.6 -> 3.4.3 without its machine-learning service (nested PVE 9.3.1, 2026-12-22): update, rollback with the photos intact, unreachable registry. Major versions: never tested, and never automatic |
+| community-scripts helper apps (`helper`) | ✅ e2e `helper`: Gotify 3.1.1 -> 3.2.0 (nested PVE 9.3.1, 2026-12-22): update and rollback; 🟡 other scripts: unit-tested against real script formats |
+| Pi-hole (`pihole`) | ✅ e2e `pihole`: core 6.6 -> 6.7 (nested PVE 9.3.1, 2026-12-22): update, rollback, a failing `pihole -up`; own DNS records and block rules intact |
 | Podman (rootful) with docker-compose as its compose provider and `podman.socket` on | ✅ e2e `podman`: Podman 5.4 in a Debian 13 container (nested PVE 9.3.1, 2026-12-21): discover, update, rollback of an image that exits. Enable `podman-restart.service` and use `restart: always`, or containers stay down after a reboot or rollback |
 | Quadlet and `podman generate systemd` units with auto-update (`podman-auto`), rootful and rootless | ✅ Quadlet, rootful and rootless in one Debian 13 container: update, and rollback of a broken image (nested PVE 9.3.1, 2026-12-22); 🟡 `podman generate systemd` units: unit-tested. Rootless in LXC needs [some setup](operations.md) |
 | Rootless Podman containers in the health check | failed systemd user units (as `USER:unit`) and running containers (as `USER/NAME`) of users with lingering |
