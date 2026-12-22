@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Backups**
+- Backup gate (`BACKUP_GATE_DAYS=N`, opt-in, per guest too): a guest is only updated when it has a backup at most N
+  days old (from a backup job or made by hand) that did not fail verification on a Proxmox Backup Server; with
+  `BACKUP_GATE_VERIFIED=1` it must have passed verification. Otherwise it is skipped with a notice saying why, and
+  `doctor` lists the guests the gate would stop. `pve-patchpilot backups` now shows which backups are verified and
+  warns about a newest backup that failed verification.
+
 **Releases**
 - Every release file (tarball, `get.sh`, `.deb`, `SHA256SUMS`) gets a signed build provenance attestation (Sigstore,
   keyless): `gh attestation verify FILE -R zenonymous/pve-patchpilot` shows it was built by the release workflow from
