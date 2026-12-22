@@ -1787,6 +1787,31 @@ printf '100\tCT\tsolo\t3221225472\tlocal-lvm\n' >"$DW/g2"; : >"$DW/j2"
 eq "coverage: no job, no backup -> says where the only copy is" "CT100 solo: no backup and no backup job (its data, 3.0 GiB used, exists only on local-lvm)" "$($DP coverage "$DW/g2" /dev/null "$DW/j2" "$N0" 8 | cut -f3)"
 printf '102\tlocal:backup/old\t%s\t10\tlocal\town\n' $((N0 - 10 * 86400)) >"$DW/b3"
 eq "coverage: job but newest backup too old -> old" "old" "$($DP coverage "$DW/g" "$DW/b3" "$DW/j" "$N0" 8 | awk -F'\t' '$1==102 {print $2}')"
+# Proxmox Backup Server: content entries carry "verification": {"state": "ok"|"failed", "upid": ...}
+printf 'pbs\t[{"volid":"pbs:backup/ct/102/2026-11-30T02:00:00Z","vmid":102,"ctime":%s,"size":9,"content":"backup","verification":{"state":"ok","upid":"x"}},{"volid":"pbs:backup/ct/104/a","vmid":104,"ctime":%s,"size":9,"content":"backup","verification":{"state":"failed"}},{"volid":"pbs:backup/ct/105/a","vmid":105,"ctime":%s,"size":9,"content":"backup","verification":"odd"}]\n' \
+    $((N0 - 86400)) $((N0 - 86400)) $((N0 - 86400)) | $DP backups "pve-patchpilot" >"$DW/bv"
+eq "drill backups: PBS verification state per backup (ok, failed, none)" "102 ok|104 failed|105 none" "$(awk -F'\t' '{print $1, $7}' "$DW/bv" | paste -sd'|')"
+eq "coverage: newest backup failed verification -> badverify" "badverify" "$($DP coverage "$DW/g" "$DW/bv" "$DW/j" "$N0" 8 | awk -F'\t' '$1==104 {print $2}')"
+eq "coverage: a verified backup says so" "1" "$($DP coverage "$DW/g" "$DW/bv" "$DW/j" "$N0" 8 | awk -F'\t' '$1==102' | grep -c ', verified)')"
+gate() { $DP gate "$1" "$N0" "$2" "${3:-0}" <"$DW/gb" | cut -f1; }
+{ printf '201\tpbs:a\t%s\t9\tpbs\town\tok\n' $((N0 - 86400))
+  printf '202\tpbs:new\t%s\t9\tpbs\town\tfailed\n202\tpbs:old\t%s\t9\tpbs\town\tok\n' $((N0 - 3600)) $((N0 - 2 * 86400))
+  printf '203\tpbs:a\t%s\t9\tpbs\town\tfailed\n' $((N0 - 3600))
+  printf '204\tnas:a\t%s\t9\tnas\town\tnone\n' $((N0 - 86400))
+  printf '205\tnas:a\t%s\t9\tnas\town\tnone\n' $((N0 - 5 * 86400))
+  printf '206\tlocal:upd\t%s\t9\tlocal\tupdate\tnone\n' $((N0 - 3600)); } >"$DW/gb"
+eq "gate: recent verified backup -> pass" "pass" "$(gate 201 2)"
+eq "gate: newest failed verification, an older one within the window passed -> pass" "pass" "$(gate 202 3)"
+eq "gate: ...but that older one is outside the window -> block" "block" "$(gate 202 1)"
+eq "gate: the only recent backup failed verification -> block" "block|every backup of the last 2 day(s) failed verification (1, newest 2026-11-30)" \
+   "$($DP gate 203 "$N0" 2 0 <"$DW/gb" | tr '\t' '|' | sed -E 's/newest [0-9-]+/newest 2026-11-30/')"
+eq "gate: a recent backup on storage without verification -> pass; with BACKUP_GATE_VERIFIED=1 -> block" "pass block" "$(gate 204 2) $(gate 204 2 1)"
+eq "gate: too old -> block, says how old" "block|no backup in the last 2 day(s)" "$($DP gate 205 "$N0" 2 0 <"$DW/gb" | tr '\t' '|' | cut -d: -f1)"
+eq "gate: pve-patchpilot's own update backup doesn't count" "block|no backup at all" "$($DP gate 206 "$N0" 2 0 <"$DW/gb" | tr '\t' '|' | cut -d' ' -f1-4)"
+eq "gate: unknown guest -> block" "block" "$(gate 299 30)"
+eq "gate: verified required, 1 failed + 1 unverified -> says so" "1" "$(printf '207\tp:a\t%s\t9\tp\town\tfailed\n207\tp:b\t%s\t9\tp\town\tnone\n' $N0 $N0 | $DP gate 207 "$N0" 2 1 | grep -c '2 recent, 1 failed verification, 1 not verified yet')"
+eq "gate: six-column lines (older callers) still read as unverified" "pass" "$(printf '208\tl:a\t%s\t9\tl\town\n' $N0 | $DP gate 208 "$N0" 2 0 | cut -f1)"
+unset -f gate
 rm -rf "$DW"
 
 echo "== migrate-from-autoupdate.sh (in a ROOT= sandbox)"

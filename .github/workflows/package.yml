@@ -23,3 +23,17 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           bash tests/deb-test.sh
+
+  # From the published release (the real apt repository) to this commit and back, and from install.sh to the package.
+  upgrade:
+    name: upgrade from the published release
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    steps:
+      - name: Tools
+        run: apt-get update -qq && apt-get install -y -qq python3 git curl ca-certificates systemd >/dev/null
+      - uses: actions/checkout@v4
+      - name: apt upgrade, undo, install.sh to package
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          bash tests/upgrade-test.sh
