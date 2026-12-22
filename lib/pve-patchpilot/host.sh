@@ -273,7 +273,8 @@ zfs_rollback_ready() {
     elif [ "$(zfs get -H -o value encryption "$ds" 2>/dev/null)" != off ]; then why="$ds is encrypted (not tested; not supported yet)"
     elif [ "$(zfs list -H -o name -r "$ds" 2>/dev/null | grep -cvxF "$ds")" != 0 ]; then why="$ds has child datasets (not supported yet)"
     elif [ "$PBT_MODE" = sdboot ] && ! zfs_rollback_cmdline "$ds" "$HOST_ZFS_SNAP" </etc/kernel/cmdline >/dev/null 2>&1; then why="/etc/kernel/cmdline has no root=ZFS=$ds"
-    elif [ "$PBT_MODE" = grub ] && ! zfs_rollback_cmdline "$ds" "$HOST_ZFS_SNAP" </proc/cmdline >/dev/null 2>&1; then why="the kernel was not booted with root=ZFS=$ds"
+    elif [ "$PBT_MODE" = grub ] && ! sed -E "s#@$HOST_ZFS_SNAP([[:space:]]|\$)#\\1#" "${PP_CMDLINE:-/proc/cmdline}" | zfs_rollback_cmdline "$ds" "$HOST_ZFS_SNAP" >/dev/null 2>&1; then
+        why="the kernel was not booted with root=ZFS=$ds"   # (a boot that rolled back has root=ZFS=DATASET@SNAPSHOT: fine too)
     elif mountpoint -q /boot 2>/dev/null; then why="/boot is a separate file system (a rollback of / would leave the new kernel without its modules)"
     fi
     [ -z "$why" ] && return 0
