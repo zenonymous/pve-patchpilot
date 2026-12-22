@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**Host**
+- Host root rollback and the kernel trial now also work on ZFS-root hosts that boot legacy BIOS (GRUB managed by
+  `proxmox-boot-tool`). Both use GRUB's own one-time boot: an entry in `grub/custom.cfg` on every EFI partition,
+  selected once by `next_entry` in `grub/grubenv`. Tested with real reboots on a nested PVE 9.3.1 host (SeaBIOS,
+  ZFS RAID0). Secure Boot is still refused.
+
 **Backups**
 - Backup gate (`BACKUP_GATE_DAYS=N`, opt-in, per guest too): a guest is only updated when it has a backup at most N
   days old (from a backup job or made by hand) that did not fail verification on a Proxmox Backup Server; with
