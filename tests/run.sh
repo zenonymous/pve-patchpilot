@@ -371,6 +371,15 @@ eq "mail_message: default priority has no X-Priority" "0" "$(mail_message T defa
 eq "product_info: tag, package, repo, services per product" \
    "pve pve-manager pve|pbs proxmox-backup-server pbs|pmg pmg-api pmg|proxmox-backup proxmox-backup-proxy|host" \
    "$(for p in pve pbs pmg; do printf '%s %s %s|' "$(product_info tag $p)" "$(product_info pkg $p)" "$(product_info repo $p)"; done)$(product_info services pbs)|$(product_info tag none)"
+eq "product_info: a Mail Gateway's Postfix is postfix.service (Debian 13), not the old postfix@-" \
+   "pmgproxy pmgdaemon pmgpolicy pmg-smtp-filter postfix" "$(product_info services pmg)"
+eq "services_down: only the ones that are not active" "pmgpolicy postfix" \
+   "$(PRODUCT=pmg; systemctl() { case ${*: -1} in postfix|pmgpolicy) return 3 ;; esac; }; services_down | paste -sd' ')"
+eq "services_lost: down before the reboot too -> not counted; newly down -> counted" "|postfix|pmgproxy postfix" \
+   "$(services_lost "pmgpolicy" "pmgpolicy" | paste -sd' ')|$(services_lost "pmgpolicy" "pmgpolicy postfix" | paste -sd' ')|$(services_lost "" "pmgproxy postfix" | paste -sd' ')"
+eq "every key host.sh writes into the reboot marker can be read back" "ok a b" \
+   "$(f=$(mktemp); grep -A2 'kv "$MARKER"' "$LIB/host.sh" | grep -oE '"[A-Z_]+=' | tr -d '"=' | sort -u | sed "s/\$/='a b'/" >"$f"
+      DOWN_BEFORE=""; conf_load marker "$f" && echo "ok $DOWN_BEFORE" || echo "$CONF_ERR"; rm -f "$f")"
 eq "host_product: PVE wins over a Backup Server next to it" "pve|pbs|pmg|" \
    "$(d=$(mktemp -d); for c in pveversion proxmox-backup-manager pmgversion; do printf '#!/bin/sh\n' >"$d/$c"; chmod +x "$d/$c"; done
       r1=$(PATH=$d host_product); rm "$d/pveversion" "$d/pmgversion"; r2=$(PATH=$d host_product)

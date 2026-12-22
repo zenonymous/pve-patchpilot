@@ -7,6 +7,8 @@
   Proxmox Backup Server 4 or Mail Gateway 9 host. The check after boot looks at that product's services, a Backup
   Server's reboot waits for its running tasks, its own main packages are protected from removal, and its next major
   is reported. Guest commands say they don't apply. The `.deb` depends on PVE 9, PBS 4 or PMG 9.
+- The check after boot no longer rolls a host back for one of its main services that was already down before the
+  upgrade; it reports it (on PVE hosts too), and so does `doctor`.
 - New notification backend `mail` (the local `sendmail`, to `MAIL_TO`): the default on hosts without PVE's
   notification system.
 

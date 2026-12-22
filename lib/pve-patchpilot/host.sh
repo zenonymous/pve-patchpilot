@@ -483,7 +483,7 @@ test_start() {
     host_snap_create || { log "TEST: could not take a root snapshot"; return 1; }
     [ "$1" = fail ] && echo "written after the snapshot; must be gone after the rollback" >/root/pve-patchpilot-rollback-test
     kv "$MARKER" "EXPECTED_KERNEL=$(uname -r)" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-        "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "TEST=$1"
+        "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "TEST=$1"
     notify "$PT host: root snapshot test ($1), rebooting" default test_tube "Snapshot taken; rebooting now to check the path after boot."
     log "TEST root snapshot ($1): rebooting"
     sleep 5; systemctl reboot; exit 0
@@ -604,7 +604,7 @@ EOF
         kt_arm "$other" || die "could not arm the trial"
         kv "$KT_PLAN" "STEP=one-shot" "TRIAL_KERNEL=$other" "OLD_KERNEL=$(uname -r)"
         kv "$MARKER" "EXPECTED_KERNEL=$other" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-            "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "TEST=kernel" "TRIAL_KERNEL=$other" "OLD_KERNEL=$(uname -r)"
+            "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "TEST=kernel" "TRIAL_KERNEL=$other" "OLD_KERNEL=$(uname -r)"
         notify "$PT host: kernel trial test, rebooting" default test_tube "Step 1/3: one-time boot of $other."
         sleep 5; systemctl reboot; exit 0 ;;
     check)
@@ -661,7 +661,7 @@ if [ "$POST_BOOT" = 1 ]; then
     # cluster: the check is done when this exits (unless it rolls back and reboots again): free the reboot lock
     is_cluster_node && trap '[ "${KEEP_CLUSTER_LOCK:-0}" = 1 ] || cluster_lock_release' EXIT
     if [ -r "$MARKER" ]; then
-        EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" TEST=""
+        EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" DOWN_BEFORE="" TEST=""
         TRIAL_KERNEL="" OLD_KERNEL=""
         conf_load marker "$MARKER" || log "WARN: unreadable $MARKER: $CONF_ERR"
         rm -f "$MARKER"
@@ -724,9 +724,10 @@ if [ "$POST_BOOT" = 1 ]; then
         body="Rebooted at $REBOOT_AT for kernel $EXPECTED_KERNEL; now running $(uname -r)."$'\n'
         bad=0; why=""
         [ "$(uname -r)" = "$EXPECTED_KERNEL" ] || { bad=1; why+="kernel $(uname -r) instead of $EXPECTED_KERNEL; "; }
-        for s in $(product_info services); do
-            systemctl is-active --quiet "$s" || { bad=1; why+="$s not running; "; }
-        done
+        # a service that was already down before (switched off by the admin, say): reported, but no reason to roll back
+        down=$(services_down | paste -sd' ')
+        for s in $(services_lost "$DOWN_BEFORE" "$down"); do bad=1; why+="$s not running; "; done
+        for s in $down; do [[ " $DOWN_BEFORE " == *" $s "* ]] && body+="$s: not running, as before the reboot"$'\n'; done
         for id in $RUNNING_BEFORE; do
             L=$(g_label "$id")
             st=$("$(g_cli "$id")" status "$id" 2>/dev/null | awk '{print $2}')
@@ -873,6 +874,7 @@ export DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none
 started=$(date +%FT%T%z)
 log "pve-patchpilot host start: dry_run=$DRY_RUN $(product_version)"
 FAILED_PRE=$(host_failed_units | paste -sd' ')
+DOWN_PRE=$(services_down | paste -sd' ')
 ping_send "$PING_URL_HOST" start "pve-patchpilot host started"
 if ! apt-get -q update >/dev/null; then
     rc=1; body+="apt-get update FAILED"$'\n'
@@ -1003,7 +1005,7 @@ if [ "$do_reboot" = 1 ]; then
         else log "WARN: could not make $target_k the default; expecting $running_k after the reboot"; target_k=$running_k; fi
     fi
     kv "$MARKER" "EXPECTED_KERNEL=$target_k" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-        "FAILED_BEFORE=${FAILED_PRE:-}" "TRIAL_KERNEL=$trial" "OLD_KERNEL=$running_k"
+        "FAILED_BEFORE=${FAILED_PRE:-}" "DOWN_BEFORE=${DOWN_PRE:-}" "TRIAL_KERNEL=$trial" "OLD_KERNEL=$running_k"
     log "rebooting host: $why"
     sleep 5
     systemctl reboot

@@ -115,6 +115,8 @@ except Exception: print("?")')"
     if [ -r "$PP_STATE_DIR/kernel-trial.conf" ]; then ok "kernel trial set up: new kernels boot once first ($(if grep -q '^BACKEND=.sdboot' "$PP_STATE_DIR/kernel-trial.conf"; then echo "systemd-boot one-shot"; elif grep -q '^BACKEND=.pbtgrub' "$PP_STATE_DIR/kernel-trial.conf"; then echo "GRUB next_entry"; else sed -n 's/^BOOTNUM=//p' "$PP_STATE_DIR/kernel-trial.conf" | tr -d "\"'" | sed 's/^/UEFI Boot/'; fi))"
     elif [ -d /sys/firmware/efi ] || { [ -s /etc/kernel/proxmox-boot-uuids ] && proxmox-boot-tool status 2>/dev/null | grep -q 'configured with: grub'; }; then info "kernel trial not set up (pve-patchpilot host --setup-kernel-trial): a new kernel becomes the default right away"; fi
     [ -r "$PP_STATE_DIR/kernel-held" ] && warn "kernel $(cut -d' ' -f1 "$PP_STATE_DIR/kernel-held") failed its trial boot and is held back" "wait for a newer kernel, or remove $PP_STATE_DIR/kernel-held to try it again"
+    s=$(services_down | paste -sd' ')
+    [ -n "$s" ] && warn "not running: $s (the check after a reboot reports these, but doesn't roll back for a service that was already down)" "systemctl status $s"
     [ -e "$PP_STATE_DIR/host-hold" ] && warn "host updates are on hold: $(cat "$PP_STATE_DIR/host-hold")" "pve-patchpilot host --release-hold"
     [ -f /run/reboot-required ] && warn "the host wants a reboot (/run/reboot-required)" "the weekly host run reboots it when HOST_REBOOT=1"
     # the host's own releases (cached end-of-life data; no notices from doctor)

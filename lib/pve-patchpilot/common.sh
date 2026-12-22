@@ -30,12 +30,18 @@ product_info() {
         pve:pkg) echo pve-manager ;;              pbs:pkg) echo proxmox-backup-server ;;     pmg:pkg) echo pmg-api ;;
         pve:services) echo "pve-cluster pvedaemon pveproxy pvestatd" ;;
         pbs:services) echo "proxmox-backup proxmox-backup-proxy" ;;
-        pmg:services) echo "pmgproxy pmgdaemon pmgpolicy pmg-smtp-filter postfix@-" ;;
+        pmg:services) echo "pmgproxy pmgdaemon pmgpolicy pmg-smtp-filter postfix" ;;
         pve:protected) echo "proxmox-ve pve-manager qemu-server pve-container pve-cluster pve-qemu-kvm" ;;
         pbs:protected) echo "proxmox-backup-server proxmox-backup" ;;
         pmg:protected) echo "proxmox-mailgateway pmg-api postfix" ;;
         *:tag) echo host ;;
     esac
+}
+# services_down -> the product's services that are not running, one per line
+services_down() { local s; for s in $(product_info services); do systemctl is-active --quiet "$s" || echo "$s"; done; }
+# services_lost DOWN-BEFORE [DOWN-NOW] -> of those down now, the ones that were not down before   (pure with both, unit-tested)
+services_lost() {
+    local s; for s in ${2-$(services_down)}; do [[ " $1 " == *" $s "* ]] || echo "$s"; done
 }
 # product_version -> "pve-manager 9.3.1" (the product's main package and its installed version)
 product_version() { local p; p=$(product_info pkg); [ -n "$p" ] && printf '%s %s' "$p" "$(dpkg-query -W -f '${Version}' "$p" 2>/dev/null)"; }

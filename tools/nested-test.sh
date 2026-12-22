@@ -444,6 +444,8 @@ run() {
                 hr=0; on 'rm -rf /tmp/pp-hr && cp -a /etc/pve-patchpilot /tmp/pp-hr && printf "HOST_REBOOT=0\nNOTIFY_BACKENDS=\"webhook mail\"\n" >>/tmp/pp-hr/pve-patchpilot.conf &&
                     PP_CONF_DIR=/tmp/pp-hr pve-patchpilot host' >"$hl" 2>&1 || hr=$?
                 hd=$(on 'PP_CONF_DIR=/tmp/pp-hr pve-patchpilot doctor 2>&1' | tee "$NT_OUT/doctor.log" | grep -c '✗') || true   # (set -e: grep -c exits 1 when it counts 0)
+                # (a service "not running" on a fresh host means a wrong name in our list: the after-boot check would never miss it)
+                grep -q 'not running:' "$NT_OUT/doctor.log" && hd="$hd, service not running"
                 hm=$(on 'PP_CONF_DIR=/tmp/pp-hr pve-patchpilot doctor --send-test >/dev/null 2>&1; sleep 5; journalctl --since -2min --no-pager 2>/dev/null | grep -c "postfix/pickup.*uid=0"') || true
                 if [ "$hr" = 0 ] && grep -q 'SUMMARY' "$hl" && ! grep -q 'mail delivery failed' "$hl" && [ "${hd:-1}" = 0 ] && { [ "$prod" = pve ] || [ "${hm:-0}" -ge 1 ]; }; then
                     result hostrun "passed ($(grep -o 'SUMMARY .*' "$hl" | tail -n 1); doctor: no ✗$([ "$prod" = pve ] || echo "; test mail taken by postfix"))"
