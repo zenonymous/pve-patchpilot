@@ -35,6 +35,10 @@
 #   vendor : vendor repo packages stay on their major (newest same-major version installed, the major held with a notice,
 #            pin gone afterwards, PKG_ALLOW_MAJOR lets it through, stopped-guest flow); a service whose binary the update
 #            replaced is restarted (RESTART_OUTDATED)
+#   immich, pihole, helper: the app updaters against the real apps (Immich; Pi-hole; Gotify through its community-scripts
+#            updater), NOT in the default list: they use today's upstream releases. From the release before, with data in
+#            it: an update that fails after it ran is rolled back with the data intact, then the update goes through;
+#            Immich: an unreachable registry changes nothing; Pi-hole: a failed `pihole -up` (exit code 0) is noticed
 #
 # The VM scenario downloads the Debian 13 genericcloud image (~400 MB, SHA512-checked against cloud.debian.org) to
 # E2E_IMAGE_DIR (/var/lib/vz/pp-e2e-img) and removes it afterwards unless --keep-templates.
@@ -862,6 +866,162 @@ if want podman; then
     run "$P"
     ok  "image that exits at start -> rolled back" "rolled-back" "$(field "$RES" status)"
     ok  "after rollback: app on v2, running"    "2 running" "$(sleep 10; pimg)"
+fi
+
+# ---- the app updaters against the real apps (immich, pihole, helper): current upstream releases, GitHub and registries,
+# so not in the default list. Each starts from an older version with data in it; the first update is made to fail AFTER
+# it ran completely (a check that is only true on the old version), so the rollback has a real migration to undo.
+gexec() { local id=$1; shift; pct exec "$id" -- bash -c "$@"; }
+until_ok() { # SECONDS COMMAND... -> waits until the command succeeds
+    local t=$1; shift; for _ in $(seq 1 $((t / 5))); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; return 1
+}
+rel_pair() { # OWNER/REPO minor|any -> "OLD NEW" tags: NEW = the newest release of the newest major that has an older
+             # release to start from; OLD = the newest one before it (minor: of an earlier minor version)
+    curl -fsS -m 30 -A pve-patchpilot-e2e "https://api.github.com/repos/$1/releases?per_page=50" | python3 -I -c 'import json, re, sys
+v = lambda t: tuple(map(int, t.lstrip("v").split(".")))
+r = sorted((x["tag_name"] for x in json.load(sys.stdin) if not x["prerelease"] and not x["draft"] and re.fullmatch(r"v?\d+\.\d+\.\d+", x["tag_name"])), key=v, reverse=True)
+for n in r:
+    o = [t for t in r if v(t)[0] == v(n)[0] and (v(t)[:2] < v(n)[:2] if sys.argv[1] == "minor" else v(t) < v(n))]
+    if o: print(o[0], n); break' "$2"
+}
+
+if want immich; then
+    I=$((BASE + 15)); IO="" IV=""
+    read -r IO IV < <(rel_pair immich-app/immich minor)
+    say "Immich ${IO:-?} -> ${IV:-?}: CT $I"
+    mkct "$I" 'debian-13-standard' pp-e2e-immich "$STORAGE" 20
+    pct set "$I" --memory 4096 --cores 4 --features nesting=1,keyctl=1 >/dev/null && pct reboot "$I" >/dev/null 2>&1; sleep 8
+    # Immich's own compose file and example.env of that release; only the machine-learning service is left out (size)
+    gexec "$I" 'set -e; export DEBIAN_FRONTEND=noninteractive; apt-get -qq update; apt-get -qq install -y docker.io docker-compose curl jq >/dev/null 2>&1
+        mkdir -p /opt/immich; cd /opt/immich; u=https://github.com/immich-app/immich/releases/download/$0
+        curl -fsSL "$u/docker-compose.yml" -o docker-compose.yml; curl -fsSL "$u/example.env" -o .env
+        sed -i "s/^IMMICH_VERSION=.*/IMMICH_VERSION=$0/" .env
+        printf "services:\n  immich-machine-learning:\n    profiles: [off]\n" >docker-compose.override.yml
+        docker compose up -d 2>&1 | tail -n 3' "$IO" || info "immich setup failed"
+    iver() { gexec "$I" 'curl -fsS -m 5 http://127.0.0.1:2283/api/server/version | jq -r "\"v\(.major).\(.minor).\(.patch)\""' 2>/dev/null; }
+    ienv() { gexec "$I" 'sed -n "s/^IMMICH_VERSION=//p" /opt/immich/.env'; }
+    # what must survive: the number of assets in the database, and the originals on disk, byte for byte
+    idata() { gexec "$I" 'cd /opt/immich; echo "$(docker compose exec -T database psql -U postgres -d immich -tAc "select count(*) from asset") $(find library -type f -name "*.png" -path "*upload*" -exec sha256sum {} + | cut -d" " -f1 | sort | sha256sum | cut -c1-12)"' 2>/dev/null; }
+    until_ok 300 gexec "$I" 'curl -fsS -m 5 http://127.0.0.1:2283/api/server/ping | grep -q pong' || info "immich does not answer"
+    gexec "$I" 'set -e; a=http://127.0.0.1:2283/api; j="Content-Type: application/json"; c="{\"email\":\"e2e@example.org\",\"password\":\"pp-e2e-pass\""
+        curl -fsS -H "$j" -d "$c,\"name\":\"e2e\"}" $a/auth/admin-sign-up >/dev/null
+        t=$(curl -fsS -H "$j" -d "$c}" $a/auth/login | jq -r .accessToken)
+        for n in 1 2 3; do
+            { echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg== | base64 -d; echo "photo $n"; } >/tmp/p$n.png
+            curl -fsS -H "Authorization: Bearer $t" -F "assetData=@/tmp/p$n.png" -F "deviceAssetId=p$n" -F deviceId=e2e \
+                -F fileCreatedAt=2026-01-0${n}T00:00:00.000Z -F fileModifiedAt=2026-01-0${n}T00:00:00.000Z $a/assets; echo
+        done' 2>&1 | sed 's/^/   | /'
+    sleep 10; D0=$(idata)
+    ok  "setup: $IO runs with 3 photos"            "$IO 3" "$(iver) ${D0%% *}"
+    okm "discover suggests the immich preset"      'immich:/opt/immich' "$(pp discover --guest "$I" 2>&1)"
+    iconf() { printf '%s\n' 'OS_UPDATE=0' 'APPS=("immich:/opt/immich")' 'CANARIES=("immich:/opt/immich")' 'BISECT=0' 'PIN_MIN_AGE_DAYS=0' "IMMICH_ACK=$IV" "HEALTH_TIMEOUT=$1" \
+        "CHECKS=(\"http://{ip}:2283/api/server/ping|pong\"${2:+ \"$2\"})" >"$W/conf/guests.d/$I.conf"; }
+
+    # the registry is unreachable: nothing changes, and above all no rollback (it would restart a healthy guest)
+    iconf 60; ids() { gexec "$I" 'docker ps -q --no-trunc | sort | sha256sum | cut -c1-12; stat -c %Y /proc/1'; }
+    X0=$(ids); gexec "$I" 'cp /etc/hosts /etc/hosts.pp; echo "127.0.0.1 ghcr.io" >>/etc/hosts'
+    run "$I"
+    ok  "registry down -> not rolled back"         "ok" "$(field "$RES" status)"
+    okm "the result says why"                      'images not downloaded, nothing changed' "$(field "$RES" apps)"
+    ok  "same containers, no restart, pin put back" "$X0 $IO" "$(ids) $(ienv)"
+    gexec "$I" 'mv /etc/hosts.pp /etc/hosts'
+
+    iconf 150 "guest:grep -qx IMMICH_VERSION=$IO /opt/immich/.env"
+    run "$I"
+    ok  "update that ends unhealthy -> rolled back" "rolled-back" "$(field "$RES" status)"
+    okm "the new version had really started (data checks, containers)" 'IMMICH_VERSION v[0-9.]+ -> v[0-9.]+; compose /opt/immich: [1-9]' "$(field "$RES" apps)"
+    okm "healthy after the rollback (it waits for the containers)" 'healthy after rollback' "$(field "$RES" detail)"
+    ok  "old version again, photos intact"         "$IO $IO $D0" "$(ienv) $(iver) $(idata)"
+
+    iconf 300
+    run "$I"
+    ok  "update"                                   "updated" "$(field "$RES" status)"
+    ok  "$IV runs, photos intact"                  "$IV $IV $D0" "$(ienv) $(iver) $(idata)"
+fi
+
+if want pihole; then
+    I=$((BASE + 16))
+    say "Pi-hole: CT $I"
+    mkct "$I" 'debian-13-standard' pp-e2e-pihole "$STORAGE" 6
+    # the official installer; an existing pihole.toml makes it run without dialogs
+    gexec "$I" 'set -e; export DEBIAN_FRONTEND=noninteractive; apt-get -qq update; apt-get -qq install -y curl git ca-certificates >/dev/null 2>&1
+        mkdir -p /etc/pihole; printf "[dns]\n  upstreams = [ \"9.9.9.9\", \"1.1.1.1\" ]\n" >/etc/pihole/pihole.toml
+        curl -fsSL https://raw.githubusercontent.com/pi-hole/pi-hole/master/automated%20install/basic-install.sh -o /root/pi.sh
+        bash /root/pi.sh --unattended >/root/pi.log 2>&1 || { tail -n 15 /root/pi.log; exit 1; }
+        pihole-FTL --config dns.hosts "[ \"192.0.2.10 nas.pp-e2e\" ]" >/dev/null
+        pihole-FTL sqlite3 /etc/pihole/gravity.db "insert or ignore into adlist (address, enabled) values (\"https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts\", 1)"
+        pihole deny blocked.pp-e2e.example >/dev/null; pihole -g >/dev/null 2>&1' || info "pihole setup failed"
+    # step core back to the release before (what an install that missed the last update looks like to pihole -v and -up)
+    gexec "$I" 'set -e; cd /etc/.pihole; git fetch -q --unshallow --tags 2>/dev/null || git fetch -q --tags
+        new=$(git describe --abbrev=0 --tags); old=$(git describe --abbrev=0 --tags "$new^"); git reset -q --hard "$old"
+        echo "$old $new" >/root/versions; pihole updatechecker' || info "pihole: could not step back"
+    read -r PO PN < <(gexec "$I" 'cat /root/versions')
+    info "core $PO -> $PN"
+    pcore() { gexec "$I" 'pihole -v | sed -n "s/^Core version is \([^ ]*\).*/\1/p"'; }
+    # what must survive: a local DNS record that resolves, an own deny rule that blocks, the blocklist
+    pdata() { gexec "$I" 'q() { dig +short +time=3 +tries=2 @127.0.0.1 "$1" A | head -n 1; }; s() { pihole-FTL sqlite3 /etc/pihole/gravity.db "$1"; }
+        echo "$(q nas.pp-e2e) $(q blocked.pp-e2e.example) lists=$(s "select count(*) from adlist where enabled=1") deny=$(s "select count(*) from domainlist") $([ "$(s "select count(*) from gravity")" -gt 10000 ] && echo filled)"'; }
+    PD="192.0.2.10 0.0.0.0 lists=1 deny=1 filled"
+    ok  "setup: core $PO, own data"                "$PO $PD" "$(pcore) $(pdata)"
+    okm "discover suggests pihole"                 'pihole' "$(pp discover --guest "$I" 2>&1 | grep APPS)"
+    pconf() { printf '%s\n' 'OS_UPDATE=0' 'APPS=(pihole)' 'CANARIES=("preset:pihole")' 'BISECT=0' "CHECKS=(\"dns:{ip}:nas.pp-e2e\"${1:+ \"$1\"})" >"$W/conf/guests.d/$I.conf"; }
+
+    # pihole -up can't reach GitHub: it fails, but the pihole command still exits 0
+    pconf; gexec "$I" 'cp /etc/hosts /etc/hosts.pp; echo "127.0.0.1 github.com" >>/etc/hosts'
+    ok  "pihole -up fails with exit code 0 (why the versions are checked)" "0" "$(gexec "$I" 'pihole -up >/dev/null 2>&1; echo $?')"
+    run "$I"
+    ok  "failed pihole -up -> not reported as updated" "rolled-back" "$(field "$RES" status)"
+    okm "the result says so"                       'pihole -up FAILED' "$(field "$RES" apps)"
+    gexec "$I" 'mv /etc/hosts.pp /etc/hosts'
+
+    pconf "guest:test \$(git -C /etc/.pihole describe --tags) = $PO"
+    sed -i 's/"guest:\(.*\)"/'"'guest:\\1'"'/' "$W/conf/guests.d/$I.conf"   # $ needs single quotes in a config
+    run "$I"
+    ok  "update that ends unhealthy -> rolled back" "rolled-back" "$(field "$RES" status)"
+    okm "the update had really run"                "Core=$PN" "$(field "$RES" apps)"
+    ok  "core $PO again, data intact"              "$PO $PD" "$(sleep 5; pcore) $(pdata)"
+
+    pconf
+    run "$I"
+    ok  "update"                                   "updated" "$(field "$RES" status)"
+    ok  "core $PN, data intact"                    "$PN $PD" "$(pcore) $(pdata)"
+    run "$I"
+    okm "next run: current"                        'pihole current' "$(field "$RES" apps)"
+fi
+
+if want helper; then
+    I=$((BASE + 17)); HO="" HN=""
+    read -r HO HN < <(rel_pair gotify/server any)
+    say "community-scripts app (Gotify ${HO:-?} -> ${HN:-?}): CT $I"
+    mkct "$I" 'debian-13-standard' pp-e2e-helper
+    # laid out as the community script's installer does it, with the release before: /opt/gotify, the unit, the version
+    # file and /usr/bin/update. The update itself is the real ct/gotify.sh, pinned by the cooldown.
+    gexec "$I" 'set -e; export DEBIAN_FRONTEND=noninteractive; apt-get -qq update; apt-get -qq install -y curl unzip jq sudo >/dev/null 2>&1
+        mkdir -p /opt/gotify; cd /opt/gotify; curl -fsSL "https://github.com/gotify/server/releases/download/$0/gotify-linux-amd64.zip" -o /tmp/g.zip
+        unzip -q /tmp/g.zip; chmod +x gotify-linux-amd64; rm /tmp/g.zip; echo "${0#v}" >/root/.gotify
+        printf "[Unit]\nDescription=Gotify\nAfter=network.target\n[Service]\nWorkingDirectory=/opt/gotify\nExecStart=/opt/gotify/gotify-linux-amd64 serve\nRestart=always\nRestartSec=3\n[Install]\nWantedBy=multi-user.target\n" >/etc/systemd/system/gotify.service
+        printf "%s\n" "bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main/ct/gotify.sh)\"" >/usr/bin/update; chmod +x /usr/bin/update
+        systemctl enable -q --now gotify; for i in $(seq 20); do curl -fsS -m 3 http://127.0.0.1/health >/dev/null 2>&1 && break; sleep 2; done
+        t=$(curl -fsS -u admin:admin -F name=e2e http://127.0.0.1/application | jq -r .token)
+        for n in 1 2 3; do curl -fsS "http://127.0.0.1/message?token=$t" -F "message=m$n" >/dev/null; done' "$HO" || info "gotify setup failed"
+    hver() { gexec "$I" 'curl -fsS -m 5 http://127.0.0.1/version | jq -r .version' 2>/dev/null; }
+    hdata() { gexec "$I" 'curl -fsS -m 5 -u admin:admin http://127.0.0.1/message | jq -r "[.messages[].message] | sort | join(\",\")"' 2>/dev/null; }
+    ok  "setup: $HO runs with 3 messages"          "${HO#v} m1,m2,m3" "$(hver) $(hdata)"
+    hconf() { printf '%s\n' 'OS_UPDATE=0' 'APPS=(helper)' 'HELPER_REPO=gotify/server' 'HELPER_VERSION_FILE=/root/.gotify' 'BISECT=0' \
+        "CHECKS=(\"http://{ip}/health\"${1:+ \"$1\"})" >"$W/conf/guests.d/$I.conf"; }
+    hconf "guest:grep -qx ${HO#v} /root/.gotify"
+    run "$I" --dry-run
+    okm "dry run names the pinned script"          'would run ct/gotify.sh via cooldown @[0-9a-f]{12}' "$(cat "$LOGF")"
+    run "$I"
+    ok  "update that ends unhealthy -> rolled back" "rolled-back" "$(field "$RES" status)"
+    okm "the update had really run"                "helper: ${HO#v} -> ${HN#v}" "$(field "$RES" apps)"
+    ok  "$HO again, messages intact"               "${HO#v} m1,m2,m3" "$(sleep 5; hver) $(hdata)"
+    hconf
+    run "$I"
+    ok  "update"                                   "updated" "$(field "$RES" status)"
+    ok  "$HN runs, messages intact"                "${HN#v} m1,m2,m3" "$(hver) $(hdata)"
+    run "$I"
+    okm "next run: current"                        "helper: ${HN#v} current" "$(field "$RES" apps)"
 fi
 
 if want vendor; then
