@@ -1117,6 +1117,21 @@ eq "zfs rollback cmdline: other root -> nothing, rc 1" "|1" "$(echo 'root=ZFS=rp
 eq "zfs rollback cmdline: no prefix confusion" "|1" "$(echo 'root=ZFS=rpool/ROOT/pve-10 boot=zfs' | zfs_rollback_cmdline rpool/ROOT/pve-1 s; echo "|$?")"
 eq "cmdline_panic adds panic=30" "root=ZFS=rpool/ROOT/pve-1 boot=zfs panic=30" "$(echo 'root=ZFS=rpool/ROOT/pve-1 boot=zfs ' | cmdline_panic)"
 eq "cmdline_panic keeps a panic="  "root=x panic=10" "$(echo 'root=x panic=10' | cmdline_panic)"
+GC=$PP_FIXTURES/grub/pbt-bios-grub.cfg   # proxmox-boot-tool + GRUB, legacy BIOS (nested PVE 9.3.1, 2026-12-22)
+eq "grub_linux_opts: the normal entry's options, not recovery mode's" \
+   "root=ZFS=rpool/ROOT/pve-1 ro console=ttyS0,115200 console=tty0 root=ZFS=rpool/ROOT/pve-1 boot=zfs quiet" "$(grub_linux_opts 7.0.14-30-pve <"$GC")"
+eq "grub_linux_opts: unknown kernel -> nothing, rc 1" "|1" "$(grub_linux_opts 6.8.12-1-pve <"$GC"; echo "|$?")"
+eq "grub_linux_opts | zfs_rollback_cmdline: both root= get the snapshot" \
+   "root=ZFS=rpool/ROOT/pve-1@s ro console=ttyS0,115200 console=tty0 root=ZFS=rpool/ROOT/pve-1@s boot=zfs quiet rollback=on" \
+   "$(grub_linux_opts 7.0.14-36-pve <"$GC" | zfs_rollback_cmdline rpool/ROOT/pve-1 s)"
+GE=$(grub_custom_entry pve-patchpilot-trial "pve-patchpilot trial 'x'" /vmlinuz-7.0.14-36-pve /initrd.img-7.0.14-36-pve "root=ZFS=r/p boot=zfs panic=30" 75C1-57C7)
+eq "grub_custom_entry: one menuentry with our id, kernel, options and the ESP" \
+   "menuentry 'pve-patchpilot trial x' --id pve-patchpilot-trial {|search --no-floppy --fs-uuid --set=root 75C1-57C7|linux /vmlinuz-7.0.14-36-pve root=ZFS=r/p boot=zfs panic=30|initrd /initrd.img-7.0.14-36-pve" \
+   "$(grep -E "^menuentry|search|linux|initrd" <<<"$GE" | sed 's/^\t//; s/\t/ /' | paste -sd'|')"
+UC=$(printf 'menuentry "my own" { true; }\n%s\n%s\n# user line\n' "$GE" "$(grub_custom_entry pve-patchpilot-rollback r /a /b o "")")
+eq "grub_custom_strip: removes only that block, keeps the user's entries and the other block" \
+   'menuentry "my own" { true; }|# user line|1|0' \
+   "$(grub_custom_strip pve-patchpilot-trial <<<"$UC" | grep -v pve-patchpilot | grep -vE '^[[:space:]]|^}' | paste -sd'|')|$(grub_custom_strip pve-patchpilot-trial <<<"$UC" | grep -c 'id pve-patchpilot-rollback')|$(grub_custom_strip pve-patchpilot-trial <<<"$UC" | grep -c 'pve-patchpilot-trial')"
 eq "sdboot entry" "title    T|version  7.0.1-1-pve|options  root=x|linux    /a|initrd   /b" "$(sdboot_entry T 7.0.1-1-pve root=x /a /b | paste -sd'|')"
 eq "marker profile accepts the ZFS + sdboot keys" "0" "$(f=$(mktemp); printf "SNAP_DS='rpool/ROOT/pve-1'\nBACKEND='sdboot'\nPANIC_ADDED='1'\nOWN_PIN='7.0.14-30-pve'\n" >"$f"; python3 -I "$LIB/ppconf.py" marker "$f" >/dev/null; echo $?; rm -f "$f")"
 
