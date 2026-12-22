@@ -1,12 +1,16 @@
 name: release
 # Pushing a tag vX.Y.Z builds the release exactly like tools/release.sh does locally (reproducible: anyone can rebuild
 # the same tag and compare SHA256SUMS) and creates a DRAFT GitHub release with the three files attached. A maintainer
-# reviews the draft and publishes it by hand: nothing reaches users without that step.
+# reviews the draft and publishes it by hand: nothing reaches users without that step. Each file gets a signed build
+# provenance attestation (Sigstore, keyless): `gh attestation verify FILE -R OWNER/pve-patchpilot` proves it was built
+# by this workflow from this repository's tag.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+*']
 permissions:
   contents: write
+  id-token: write           # Sigstore signing identity for the attestations
+  attestations: write
 jobs:
   release:
     runs-on: ubuntu-24.04
@@ -22,6 +26,14 @@ jobs:
         run: make release-test
       - name: Debian package (from the tarball just built; added to SHA256SUMS)
         run: tools/build-deb.sh "${GITHUB_REF_NAME#v}" --dist dist
+      - name: Build provenance attestations (signed, verifiable with gh attestation verify)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/pve-patchpilot-*.tar.gz
+            dist/get.sh
+            dist/pve-patchpilot_*_all.deb
+            dist/SHA256SUMS
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,6 +58,9 @@ jobs:
             echo "curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$deb"
             echo "apt install ./$deb"
             echo '```'
+            echo
+            echo "Every file has a signed build provenance attestation: \`gh attestation verify FILE -R $GITHUB_REPOSITORY\`"
+            echo "shows that this repository's release workflow built it from tag $GITHUB_REF_NAME."
             echo
             echo "$notes"
           } >dist/notes.md

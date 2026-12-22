@@ -25,8 +25,17 @@ Without the workflow (forks, offline): run `tools/release.sh X.Y.Z` (and `tools/
 `--sha256`, and on archive paths outside `pve-patchpilot-X.Y.Z/`, then runs that release's `install.sh`.
 `tests/release-test.sh` covers all of this offline and runs in CI.
 
-Not yet: signed release files (minisign/Sigstore). Until then the checksum pinned from the release notes is what ties a
-download to the release.
+Every release file also gets a build provenance attestation (`actions/attest-build-provenance`: Sigstore, keyless, no
+key to keep), signed by the workflow's GitHub identity and recorded in Sigstore's public transparency log. Anyone can
+check one with the GitHub CLI:
+
+```bash
+gh attestation verify pve-patchpilot_X.Y.Z_all.deb -R zenonymous/pve-patchpilot
+```
+
+It proves the file came out of this repository's `release` workflow for that tag. Together with the reproducible build,
+anyone can also check that the workflow built what the tag contains. The pinned checksum from the release notes still
+works without the GitHub CLI.
 
 ## Real-host tests: `tools/nested-test.sh`
 
