@@ -1001,7 +1001,9 @@ if want quadlet; then
     Q=$((BASE + 14))
     say "Quadlet + podman auto-update, rootful and rootless: CT $Q"
     mkct "$Q" 'debian-13-standard' pp-e2e-quadlet "$STORAGE" 8
-    pct set "$Q" --features nesting=1,keyctl=1 >/dev/null && pct reboot "$Q" >/dev/null 2>&1; sleep 8
+    # /dev/net/tun: rootless Podman's network (pasta) needs it, and a container has none by default
+    modprobe tun 2>/dev/null
+    pct set "$Q" --features nesting=1,keyctl=1 --dev0 path=/dev/net/tun,mode=0666 >/dev/null && pct reboot "$Q" >/dev/null 2>&1; sleep 8
     pct exec "$Q" -- sh -c 'DEBIAN_FRONTEND=noninteractive apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq install -y podman uidmap dbus-user-session >/dev/null 2>&1' ||
         info "podman install failed"
     # registry (rootful, back after a restart through podman-restart), three images: v1, v2, v3 exits at start
@@ -1021,7 +1023,8 @@ if want quadlet; then
         runuser -u alice -- sh -c "mkdir -p ~/.config/containers/systemd && printf \"[storage]\ndriver = \\\"vfs\\\"\n\" >~/.config/containers/storage.conf"
         runuser -u alice -- sh -c "printf \"[Container]\nImage=localhost:5000/ppq:latest\nContainerName=uweb\nAutoUpdate=registry\n[Install]\nWantedBy=default.target\n\" >~/.config/containers/systemd/uweb.container"
         cd / && runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/$(id -u alice) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u alice)/bus \
-            sh -c "systemctl --user daemon-reload && systemctl --user start uweb.service"' >"$W/quadlet-setup.log" 2>&1 || { info "quadlet setup failed:"; tail -n 8 "$W/quadlet-setup.log" | sed 's/^/   | /'; }
+            sh -c "systemctl --user daemon-reload && systemctl --user start uweb.service"' >"$W/quadlet-setup.log" 2>&1 || { info "quadlet setup failed:"; tail -n 8 "$W/quadlet-setup.log" | sed 's/^/   | /'
+            pct exec "$Q" -- sh -c 'ls -l /dev/net/tun; journalctl -n 40 --no-pager -o cat _UID=$(id -u alice)' 2>&1 | cut -c1-300 | sed 's/^/   | /'; }
     sleep 5
     qv() { pct exec "$Q" -- sh -c 'podman inspect -f "{{index .Config.Labels \"v\"}} {{.State.Status}}" web 2>/dev/null | head -n 1'; }
     uv() { pct exec "$Q" -- sh -c 'cd / && runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/$(id -u alice) podman inspect -f "{{index .Config.Labels \"v\"}} {{.State.Status}}" uweb 2>/dev/null | head -n 1'; }
@@ -1033,7 +1036,8 @@ if want quadlet; then
     okm "discover: the timer updates outside the snapshot" 'podman-auto-update.timer is enabled for root' "$disc"
     pct exec "$Q" -- systemctl disable --now podman-auto-update.timer >/dev/null 2>&1
     printf 'OS_UPDATE=0\nAPPS=("podman-auto")\nBISECT=0\n' >"$W/conf/guests.d/$Q.conf"
-    pct exec "$Q" -- sh -c 'podman tag localhost:5000/ppq:v2 localhost:5000/ppq:latest && podman push -q localhost:5000/ppq:latest'
+    # (pushed without moving the local tag: a new image exists only in the registry until the update pulls it)
+    pct exec "$Q" -- sh -c 'podman push -q localhost:5000/ppq:v2 localhost:5000/ppq:latest'
     run "$Q" --dry-run
     okm "dry run lists both containers"              'would update web \(localhost:5000/ppq:latest\), alice/uweb \(localhost:5000/ppq:latest\)' "$(field "$RES" apps)"
     ok  "dry run changed nothing"                    "1 running|1 running" "$(qv)|$(uv)"
@@ -1042,7 +1046,7 @@ if want quadlet; then
     okm "apps: both updated"                         'podman auto-update: web \(localhost:5000/ppq:latest\), alice/uweb' "$(field "$RES" apps)"
     ok  "both on v2, running"                        "2 running|2 running" "$(sleep 3; qv)|$(uv)"
     [ "$(field "$RES" status)" = updated ] || sed -n '/podman/p' "$LOGF" | tail -n 8 | sed 's/^/   | /'
-    pct exec "$Q" -- sh -c 'podman tag localhost:5000/ppq:v3 localhost:5000/ppq:latest && podman push -q localhost:5000/ppq:latest'
+    pct exec "$Q" -- sh -c 'podman push -q localhost:5000/ppq:v3 localhost:5000/ppq:latest'
     run "$Q"
     ok  "image that exits at start -> rolled back"   "rolled-back" "$(field "$RES" status)"
     ok  "after rollback: both on v2, running"        "2 running|2 running" "$(sleep 10; qv)|$(uv)"

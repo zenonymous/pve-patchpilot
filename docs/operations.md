@@ -176,6 +176,8 @@ Image=docker.io/library/nginx:stable
 AutoUpdate=registry
 ```
 
+Rootless Podman in an LXC container needs `/dev/net/tun` for its network: `pct set ID --dev0
+path=/dev/net/tun,mode=0666`, then restart the container.
 Rootless containers belong to a user with lingering (`loginctl enable-linger alice`, so they run without a login);
 pve-patchpilot asks root and every such user, each as itself. `podman-auto:alice` limits it to the users named (`root`
 = the rootful containers). The plan (dry run, notify-only) lists the containers with a newer image; the real run lets
