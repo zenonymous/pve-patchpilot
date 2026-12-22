@@ -242,6 +242,9 @@ cd /etc/apt/sources.list.d
 for f in pve-enterprise.sources ceph.sources; do [ -e $f ] && ! grep -q '^Enabled: false' $f && echo 'Enabled: false' >>$f; done
 . /etc/os-release
 printf 'Types: deb\nURIs: http://download.proxmox.com/debian/pve\nSuites: %s\nComponents: pve-no-subscription\nSigned-By: /usr/share/keyrings/proxmox-archive-keyring.gpg\n' "$VERSION_CODENAME" >proxmox.sources
+# a freshly installed host may still be refreshing its package lists (first boot): wait for it, up to 10 minutes
+for _ in $(seq 1 120); do pgrep -x 'apt-get|apt|unattended-upgr' >/dev/null || break; sleep 5; done
+echo 'DPkg::Lock::Timeout "600";' >/etc/apt/apt.conf.d/90pp-lock-wait
 apt-get -q update >/dev/null
 apt-get -q -y -o Dpkg::Options::=--force-confold full-upgrade >/dev/null
 apt-get -q -y install git make shellcheck python3 bc curl efibootmgr jq rsync socat >/dev/null
