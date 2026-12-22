@@ -63,9 +63,17 @@ journalctl -t pve-patchpilot-guests | grep -E 'RESULT|SUMMARY|NOTICE'
   the host, nightly and stopped-guests runs share it, each replacing only its own series and the guests it reported):
   `pve_patchpilot_last_run_timestamp_seconds{run}`, `pve_patchpilot_run_guests{run,status}`,
   `pve_patchpilot_guest_status{id,kind,name,status}`, `pve_patchpilot_guest_pending_updates{id,name}`,
-  `pve_patchpilot_guest_security_updates{id,name}`, `pve_patchpilot_quarantined_packages`,
-  `pve_patchpilot_thin_pool_data_percent{pool}`. Useful alerts: `time() - pve_patchpilot_last_run_timestamp_seconds{run="guests"} > 2*86400`
-  (a missed run), `pve_patchpilot_run_guests{status=~"rolled-back|failed|rehearsal-failed"} > 0`.
+  `pve_patchpilot_guest_security_updates{id,name}`, `pve_patchpilot_guest_last_success_timestamp_seconds{id,name}`
+  (when the guest last ended `updated` or `ok`; kept while later runs fail), `pve_patchpilot_host_status{host,status}`,
+  `pve_patchpilot_host_pending_updates{host}`, `pve_patchpilot_host_security_updates{host}`,
+  `pve_patchpilot_host_kernel_outdated{host}` (1: running an older kernel than the newest installed),
+  `pve_patchpilot_quarantined_packages`, `pve_patchpilot_thin_pool_data_percent{pool}`. Single-guest runs (`--guest`)
+  and dry runs don't write it. Useful alerts:
+  - `time() - pve_patchpilot_last_run_timestamp_seconds{run="guests"} > 2*86400`: a missed run;
+  - `time() - pve_patchpilot_guest_last_success_timestamp_seconds > 7*86400`: a guest that runs every night but hasn't
+    been updated successfully for a week;
+  - `pve_patchpilot_run_guests{status=~"rolled-back|failed|rehearsal-failed"} > 0`, `pve_patchpilot_host_status{status="failed"} == 1`;
+  - `pve_patchpilot_host_kernel_outdated == 1` for more than a few days: a reboot is due.
 - Patch debt: a guest whose security updates keep waiting (notify-only, rolled back, failed, held by a rehearsal, held
   back by the fleet quarantine: `sec_held=` on its result line) gets
   a notice once they have waited `PATCH_DEBT_DAYS` (14). State: `/var/lib/pve-patchpilot/patch-debt.tsv`.

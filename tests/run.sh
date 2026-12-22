@@ -1302,8 +1302,13 @@ eq "metrics: per guest, labels escaped" 'pve_patchpilot_guest_status{id="900",ki
 eq "metrics: pending + security" 'pve_patchpilot_guest_pending_updates{id="100",name="alpha"} 12|pve_patchpilot_guest_security_updates{id="100",name="alpha"} 3' "$(grep -E 'guest_(pending|security)_updates\{id="100"' <<<"$MT" | paste -sd'|')"
 eq "metrics: every line is valid exposition format" "0" "$(grep -vcE '^(# (HELP|TYPE) pve_patchpilot_[a-z_]+ .+|pve_patchpilot_[a-z_]+(\{[^}]*\})? [0-9.]+)$' <<<"$MT")"
 # one file for all runs: a host run, then a stopped-guests run, keep the nightly guests run's series
-MP=$(mktemp); printf '%s\n' "$MT" >"$MP"; HR=$(mktemp); echo 'host=pve status=ok pkgs=3 sec=0 reboot=0' >"$HR"
+eq "metrics: last success only for updated/ok guests" 'pve_patchpilot_guest_last_success_timestamp_seconds{id="100",name="alpha"} 1796100000' \
+   "$(grep '^pve_patchpilot_guest_last_success' <<<"$MT" | paste -sd'|')"
+MP=$(mktemp); printf '%s\n' "$MT" >"$MP"; HR=$(mktemp); echo 'host=pve status=ok pkgs=3 sec=0 reboot=0 kernel_running=7.0.14-35-pve kernel_newest=7.0.14-36-pve' >"$HR"
 metrics_text host "$HR" 1796200000 "$MP" "100 102 103 900" >"$MP.new" && mv "$MP.new" "$MP"
+eq "metrics: host run writes its own status, updates and kernel state" \
+   'pve_patchpilot_host_status{host="pve",status="ok"} 1|pve_patchpilot_host_pending_updates{host="pve"} 3|pve_patchpilot_host_security_updates{host="pve"} 0|pve_patchpilot_host_kernel_outdated{host="pve"} 1' \
+   "$(grep '^pve_patchpilot_host_' "$MP" | paste -sd'|')"
 eq "metrics merge: host run keeps the guests run's timestamp and counts" \
    'pve_patchpilot_last_run_timestamp_seconds{run="host"} 1796200000|pve_patchpilot_last_run_timestamp_seconds{run="guests"} 1796100000|3' \
    "$(grep '^pve_patchpilot_last_run' "$MP" | paste -sd'|')|$(grep -c '^pve_patchpilot_run_guests{run="guests"' "$MP")"
@@ -1314,8 +1319,16 @@ metrics_text stopped-guests "$HR" 1796300000 "$MP" "" >"$MP.new" && mv "$MP.new"
 eq "metrics merge: stopped-guests run replaces its guest, keeps the rest (no known ids: nothing dropped)" \
    'id="900" status="updated"|id="100" status="updated"|3' \
    "$(grep '^pve_patchpilot_guest_status' "$MP" | grep -oE 'id="[0-9]+"|status="updated"' | paste -sd' ' | sed 's/ id/|id/g')|$(grep -c '^pve_patchpilot_last_run' "$MP")"
-eq "metrics merge: one HELP/TYPE per family, every line valid exposition format" "5|0" \
+eq "metrics merge: one HELP/TYPE per family, every line valid exposition format" "10|0" \
    "$(grep -c '^# HELP' "$MP")|$(grep -vcE '^(# (HELP|TYPE) pve_patchpilot_[a-z_]+ .+|pve_patchpilot_[a-z_]+(\{[^}]*\})? [0-9.]+)$' "$MP")"
+eq "metrics merge: host series kept by a guests run, guest 900's first success recorded" \
+   '4|pve_patchpilot_guest_last_success_timestamp_seconds{id="900",name="vm dns"} 1796300000' \
+   "$(grep -c '^pve_patchpilot_host_' "$MP")|$(grep 'last_success.*id="900"' "$MP")"
+echo 'ct=100 name=alpha status=rolled-back reason=x pkgs=1 sec=0' >"$HR"
+metrics_text guests "$HR" 1796400000 "$MP" "100 900" >"$MP.new" && mv "$MP.new" "$MP"
+eq "metrics merge: a failed run keeps the guest's earlier success time, its status is new" \
+   'pve_patchpilot_guest_last_success_timestamp_seconds{id="100",name="alpha"} 1796100000|rolled-back' \
+   "$(grep 'last_success.*id="100"' "$MP")|$(grep 'guest_status{id="100"' "$MP" | grep -o 'rolled-back')"
 rm -f "$MP" "$HR"
 DS=$(mktemp); rm -f "$DS"; D0=1796100000
 printf '%s\n' 'ct=104 name=old status=notify-only pkgs=9 sec=2 apps=""' 'ct=100 name=alpha status=updated pkgs=1 sec=1' >"$MR"

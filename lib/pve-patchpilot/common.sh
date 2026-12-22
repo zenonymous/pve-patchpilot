@@ -446,6 +446,8 @@ pinned_kernel() {
 # The host, nightly and stopped-guests runs share one file: what PREVIOUS-FILE holds for the other runs is kept (their
 # run="..." series, and the per-guest series of guests this run did not report, unless KNOWN-IDS, space-separated,
 # says the guest no longer exists). Quarantine and pool gauges are left out: metrics_write adds them fresh.
+# A guest's last-success time (status updated or ok) carries over from PREVIOUS-FILE while its runs fail; the host_*
+# series come from the host run's line and are kept by the other runs.
 metrics_text() {
     python3 -I - "$@" <<'PY'
 import os, re, shlex, sys
@@ -453,18 +455,24 @@ run, results, now = sys.argv[1:4]
 prev = sys.argv[4] if len(sys.argv) > 4 else ""
 known = set(sys.argv[5].split()) if len(sys.argv) > 5 and sys.argv[5].strip() else None
 esc = lambda v: str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
-rows = []
+rows, hosts = [], []
 for line in open(results):
     try: kv = dict(p.split("=", 1) for p in shlex.split(line) if "=" in p)
     except ValueError: continue
     gid = kv.get("ct") or kv.get("vm")
     if gid: rows.append((gid, "vm" if "vm" in kv else "ct", kv))
+    elif kv.get("host"): hosts.append(kv)
 P = "pve_patchpilot_"
 fams = [("last_run_timestamp_seconds", "End of the last run."),
         ("run_guests", "Guests per result in the last run."),
         ("guest_status", "1 for the guest's last result."),
         ("guest_pending_updates", "Package updates found (pending, or installed by this run)."),
-        ("guest_security_updates", "Security updates among them.")]
+        ("guest_security_updates", "Security updates among them."),
+        ("guest_last_success_timestamp_seconds", "When the guest last ended updated or ok (alert on its age)."),
+        ("host_status", "1 for the host run's last result."),
+        ("host_pending_updates", "Host package updates found by the last host run."),
+        ("host_security_updates", "Security updates among them."),
+        ("host_kernel_outdated", "1 when the host runs an older kernel than the newest installed one.")]
 lines = {f: [] for f, _ in fams}
 lines["last_run_timestamp_seconds"].append(f'{P}last_run_timestamp_seconds{{run="{esc(run)}"}} {now}')
 counts = {}
@@ -473,14 +481,29 @@ lines["run_guests"] += [f'{P}run_guests{{run="{esc(run)}",status="{esc(s)}"}} {n
 lines["guest_status"] += [f'{P}guest_status{{id="{g}",kind="{k}",name="{esc(kv.get("name", ""))}",status="{esc(kv.get("status", "?"))}"}} 1' for g, k, kv in rows]
 for fam, key in (("guest_pending_updates", "pkgs"), ("guest_security_updates", "sec")):
     lines[fam] += [f'{P}{fam}{{id="{g}",name="{esc(kv.get("name", ""))}"}} {kv[key]}' for g, _, kv in rows if kv.get(key, "").isdigit()]
+OK = ("updated", "ok")
+lines["guest_last_success_timestamp_seconds"] += [f'{P}guest_last_success_timestamp_seconds{{id="{g}",name="{esc(kv.get("name", ""))}"}} {now}'
+                                                  for g, _, kv in rows if kv.get("status") in OK]
+for kv in hosts:
+    h = esc(kv["host"])
+    lines["host_status"].append(f'{P}host_status{{host="{h}",status="{esc(kv.get("status", "?"))}"}} 1')
+    for fam, key in (("host_pending_updates", "pkgs"), ("host_security_updates", "sec")):
+        if kv.get(key, "").isdigit(): lines[fam].append(f'{P}{fam}{{host="{h}"}} {kv[key]}')
+    if kv.get("kernel_running") and kv.get("kernel_newest"):
+        lines["host_kernel_outdated"].append(f'{P}host_kernel_outdated{{host="{h}"}} {int(kv["kernel_running"] != kv["kernel_newest"])}')
 ids = {g for g, _, _ in rows}
+succeeded = {g for g, _, kv in rows if kv.get("status") in OK}
 if prev and os.path.exists(prev):
     for l in open(prev):
         m = re.match(r"^" + P + r"([a-z_]+)\{(.*)\} (\S+)$", l.strip())
         if not m or m.group(1) not in lines: continue
         lab = dict(re.findall(r'(\w+)="((?:[^"\\]|\\.)*)"', m.group(2)))
-        if m.group(1).startswith("guest_"):
+        if m.group(1) == "guest_last_success_timestamp_seconds":   # this run's failure keeps the earlier success
+            keep = lab.get("id") not in succeeded and (known is None or lab.get("id") in known)
+        elif m.group(1).startswith("guest_"):
             keep = lab.get("id") not in ids and (known is None or lab.get("id") in known)
+        elif m.group(1).startswith("host_"):
+            keep = not hosts
         else:
             keep = lab.get("run") not in (None, run)
         if keep: lines[m.group(1)].append(l.strip())
