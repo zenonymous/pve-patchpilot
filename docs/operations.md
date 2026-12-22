@@ -166,6 +166,35 @@ discovery, the image preflight and old-image cleanup rely on. A guest using it g
 skipped (the OS update still runs); `doctor` and `discover` say what to install. Containers managed by Quadlet or
 `podman auto-update` are not updated by pve-patchpilot (their systemd units are still health-checked).
 
+## Backup Server and Mail Gateway hosts
+pve-patchpilot also runs on a Proxmox Backup Server 4 or Mail Gateway 9 host: bare metal, or a VM of its own that you
+want treated like a host (a PBS/PMG that runs as a guest on your PVE host is already updated as a guest). There it does
+the host routine only, since there are no guests: the weekly `full-upgrade`, the root snapshot with automatic rollback
+(LVM or ZFS root, as on PVE), the kernel trial, and the check after the reboot. Install it the same way (the `.deb`
+accepts either product) and enable only the host timer:
+
+```bash
+apt install pve-patchpilot      # from the apt repository (README), or ./install.sh
+pve-patchpilot doctor
+pve-patchpilot host --dry-run
+systemctl enable --now pve-patchpilot-host.timer
+```
+
+What differs from a PVE host:
+- **Checked after boot:** Backup Server: `proxmox-backup` and `proxmox-backup-proxy`; Mail Gateway: `pmgproxy`,
+  `pmgdaemon`, `pmgpolicy`, `pmg-smtp-filter` and `postfix`; plus, as everywhere, no new failed units. A service that was
+  already down before the upgrade is reported, but is no reason to roll back.
+- **Reboots wait** on a Backup Server while tasks run (a backup into it, verify, garbage collection, sync), up to
+  `REBOOT_BUSY_WAIT_MIN`, then the reboot moves to the next run. A Mail Gateway reboots right away (mail waits in the
+  sending servers' queues and in its own, which survives the reboot).
+- **Never removed:** a `full-upgrade` that would remove `proxmox-backup-server` / `proxmox-backup` or `pmg-api` /
+  `proxmox-mailgateway` / `postfix` is refused (`PROTECTED_HOST_PKGS`, unless you set your own).
+- **New majors** (PBS 5, PMG 10) are reported with `pbs4to5` / `pmg9to10`, never installed.
+- **Notifications:** there is no PVE notification system, so without `NTFY_URL` or `WEBHOOK_URL` messages go by mail
+  through the local `sendmail` to `MAIL_TO` (default `root`; check where root's mail goes in `/etc/aliases`).
+- Guest commands (`guests`, `rollback`, `discover`, ...) say they don't apply; `guests` exits 0 so a leftover guest timer
+  is harmless.
+
 ## Data checks (CANARIES)
 Counts that must not drop during an update, measured before the update and after the health check passed. A drop of
 more than `CANARY_MAX_DROP_PCT` (5; per check `NAME|SPEC|PCT`), any drop to zero, or a check that worked before and
@@ -209,6 +238,16 @@ where data exists in one place only. `pve-patchpilot restore-drill ID` restores 
 PARTIAL (boots, something missing: listed) or FAIL; then it is destroyed (`--keep` leaves it). It refuses when the
 restore would push the thin pool past `THIN_MAX_DATA_PCT`. `RESTORE_DRILL=1` drills every guest monthly (backups up to
 `RESTORE_DRILL_MAX_GB`) after the stopped-guest run and sends one report.
+
+**Backup gate** (`BACKUP_GATE_DAYS=N`, off by default; globally or per guest in `guests.d/ID.conf`): a guest is only
+updated when it has a backup at most N days old, made by a backup job or by hand (pve-patchpilot's own pre-update
+backups don't count), that did not fail verification on a Proxmox Backup Server. Otherwise it is skipped with a
+notice that says why (no backup, the newest is from DATE, every recent one failed verification); the first run after
+a good backup updates it. `BACKUP_GATE_VERIFIED=1` also requires that backup to have **passed** verification, which
+only a Proxmox Backup Server does (set up a verify job there). `doctor` lists the guests the gate would stop tonight;
+`pve-patchpilot backups` marks verified backups and warns about failed ones. Notify-only guests are not gated (they
+aren't changed). Typical: nightly backups at 01:00, updates at 03:00, `BACKUP_GATE_DAYS=1`.
+Tested against a real Backup Server (4.2, nested): no backup, not verified yet, verified, and damaged backups.
 
 ## Away mode
 `pve-patchpilot away 2026-12-20..2027-01-04` (or `away until 2027-01-04`; the second date is the day you're back):

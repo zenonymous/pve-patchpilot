@@ -1,5 +1,6 @@
 #!/bin/bash
 # pve-patchpilot -- safety-first unattended updates for Proxmox VE: snapshot, update, health-check, roll back.
+# On a Proxmox Backup Server or Mail Gateway host: the host routine only (host, doctor, status, check-config).
 #
 #   pve-patchpilot guests   [--dry-run] [--guest ID]... [--stopped] update guests (nightly / monthly timers)
 #   pve-patchpilot host     [--dry-run] [--post-boot]                  update the PVE host (weekly timer)
@@ -31,6 +32,14 @@ lib=${PP_LIB_DIR:-$(cd "$(dirname "$(readlink -f "$0")")/../lib/pve-patchpilot" 
 [ -r "$lib/common.sh" ] || { echo "pve-patchpilot: library not found (looked in ${lib:-<prefix>/lib/pve-patchpilot})" >&2; exit 1; }
 export PP_LIB_DIR=$lib PP_BIN=${PP_BIN:-$(readlink -f "$0")}
 cmd=${1:-help}; [ $# -gt 0 ] && shift
+# a Proxmox Backup Server or Mail Gateway host has no guests: only the host routine applies there
+if ! command -v pveversion >/dev/null 2>&1 && { command -v proxmox-backup-manager >/dev/null 2>&1 || command -v pmgversion >/dev/null 2>&1; }; then
+    case $cmd in
+        guests) echo "pve-patchpilot: not a Proxmox VE host: no guests to update here (the host routine: pve-patchpilot host)"; exit 0 ;;
+        rollback|inspect|quarantine|space|away|digest|held|approve|snooze|listen|links|history|backups|restore-drill|release-upgrade|discover|init)
+            echo "pve-patchpilot: '$cmd' is about guests; this is not a Proxmox VE host (here: host, doctor, status, check-config)" >&2; exit 2 ;;
+    esac
+fi
 case $cmd in
     guests)          exec bash "$lib/guests.sh" "$@" ;;
     status|rollback|inspect|quarantine|space|away|digest|held|approve|snooze|listen|links|history|backups|restore-drill) exec bash "$lib/guests.sh" "$cmd" "$@" ;;

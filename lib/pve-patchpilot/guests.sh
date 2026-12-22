@@ -77,6 +77,17 @@ notice() { # key text [urgent] -> deduplicated notify-only item; "urgent" ones a
 . "$PP_LIB_DIR/rehearse.sh"
 . "$PP_LIB_DIR/commands.sh"
 
+# backup_gate ID -> rc 0 if ID has a backup to come back to (BACKUP_GATE_DAYS, BACKUP_GATE_VERIFIED), else rc 1;
+# GATE_MSG says which. The backup list is read once per run; a failure to read it blocks (it can't be shown safe).
+backup_gate() {
+    local r="" t=""
+    if [ ! -e "$RUN_DIR/backups.read" ]; then backups_list >"$RUN_DIR/backups.tsv"; : >"$RUN_DIR/backups.read"; fi
+    IFS=$'\t' read -r r t < <(python3 -I "$PP_LIB_DIR/drill.py" gate "$1" "$(date +%s)" "$BACKUP_GATE_DAYS" "${BACKUP_GATE_VERIFIED:-0}" <"$RUN_DIR/backups.tsv")
+    GATE_MSG=${t:-the backup list could not be read}
+    if [ "$r" = pass ]; then log "  backup gate: ok, $GATE_MSG"; return 0; fi
+    log "  backup gate: $GATE_MSG -> not updated"; return 1
+}
+
 # ---------- per-guest ----------
 process_guest() { # id
     local id=$1 name state pm pending sec snap="" base rc=0 out a was_running lock need avail st reason post good
@@ -111,7 +122,15 @@ process_guest() { # id
     if [ "$state" = running ] && [ "$GL" = VM ] && ! g_agent_up "$id"; then
         notice "agent-down:$id" "VM$id $name: guest agent enabled but not responding; VM skipped (install/start qemu-guest-agent)"
         result "$RK=$id name=$name status=skipped reason=agent-not-responding"; return; fi
+    if [ "${BACKUP_GATE_DAYS:-0}" -gt 0 ] && [ "$MODE" != notify ] && ! backup_gate "$id"; then
+        notice "backup-gate:$id" "$GL$id $name: NOT updated, the backup gate is on (BACKUP_GATE_DAYS=$BACKUP_GATE_DAYS$([ "${BACKUP_GATE_VERIFIED:-0}" = 1 ] && echo ", verified")): $GATE_MSG. Check its backup job (pve-patchpilot backups); it is updated on the first run after a good backup"
+        result "$RK=$id name=$name status=skipped reason=\"backup gate: $(tr -d '"\\' <<<"$GATE_MSG")\""; return
+    fi
 
+    if [ "$state" != running ] && lk=$(guest_locked_keys "$id") && [ -n "$lk" ]; then
+        notice "key-locked:$id" "$GL$id $name: not updated: its storage is encrypted and the key is not loaded, so it can't start (zfs load-key $(key_roots <<<"$lk"))"
+        result "$RK=$id name=$name status=skipped reason=key-not-loaded"; return
+    fi
     if [ "$state" != running ]; then
         # notify-only guests are never changed: a stopped one is not trimmed, snapshotted or started
         if [ "$MODE" = notify ]; then

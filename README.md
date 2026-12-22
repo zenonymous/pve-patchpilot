@@ -37,14 +37,16 @@ new major version, edit your `docker-compose.yml`, or delete snapshots and backu
 The full list of what is tested, what should work and what is skipped: [docs/compatibility.md](docs/compatibility.md).
 
 - Proxmox VE 9 (PVE 8 is not supported), single node, or a cluster node in per-node mode ([docs/cluster.md](docs/cluster.md), opt-in), run as root on the host.
+- Also on a Proxmox Backup Server 4 or Mail Gateway 9 host, for the host routine only (weekly upgrade, root snapshot,
+  kernel trial, check after boot): [docs/operations.md](docs/operations.md#backup-server-and-mail-gateway-hosts).
 - Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken (to `VZDUMP_STORAGE`,
   a Proxmox Backup Server storage works) and rollback is manual. Updates are refused when the storage is nearly full:
   thin pool / zpool limits, and `pvesm status` usage for every other storage type.
 - VMs only with the QEMU guest agent enabled and running.
 - Host root snapshot + automatic host rollback: root on LVM (the default ext4/xfs install, free space in the volume
-  group) or on ZFS (the installer's ZFS option: UEFI with systemd-boot managed by `proxmox-boot-tool`, pool below 90 %
-  full). Kernel trial: UEFI, GRUB on `/boot/efi` or systemd-boot via `proxmox-boot-tool`. Not on Btrfs, GRUB under
-  `proxmox-boot-tool` (Secure Boot, legacy BIOS) or an encrypted ZFS root: there the host is updated and checked after
+  group) or on ZFS (the installer's ZFS option, booted through `proxmox-boot-tool`: UEFI or legacy BIOS, pool below
+  90 % full). Kernel trial: UEFI with GRUB on `/boot/efi`, or `proxmox-boot-tool` (systemd-boot or legacy-BIOS GRUB).
+  Not on Btrfs, with Secure Boot on or on an encrypted ZFS root: there the host is updated and checked after
   the reboot, without automatic rollback. Details: [safety model](docs/safety-model.md#the-host).
 - Compose apps: Docker with the compose plugin, or Podman with docker-compose as its compose provider and `podman.socket`
   enabled ([docs/operations.md](docs/operations.md#podman-instead-of-docker)).
