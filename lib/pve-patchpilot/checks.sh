@@ -175,6 +175,13 @@ elif command -v rc-status >/dev/null 2>&1; then
     rc-status -C default 2>/dev/null | awk '$2 == "[" && $3 == "started" { print "svc " $1 }'
 fi
 command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | sed 's/^/ctr /'
+# rootless Podman: each user with lingering, as "ctr USER/NAME"
+if command -v podman >/dev/null 2>&1; then
+    for l in /var/lib/systemd/linger/*; do
+        [ -e "$l" ] || continue; u=${l##*/}; uid=$(id -u "$u" 2>/dev/null) || continue; [ -d "/run/user/$uid" ] || continue
+        (cd / && runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$uid" podman ps --format '{{.Names}}' 2>/dev/null) | sed "s|^|ctr $u/|"
+    done
+fi
 exit 0
 EOS
 )

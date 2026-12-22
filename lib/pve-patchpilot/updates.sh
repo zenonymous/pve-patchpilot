@@ -210,6 +210,30 @@ pihole_state() {
          END{print d ? "outdated" : (n==0 || u) ? "unknown" : "current"}'
 }
 
+# ---- podman-auto[:USER,...]: Podman's own updater (`podman auto-update`), run inside pve-patchpilot's snapshot and health
+# check: Quadlet units with AutoUpdate=registry|local and `podman generate systemd` units with the
+# io.containers.autoupdate label. Rootful (root) and rootless (each user with lingering, or the users named), each user
+# as itself. Podman rolls a unit that doesn't come back to the previous image; that is reported as a failed update, so
+# the guest's snapshot is rolled back like for any other failed app. podman-auto-update.timer, if enabled, updates
+# outside the snapshot: a notice says so (pve-patchpilot doesn't change it).
+# PODAUTO_SH MODE(dry|apply) [USER...] -> "USER<TAB>RC<TAB>TIMER<TAB>JSON<TAB>STDERR" per user (podauto.py's input)
+PODAUTO_SH='mode=$1; shift
+command -v podman >/dev/null 2>&1 || { printf "root\t127\tdisabled\t\tpodman is not installed\n"; exit 0; }
+users="$*"; [ -n "$users" ] || users="root $(ls /var/lib/systemd/linger 2>/dev/null | tr "\n" " ")"
+e=$(mktemp); trap "rm -f $e" EXIT
+for u in $users; do
+    if [ "$u" = root ]; then set -- ; sc=""
+    else
+        uid=$(id -u "$u" 2>/dev/null) || { printf "%s\t1\tdisabled\t\tno such user\n" "$u"; continue; }
+        [ -S "/run/user/$uid/bus" ] || { printf "%s\t1\tdisabled\t\tits systemd user manager is not running (loginctl enable-linger %s)\n" "$u" "$u"; continue; }
+        set -- runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus"; sc=--user
+    fi
+    t=disabled; (cd / && "$@" systemctl $sc is-enabled podman-auto-update.timer) >/dev/null 2>&1 && t=enabled
+    if [ "$mode" = dry ]; then out=$(cd / && "$@" podman auto-update --dry-run --format json 2>"$e"); rc=$?
+    else out=$(cd / && "$@" podman auto-update --format json 2>"$e"); rc=$?; fi
+    printf "%s\t%s\t%s\t%s\t%s\n" "$u" "$rc" "$t" "$(printf "%s" "$out" | tr "\n\t" "  ")" "$(tail -c 8000 "$e" | tr "\n\t" "  ")"
+done'
+
 # app_step id name app phase(plan|apply) -> appends to APP_LOG; rc 1 = failure, rc 2 = notify-only/skip
 APP_LOG=""; APP_CHANGED=0
 app_step() {
@@ -321,6 +345,26 @@ app_step() {
             mkdir -p "$PP_STATE_DIR/helper"; echo "$HR_NEW" >"$PP_STATE_DIR/helper/$id.sha"   # the reviewed baseline for next time
         fi
         APP_LOG+="helper: $inst -> $now; "; APP_CHANGED=1 ;;
+    podman-auto|podman-auto:*)
+        local users="" st n txt k u e
+        [ "$app" = podman-auto ] || users=${app#podman-auto:}
+        out=$(gsh "$id" "$PODAUTO_SH" "$([ "$phase" = plan ] || [ "$DRY_RUN" = 1 ] && echo dry || echo apply)" ${users//,/ } |
+              python3 -I "$PP_LIB_DIR/podauto.py" "$([ "$phase" = plan ] && echo plan || echo apply)") || { APP_LOG+="podman-auto: could not run; "; return 2; }
+        { IFS=$'\t' read -r st n; IFS= read -r txt; } <<<"$out"
+        while IFS=$'\t' read -r k u e; do
+            case $k in
+                timer) notice "podman-timer:$GL$id:$u" "$GL$id $name: podman-auto-update.timer is enabled for $u: it updates those containers outside pve-patchpilot's snapshot and health check. To leave them to pve-patchpilot: $([ "$u" = root ] && echo "systemctl disable --now podman-auto-update.timer" || echo "systemctl --user -M $u@ disable --now podman-auto-update.timer")" ;;
+                err) notice "podman-auto-err:$GL$id:$u" "$GL$id $name: podman-auto: could not ask Podman for $u: ${e:0:400}" ;;
+                nopull) notice "podman-pull:$GL$id:$u" "$GL$id $name: podman-auto: the new image could not be checked or downloaded (registry error, rate limit or network) for $e. Nothing was changed; the next run tries again" ;;
+            esac
+        done < <(tail -n +3 <<<"$out")
+        log "  $txt"
+        APP_LOG+="$txt; "
+        case $st in
+            failed) return 1 ;;
+            updated) APP_CHANGED=1 ;;
+            none) [ "$phase" = apply ] && notice "podman-auto-none:$GL$id" "$GL$id $name: APPS has podman-auto, but no container has an io.containers.autoupdate label (Quadlet: AutoUpdate=registry in the [Container] section)" ;;
+        esac ;;
     pihole)
         out=$(gsh "$id" 'pihole -v' 2>&1); rc=$?
         case $( [ $rc -eq 0 ] && pihole_state <<<"$out" || echo unknown ) in
