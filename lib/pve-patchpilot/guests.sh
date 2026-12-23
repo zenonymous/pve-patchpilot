@@ -42,7 +42,7 @@ result() {
     # per-guest findings of this run (majors.sh, outdated.sh, radar.sh) ride along on the guest's result line
     local kv f n v
     if [[ $line =~ ^(ct|vm)= ]]; then
-        for kv in majors:MAJORS restarted:RESTARTED fixes:FIXES advisories:ADVISORIES eol:EOL sec_held:SEC_HELD os:OS_NOTE; do
+        for kv in majors:MAJORS restarted:RESTARTED fixes:FIXES advisories:ADVISORIES eol:EOL secrepo:SECREPO sec_held:SEC_HELD os:OS_NOTE; do
             f=${kv%%:*}; n=${kv#*:}; v=${!n:-}
             [ -n "$v" ] && [[ $line != *" $f="* ]] && line+=" $f=\"${v//\"/}\""
         done
@@ -95,7 +95,7 @@ process_guest() { # id
     MODE=auto; OS_UPDATE=1; APPS=(); APPS_DEFER=0; CHECKS=(); DOCKER_HEALTH_IGNORE=""; AUTO_ROLLBACK=1; COMPOSE_PREFLIGHT_ACK=""; CANARIES=()
     HELPER_REPO=""; HELPER_VERSION_FILE=""; HELPER_ACK=""   # HELPER_ACK: the token(s) from a review notice (one per set of findings)
     GL=$(g_label "$id"); RK=${GL,,}; APP_FAILED=0; HELD=""; HELD_NAMES=""; SEC_HELD=""
-    PKG_ALLOW_MAJOR=(); MAJORS=""; MAJOR_EXCLUDE=""; MAJOR_TARGETS=""; MAJOR_PIN_ERR=0; RESTARTED=""; ADVISORY_REPOS=(); FIXES=""; ADVISORIES=""; EOL=""; OS_NOTE=""
+    PKG_ALLOW_MAJOR=(); MAJORS=""; MAJOR_EXCLUDE=""; MAJOR_TARGETS=""; MAJOR_PIN_ERR=0; RESTARTED=""; ADVISORY_REPOS=(); FIXES=""; ADVISORIES=""; EOL=""; SECREPO=""; OS_NOTE=""
     if [ -r "$PP_CONF_DIR/guests.d/$id.conf" ] && ! conf_load guest "$PP_CONF_DIR/guests.d/$id.conf"; then
         name=$(g_name "$id")
         while IFS= read -r l; do log "  ERROR: config: $l"; done <<<"$CONF_ERR"
@@ -240,6 +240,7 @@ process_guest() { # id
     [ "$pending" -gt 0 ] && [ "$OS_UPDATE" != 0 ] && radar_os "$id" "$name" "$pm"
     radar_apps "$id" "$name"
     radar_eol "$id" "$name"
+    [ "$pm" = apt-get ] && secrepo_check "$id" "$name"
     if [ "$DRY_RUN" = 1 ] || [ "$MODE" = notify ]; then
         for a in "${APPS[@]}"; do app_step "$id" "$name" "$a" plan; done
         out=$(outdated_report "$id") && [ -n "$out" ] && log "  old code still running: $out ($([ "$MODE" = notify ] && echo "notify-only: left as is" || echo "the real run restarts it, RESTART_OUTDATED=${RESTART_OUTDATED:-auto}"))"
@@ -468,6 +469,7 @@ main() {
     # ---------- end of life: the host's own Proxmox VE and Debian release ----------
     if [ "$STOPPED_RUN" != 1 ] && [ -z "$SEL_GUEST" ]; then
         GL="" radar_eol host "$(hostname)" "$(host_eol_lines)"
+        GL="" secrepo_check host "$(hostname)" "$(sh -c "$SECREPO_SH" 2>/dev/null)"
     fi
     # ---------- broken links: config references to LAN addresses that stopped answering (after the address watch) ----------
     if [ "$DRY_RUN" != 1 ] && [ "$STOPPED_RUN" != 1 ] && [ -z "$SEL_GUEST" ] && [ "${LINK_CHECK:-1}" = 1 ]; then

@@ -94,6 +94,7 @@ TAG_PREFIX=patchpilot       # PVE tags: <prefix>-exclude | -notify | -security |
 APP_MAJOR_GUARD=1
 SECURITY_RADAR=1            # match installed app versions against their published security advisories; notices; fixes skip PIN_MIN_AGE_DAYS
 CVE_LOOKUP=osv              # which CVEs pending OS updates fix: osv (api.osv.dev, source package names + versions only) | off
+SECURITY_REPO_CHECK=1       # Debian/Ubuntu guests and the host: warn when apt has no security repository for the running release
 EOL_RADAR=1                 # OS releases and runtimes (Node.js, PostgreSQL, ...) past or near their end of life (endoflife.date)
 RESTART_OUTDATED=auto       # after an update: restart services that still run replaced code; reboot the guest if PID 1/dbus is affected (auto | units | off)
 VENDOR_MAJOR_GUARD=1        # packages from vendor repositories (Jellyfin, ntfy, Docker, PPAs) stay on their major version; a new major is a notice

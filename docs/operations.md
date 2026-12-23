@@ -128,6 +128,11 @@ Each run checks, per guest:
 - **end of life** (`EOL_RADAR=1`): the guest's OS release and the runtimes found in it (Node.js, PostgreSQL, also inside
   Docker containers, MariaDB, Redis, PHP, Docker Engine), and the host's Proxmox VE and Debian, against endoflife.date.
   Past its end -> a monthly notice; within 90 days -> a notice. The guest's Notes and `doctor` show both.
+- **no security repository** (`SECURITY_REPO_CHECK=1`): a Debian or Ubuntu guest (or the host) whose apt sources have no
+  security repository for the running release looks up to date while it gets no security fixes. Also found: one left at
+  the previous release after an upgrade, and one whose package list was never downloaded. A monthly notice says which
+  line to add; pve-patchpilot never edits apt sources. Testing and sid are not checked. If your security updates come from
+  a mirror under another suite name, set `SECURITY_REPO_CHECK=0` for that guest.
 Downloads are cached in `/var/lib/pve-patchpilot/radar` (a day for advisories and KEV, a week for end-of-life data); with
 no network the cache is used, without a cache the check is skipped.
 
