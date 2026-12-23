@@ -762,9 +762,11 @@ if want docker; then
 
     say "waiting period (IMAGE_MIN_AGE_DAYS): CT $K"
     printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\nIMAGE_MIN_AGE_DAYS=3\n' >"$W/conf/guests.d/$K.conf"
-    pct exec "$K" -- sh -c 'docker tag localhost:5000/ppside:v1 localhost:5000/ppside:latest && docker push -q localhost:5000/ppside:latest >/dev/null'
+    # (built again: the clean-up of old images may have removed ppside:v1)
+    ok  "setup: a new side image in the registry"  "yes" "$(pct exec "$K" -- sh -c 'docker build -q -t localhost:5000/ppside:latest /srv/s1 >/dev/null && docker push -q localhost:5000/ppside:latest >/dev/null && echo yes')"
     run "$K"
     ok  "a new image waits: side stays on v3"      "3 ok" "$(dimg side) $(field "$RES" status)"
+    okm "the result says it was kept"              'kept on current image: side' "$(field "$RES" apps)"
     okm "the log says since when"                  'waiting period: side stays on its current image: the new one \([0-9a-f]{12}\) was first seen 0 day' "$(grep 'waiting period' "$LOGF")"
     # three days later (the state file set back)
     awk -F'\t' -v OFS='\t' '{$5 -= 3 * 86400; $6 -= 3 * 86400; print}' "$W/state/image-wait.tsv" >"$W/iw" && mv "$W/iw" "$W/state/image-wait.tsv"
