@@ -563,13 +563,13 @@ GO
 chmod 755 /root/pp-kuma-n
 EOS
                 local kl kb kp kok=1; kl=$NT_OUT/kuma.log
-                { on 'pve-patchpilot doctor | grep "Uptime Kuma"; echo "== update"; pve-patchpilot guests --guest 9960 2>&1; /root/pp-kuma-n
-                      echo "== rollback"; pve-patchpilot guests --guest 9960 --simulate-health-failure 2>&1; /root/pp-kuma-n'
-                  kb=$(on 'cat /proc/sys/kernel/random/boot_id'); echo "== host"; on 'touch /run/reboot-required; pve-patchpilot host 2>&1'
+                { on 'pve-patchpilot doctor | grep "Uptime Kuma"; echo "#### update"; pve-patchpilot guests --guest 9960 2>&1; /root/pp-kuma-n
+                      echo "#### rollback"; pve-patchpilot guests --guest 9960 --simulate-health-failure 2>&1; /root/pp-kuma-n'
+                  kb=$(on 'cat /proc/sys/kernel/random/boot_id'); echo "#### host"; on 'touch /run/reboot-required; pve-patchpilot host 2>&1'
                   new_boot "$kb" || echo "NO SSH after the reboot"
                   on 'for _ in $(seq 1 90); do journalctl -b -t pve-patchpilot-host | grep -q POSTBOOT && break; sleep 5; done; journalctl -b -t pve-patchpilot-host --no-pager -o cat; /root/pp-kuma-n'
                 } >"$kl" 2>&1 || true
-                part() { sed -n "/^== $1/,/^== /p" "$kl"; }
+                part() { sed -n "/^#### $1/,/^#### /p" "$kl"; }
                 grep -q '✓ Uptime Kuma: login works, 1 monitor' "$kl" || kok=0
                 for kp in update rollback host; do
                     part "$kp" | grep -qE 'maintenance window [0-9]+ open' && part "$kp" | grep -qE 'maintenance window [0-9]+ closed' && part "$kp" | grep -qx 'windows: 0' || { kok=0; echo "-> $kp: not as expected" >>"$kl"; }
