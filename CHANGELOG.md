@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Host updates**
+- New: `HOST_CHECKS`, your own checks of the host, such as "is the NAS mounted?". One that worked before a host update and
+  fails after its reboot rolls the host back, like a Proxmox service that doesn't start.
+
 **Apps**
 - Fixed: a failed Pi-hole update was reported as `updated`. `pihole -up` exits 0 whatever happened, so the versions are
   now read again afterwards: still behind, or no answer, is a failed update (and rolled back).

@@ -68,6 +68,7 @@ doctor_main() {
         echo; doctor_verdict "$N_OK" "$N_WARN" "$N_BAD"; return $?
     fi
     # shellcheck source=/dev/null
+    . "$PP_LIB_DIR/hostchecks.sh"
     . "$PP_LIB_DIR/guests.sh"   # functions + common.sh (config loaded); main() is guarded
     PP_TAG=pve-patchpilot-doctor
     [ "$report" = 1 ] && { doctor_report; return 0; }
@@ -117,6 +118,10 @@ except Exception: print("?")')"
     [ -r "$PP_STATE_DIR/kernel-held" ] && warn "kernel $(cut -d' ' -f1 "$PP_STATE_DIR/kernel-held") failed its trial boot and is held back" "wait for a newer kernel, or remove $PP_STATE_DIR/kernel-held to try it again"
     s=$(services_down | paste -sd' ')
     [ -n "$s" ] && warn "not running: $s (the check after a reboot reports these, but doesn't roll back for a service that was already down)" "systemctl status $s"
+    for s in "${HOST_CHECKS[@]}"; do
+        if hc_one "$s"; then ok "host check: $s"
+        else warn "host check fails: $s${HC_WHY:+ ($HC_WHY)}" "until it passes, it doesn't protect a host update (HOST_CHECKS in pve-patchpilot.conf)"; fi
+    done
     [ -e "$PP_STATE_DIR/host-hold" ] && warn "host updates are on hold: $(cat "$PP_STATE_DIR/host-hold")" "pve-patchpilot host --release-hold"
     if root_unlock_prompt; then warn "host reboots are held: $UNLOCK_WHY" "reboot by hand when you can type it; ROOT_UNLOCK_UNATTENDED=1 if it unlocks by itself. Simpler: an unencrypted root with only the guest data encrypted (docs/safety-model.md)"; fi
     local eds

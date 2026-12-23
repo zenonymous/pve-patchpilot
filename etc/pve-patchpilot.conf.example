@@ -98,6 +98,12 @@ QUARANTINE_DAYS=14          # a version that broke a guest is held back on all g
 HOST_ROOT_SNAPSHOT=1        # snapshot / before a host upgrade; dropped after a good boot
 HOST_SNAP_MIN_GB=2          # skip the snapshot if less is free in the VG (ZFS root: in the pool, also skipped if >= 90 % full)
 HOST_SNAP_MAX_GB=16         # size: min(this, VG free - 1 GB); it only holds the blocks the upgrade changes
+#HOST_CHECKS=(               # your own checks of the host; one that worked before a host update and fails after its reboot -> rollback
+#  "mount:/mnt/nas"          #   something is mounted there and answers
+#  "http://192.0.2.10:8080/health|ok"   "tcp:192.0.2.10:445"   "dns:192.0.2.1:example.org"
+#  'cmd:systemctl is-active --quiet smbd'   # runs on the host as root; exit code 0 = fine
+#)
+HOST_CHECK_WAIT=180         # seconds a failing one gets to recover after the reboot
 HOST_ROLLBACK=1             # failed check after the reboot: merge the snapshot back, reboot, hold host updates
 KERNEL_TRIAL=1              # UEFI, after `pve-patchpilot host --setup-kernel-trial`: boot a new kernel once first (GRUB or systemd-boot)
 

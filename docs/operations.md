@@ -220,6 +220,24 @@ What differs from a PVE host:
 - Guest commands (`guests`, `rollback`, `discover`, ...) say they don't apply; `guests` exits 0 so a leftover guest timer
   is harmless.
 
+## Your own checks of the host (HOST_CHECKS)
+Checks in `pve-patchpilot.conf` that say whether the host still does its job after an update, for example whether the
+NAS is mounted:
+
+    HOST_CHECKS=("mount:/mnt/nas" "tcp:192.0.2.10:445" 'cmd:systemctl is-active --quiet smbd')
+
+Kinds: `mount:/path` (mounted and answering), `http(s)://url|text`, `tcp:host:port`, `dns:server:name`, and `cmd:command`
+(exit code 0 within 30 seconds).
+- They are measured before the update and again after its reboot, once the guests are started. One that worked before and
+  still fails after `HOST_CHECK_WAIT` (180) seconds counts like a Proxmox service that is down: the host is rolled back
+  if it has a root snapshot (`HOST_ROLLBACK=1`), updates go on hold, and you are notified.
+- One that already failed before the update is reported and never causes a rollback.
+- **Choose checks that only this host can break.** A NAS that happens to be off after the reboot looks the same as a
+  broken mount, and rolls the host back.
+- `cmd:` runs as root on the host. It is refused when anyone but root can write the config file or its folder.
+- They are only used around a reboot by pve-patchpilot: an update without a reboot has no check, nor a reboot by hand.
+`pve-patchpilot doctor` runs them all and shows the result.
+
 ## Data checks (CANARIES)
 Counts that must not drop during an update, measured before the update and after the health check passed. A drop of
 more than `CANARY_MAX_DROP_PCT` (5; per check `NAME|SPEC|PCT`), any drop to zero, or a check that worked before and
