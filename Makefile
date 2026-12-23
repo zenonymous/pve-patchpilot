@@ -1,10 +1,10 @@
 # pve-patchpilot -- developer shortcuts. Installing on a PVE host: ./install.sh (see README.md)
 SHELL := /bin/bash
-SCRIPTS := bin/pve-patchpilot lib/pve-patchpilot/*.sh install.sh tools/*.sh tests/run.sh
+SCRIPTS := bin/pve-patchpilot lib/pve-patchpilot/*.sh install.sh tools/*.sh tests/run.sh tests/kuma-test.sh
 
 .PHONY: test lint check release-test deb deb-test e2e install uninstall
 test:
-	bash tests/run.sh
+	bash tests/run.sh tests/kuma-test.sh
 lint:
 	shellcheck -x -S warning -e SC1090,SC1091,SC2034 $(SCRIPTS)
 	python3 -m py_compile lib/pve-patchpilot/*.py

@@ -70,6 +70,7 @@ notice() { # key text [urgent] -> deduplicated notify-only item; "urgent" ones a
 # ---------- the parts of a guest run, one file each (functions and constants) ----------
 . "$PP_LIB_DIR/gexec.sh"
 . "$PP_LIB_DIR/checks.sh"
+. "$PP_LIB_DIR/kuma.sh"
 . "$PP_LIB_DIR/evidence.sh"
 . "$PP_LIB_DIR/updates.sh"
 . "$PP_LIB_DIR/vzdump.sh"
@@ -92,7 +93,7 @@ backup_gate() {
 process_guest() { # id
     local id=$1 name state pm pending sec snap="" base rc=0 out a was_running lock need avail st reason post good
     # per-guest config (subshell: does not leak)
-    MODE=auto; OS_UPDATE=1; APPS=(); APPS_DEFER=0; CHECKS=(); DOCKER_HEALTH_IGNORE=""; AUTO_ROLLBACK=1; COMPOSE_PREFLIGHT_ACK=""; CANARIES=()
+    MODE=auto; OS_UPDATE=1; APPS=(); APPS_DEFER=0; CHECKS=(); DOCKER_HEALTH_IGNORE=""; AUTO_ROLLBACK=1; COMPOSE_PREFLIGHT_ACK=""; CANARIES=(); KUMA_MONITORS=()
     HELPER_REPO=""; HELPER_VERSION_FILE=""; HELPER_ACK=""   # HELPER_ACK: the token(s) from a review notice (one per set of findings)
     GL=$(g_label "$id"); RK=${GL,,}; APP_FAILED=0; HELD=""; HELD_NAMES=""; SEC_HELD=""
     PKG_ALLOW_MAJOR=(); MAJORS=""; MAJOR_EXCLUDE=""; MAJOR_TARGETS=""; MAJOR_PIN_ERR=0; RESTARTED=""; ADVISORY_REPOS=(); FIXES=""; ADVISORIES=""; EOL=""; OS_NOTE=""
@@ -263,6 +264,10 @@ process_guest() { # id
         if rh_prefetch "$id" "$pm"; then rh_on=1; log "  rehearsal: updates downloaded (not installed)"
         else log "  rehearsal skipped: download failed"; fi
     elif [ "${REHEARSE:-0}" = 1 ] && [ "$pending" -gt 0 ]; then log "  rehearsal not possible here (LVM-thin or ZFS, apt/dnf, VMs with a running agent only); updating directly"; fi
+    # always, not only with updates pending: services with old code are restarted on other nights too
+    if [ "$was_running" = 1 ] && [ ${#KUMA_MONITORS[@]} -gt 0 ]; then
+        kuma_start "update of $GL$id $name" "${KUMA_MONITORS[@]}"; echo "$KUMA_WIN" >"$RUN_DIR/kuma.$id"
+    fi
     if [ -z "$snap" ]; then
         trim_guest "$id"
         pools_guard "$id" || { result "$RK=$id name=$name status=failed reason=\"$THIN_MSG\""; return; }
@@ -444,6 +449,7 @@ main() {
 
     for id in "${sel[@]}"; do
         ( process_guest "$id" )
+        [ -e "$RUN_DIR/kuma.$id" ] && kuma_stop "$(cat "$RUN_DIR/kuma.$id")"   # whichever way it ended
         major_pin_remove "$id"
         [ -e "$RUN_DIR/histpending.$id" ] &&
             history_after "$id" "$(grep -E "^(ct|vm)=$id " "$RUN_DIR/results" | tail -n 1 | grep -oE 'status=[a-z-]+' | cut -d= -f2)"
