@@ -6,7 +6,7 @@
 #                                    auto-install ISO (zfs-bios: legacy BIOS, so GRUB managed by proxmox-boot-tool),
 #                                    switch it to the no-subscription repo, upgrade, snapshot `clean-install`
 #   nested-test.sh prepare           copy THIS checkout into it, install, add test guests, snapshot `prepared`
-#   nested-test.sh run SUITE...      unit | host | hostrun | enc | byhand | e2e:SCENARIOS (e.g. e2e:debian,rehearse);
+#   nested-test.sh run SUITE...      unit | host | hostrun | enc | kuma | byhand | e2e:SCENARIOS (e.g. e2e:debian,rehearse);
 #                                    reports in NT_OUT.
 #                                    hostrun: a real `pve-patchpilot host` (no reboot), doctor without ✗, a test mail on
 #                                    Backup Server / Mail Gateway hosts. Guest suites are skipped on those.
@@ -453,7 +453,7 @@ run() {
     guard; local s rc=0 prod; prod=$(prod_on)
     on 'cd /root/pve-patchpilot && git log --oneline -1' >"$NT_OUT/commit.txt" || true
     for s in "$@"; do
-        if [ "$prod" != pve ] && [[ $s == e2e:* || $s == enc || $s == byhand ]]; then result "$s" "skipped: no guests on a $prod host"; continue; fi
+        if [ "$prod" != pve ] && [[ $s == e2e:* || $s == enc || $s == kuma || $s == byhand ]]; then result "$s" "skipped: no guests on a $prod host"; continue; fi
         case $s in
             hostrun)
                 # a real host run (without the reboot: the self-tests cover that), then doctor, then (no PVE
@@ -524,6 +524,59 @@ EOS
                 host_test enc-root-snapshot "/root/pp-enc-go pve-patchpilot host --test-root-snapshot all" /var/lib/pve-patchpilot/host-test-report.txt || rc=1
                 on 'grep -q "enc guest running before: yes" /var/lib/vz/enc-root-snapshot.log' || { result enc-root-snapshot-guest "FAILED: the guest was not running before the test"; rc=1; }
                 on 'echo pp-nested-passphrase | zfs load-key rpool/pp-enc 2>/dev/null; pct stop 9950 >/dev/null 2>&1; pct destroy 9950 --purge >/dev/null 2>&1; pvesm remove pp-enc; zfs destroy -r rpool/pp-enc; rm -f /root/pp-enc-go' >/dev/null 2>&1 || true ;;
+            kuma)
+                # Uptime Kuma in a guest of this host: windows around that guest's own update, a forced rollback and the
+                # host's reboot (Kuma goes down and comes back each time)
+                snap pre-kuma "before kuma"
+                if ! on 'bash -s' >"$NT_OUT/kuma-setup.log" 2>&1 <<'EOS'; then result kuma "FAILED: setup (log: $NT_OUT/kuma-setup.log)"; rc=1; continue; fi
+set -ex
+t=$(pveam list local | awk 'NR > 1 && /debian-13-standard/ {print $1}' | head -n 1)
+if [ -z "$t" ]; then pveam update >/dev/null; n=$(pveam available --section system | awk '{print $2}' | grep '^debian-13-standard' | sort -V | tail -n 1); pveam download local "$n" >/dev/null; t=local:vztmpl/$n; fi
+st=$(pvesm status --content rootdir | awk 'NR > 1 && $1 ~ /^local-(lvm|zfs)$/ {print $1; exit}')
+pct create 9960 "$t" --hostname pp-kuma --rootfs "$st:8" --memory 1536 --cores 2 --unprivileged 1 --features nesting=1 --net0 name=eth0,bridge=vmbr1,ip=dhcp --onboot 1 >/dev/null
+pct start 9960; for _ in $(seq 1 30); do pct exec 9960 -- sh -c 'ip -4 route | grep -q default' && break; sleep 2; done
+pct exec 9960 -- sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get -qq update && apt-get -qq install -y docker.io >/dev/null 2>&1
+    for i in 1 2 3; do docker pull -q louislam/uptime-kuma:2 && break; sleep 20; done
+    docker run -d --name kuma --restart=always -p 3001:3001 -e UPTIME_KUMA_DB_TYPE=sqlite -v kuma:/app/data louislam/uptime-kuma:2'
+ip=$(pct exec 9960 -- ip -4 -o addr show eth0 | awk '{sub("/.*", "", $4); print $4; exit}')
+for _ in $(seq 1 60); do curl -fs "http://$ip:3001/socket.io/?EIO=4&transport=polling" | grep -q '^0{' && break; sleep 3; done
+python3 -I - "http://$ip:3001" <<'PY'
+import sys; sys.path.insert(0, "/root/pve-patchpilot/lib/pve-patchpilot"); import kuma
+k = kuma.Kuma(sys.argv[1], 60); k.call("setup", "admin", "Pp-nested-1"); k.login("admin", "Pp-nested-1", "")
+k.call("add", {"name": "Homelab", "type": "port", "hostname": "127.0.0.1", "port": 3001, "interval": 20, "retryInterval": 20, "resendInterval": 0, "maxretries": 0, "timeout": 10,
+    "parent": None, "notificationIDList": {}, "accepted_statuscodes": ["200-299"], "conditions": [], "maxredirects": 10, "active": True, "kafkaProducerBrokers": [],
+    "kafkaProducerSaslOptions": {}, "rabbitmqNodes": []})
+PY
+cp -a /etc/pve-patchpilot/pve-patchpilot.conf /root/pp-kuma-keep
+printf "KUMA_URL=http://%s:3001\nKUMA_USER=admin\nKUMA_PASSWORD=Pp-nested-1\nKUMA_HOST_MONITORS=(Homelab)\nHOST_REBOOT=1\n" "$ip" >>/etc/pve-patchpilot/pve-patchpilot.conf
+printf 'BISECT=0\nKUMA_MONITORS=(Homelab)\n' >/etc/pve-patchpilot/guests.d/9960.conf
+cat >/root/pp-kuma-n <<'GO'
+#!/bin/bash
+# how many windows does Kuma have? (once it answers)
+. /root/pve-patchpilot/lib/pve-patchpilot/common.sh
+export PP_KUMA_URL=$KUMA_URL
+for _ in $(seq 1 30); do
+    n=$(python3 -I -c 'import os, sys; sys.path.insert(0, "/root/pve-patchpilot/lib/pve-patchpilot"); import kuma
+k = kuma.Kuma(os.environ["PP_KUMA_URL"]); k.login("admin", "Pp-nested-1", ""); print(len(k.wait("maintenanceList")))' 2>/dev/null) && break; sleep 5
+done; echo "windows: $n"
+GO
+chmod 755 /root/pp-kuma-n
+EOS
+                local kl kb kp kok=1; kl=$NT_OUT/kuma.log
+                { on 'pve-patchpilot doctor | grep "Uptime Kuma"; echo "== update"; pve-patchpilot guests --guest 9960 2>&1; /root/pp-kuma-n
+                      echo "== rollback"; pve-patchpilot guests --guest 9960 --simulate-health-failure 2>&1; /root/pp-kuma-n'
+                  kb=$(on 'cat /proc/sys/kernel/random/boot_id'); echo "== host"; on 'touch /run/reboot-required; pve-patchpilot host 2>&1'
+                  new_boot "$kb" || echo "NO SSH after the reboot"
+                  on 'for _ in $(seq 1 90); do journalctl -b -t pve-patchpilot-host | grep -q POSTBOOT && break; sleep 5; done; journalctl -b -t pve-patchpilot-host --no-pager -o cat; /root/pp-kuma-n'
+                } >"$kl" 2>&1 || true
+                part() { sed -n "/^== $1/,/^== /p" "$kl"; }
+                grep -q '✓ Uptime Kuma: login works, 1 monitor' "$kl" || kok=0
+                for kp in update rollback host; do
+                    part "$kp" | grep -qE 'maintenance window [0-9]+ open' && part "$kp" | grep -qE 'maintenance window [0-9]+ closed' && part "$kp" | grep -qx 'windows: 0' || { kok=0; echo "-> $kp: not as expected" >>"$kl"; }
+                done
+                part update | grep -qE 'RESULT .*status=(updated|ok)' && part rollback | grep -q 'status=rolled-back' && part host | grep -q 'POSTBOOT ok' || kok=0
+                if [ "$kok" = 1 ]; then result kuma "passed (guest update, forced rollback, host reboot: each window opened and closed)"; else result kuma "FAILED (log: $kl)"; rc=1; fi
+                on 'pct stop 9960; pct destroy 9960 --purge; mv /root/pp-kuma-keep /etc/pve-patchpilot/pve-patchpilot.conf; rm -f /etc/pve-patchpilot/guests.d/9960.conf /root/pp-kuma-n' >/dev/null 2>&1 || true ;;
             byhand)
                 # HOST_REBOOT=0 with the kernel trial set up: on the older kernel, as its saved default, a host run must make
                 # the newest kernel the default, so that a plain reboot boots it
