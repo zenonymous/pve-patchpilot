@@ -141,6 +141,21 @@ A held service gets one notice with the reason and how to accept it (`pve-patchp
 `COMPOSE_PREFLIGHT_ACK="svc@<image-id>"` in `guests.d/ID.conf`); fixing the compose file (e.g. a healthcheck that works
 with the new image) also clears it.
 
+## A waiting period for Docker images
+Tags such as `latest` get a new image as soon as it is published, broken ones too. With `IMAGE_MIN_AGE_DAYS=3` (globally or
+per guest; 0 = off, the default) a service of a `compose:` app keeps its current image until the new one was first seen 3
+days ago.
+- The image must stay the same that long: a corrected image that replaces it starts the wait again. A tag that changes all
+  the time is updated after 14 days at the latest.
+- The age counts from the first run that saw the image, not from the date inside it (often missing or fixed).
+- Services of one project that use different images may be updated on different nights.
+- **Security fixes in images wait too.** Keep it short, and set 0 for apps that are open to the internet.
+- To update one app now: `docker compose up -d` in its folder; the new image is already downloaded. For the same reason
+  any `docker compose up -d` by hand ends the wait.
+- Pinned apps (`pin:`, `immich:`) have `PIN_MIN_AGE_DAYS` for their releases; the other images in their project follow this
+  setting. Podman's own updater (`podman-auto`) has no waiting period.
+- With `REHEARSE=1`, only the OS update is rehearsed while this is on.
+
 ## Podman instead of Docker
 
 Compose apps (`compose:`, `pin:`, `immich:`) also work in guests that run **Podman** (rootful) instead of Docker. The

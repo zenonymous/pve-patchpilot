@@ -1589,6 +1589,18 @@ rm -rf "$CU"
 
 echo "== docker image preflight (imgcheck.py)"
 IC="python3 -I $LIB/imgcheck.py"
+IWS=$(mktemp -u); D=86400
+iw() { printf '%s\n' "${@:3}" | $IC wait "$IWS" "${G:-100}" /srv/app "$1" "$2" | paste -sd'|'; }
+eq "image wait: a new image waits; an unchanged service doesn't" "app bbb 0 0" "$(iw 3 $((100*D)) 'app sha256:bbb sha256:aaa' 'db sha256:x sha256:x')"
+eq "image wait: other guest, same project folder: its own clock" "app bbb 0 0" "$(G=101 iw 3 $((102*D)) 'app sha256:bbb sha256:aaa')"
+eq "image wait: day 2 still waits; replaced on day 2 -> the wait starts again; day 5 goes in" "app bbb 2 2|app ccc 0 2|app ccc 2 4|" \
+   "$(iw 3 $((102*D)) 'app sha256:bbb sha256:aaa')|$(iw 3 $((102*D)) 'app sha256:ccc sha256:aaa')|$(iw 3 $((104*D)) 'app sha256:ccc sha256:aaa')|$(iw 3 $((105*D)) 'app sha256:ccc sha256:aaa')"
+eq "image wait: installed -> forgotten; the other guest's row stays" "1" "$(iw 3 $((106*D)) 'app sha256:ccc sha256:ccc' >/dev/null; wc -l <"$IWS")"
+eq "image wait: a run a few minutes early still counts as N days" "app d 0 0|" "$(iw 3 $((200*D)) 'app d c')|$(iw 3 $((203*D - 1200)) 'app d c')"
+iw 3 $((206*D)) 'app c c' >/dev/null
+eq "image wait: a tag that changes every day goes in after 14 days" "14" "$(n=0; for i in $(seq 0 20); do [ -n "$(iw 3 $(((300+i)*D)) "app new$i c")" ] || break; n=$((n+1)); done; echo $n)"
+eq "image wait: the clock set back, a damaged state file: starts again" "app e 0 0|app e 0 0" "$(iw 3 $((400*D)) 'app e c' >/dev/null; iw 3 $((390*D)) 'app e c')|$(echo garbage >"$IWS"; iw 3 $((400*D)) 'app e c')"
+rm -f "$IWS"
 PW=$(mktemp -d)
 pf_setup() { # compose-json old-config-json new-config-json files-lines
     printf '%s' "$1" >"$PW/config.json"
