@@ -533,7 +533,7 @@ EOS
 set -ex
 pve-patchpilot host --setup-kernel-trial --yes
 old=$(ls /boot/vmlinuz-*-pve | sed 's|.*/vmlinuz-||' | sort -V | head -n 1); st=/var/lib/pve-patchpilot/kernel-trial.conf
-if grep -q sdboot "$st"; then
+if grep -qE "sdboot|pbtgrub" "$st"; then   # proxmox-boot-tool keeps the default kernel (legacy BIOS too)
     proxmox-boot-tool kernel pin "$old"; proxmox-boot-tool refresh
     sed -i '/^OWN_PIN=/d' "$st"; echo "OWN_PIN='$old'" >>"$st"
 else
