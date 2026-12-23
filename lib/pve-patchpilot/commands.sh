@@ -146,7 +146,7 @@ rollback_plan() {
     return 0
 }
 cmd_rollback() {
-    local id="" target="" yes=0 pts=() p kind="" t=0 state name run st tags ans line
+    local id="" target="" yes=0 pts=() p kind="" t=0 state name run st tags ans line own=1
     while [ $# -gt 0 ]; do
         case $1 in
             --yes|-y) yes=1 ;;
@@ -170,7 +170,7 @@ cmd_rollback() {
             if [[ $target == *:backup/* ]]; then kind=backup
             elif snapshot_names "$id" | grep -qFx -- "$target"; then kind=snapshot
             else die "$target is not a snapshot or backup of $GL$id (see: pve-patchpilot status)"; fi
-            log "note: $target was not made by pve-patchpilot"
+            log "note: $target was not made by pve-patchpilot"; own=0
         fi
     fi
     if [ "$kind" = snapshot ]; then   # ZFS rolls a volume back to its newest snapshot only: say so before PVE fails
@@ -194,6 +194,10 @@ cmd_rollback() {
     echo "  everything written to $GL$id since then is lost, including app data (uploads, databases)."
     [ "$kind" = backup ] && echo "  a restore replaces the whole disk: all snapshots of $GL$id are deleted too."
     echo "  commands:"; rollback_plan "$id" "$kind" "$target" "$run" "$st" | sed 's/^/    /'
+    # our restore points are made after PRE_UPDATE (hooks.sh): what it switched off is off again
+    PRE_UPDATE=""; POST_UPDATE=""
+    if [ -r "$PP_CONF_DIR/guests.d/$id.conf" ]; then conf_load guest "$PP_CONF_DIR/guests.d/$id.conf" || log "WARN: config error, POST_UPDATE not run: $CONF_ERR"; fi
+    [ "$own" = 1 ] && [ "$run" = 1 ] && [ -n "$POST_UPDATE" ] && echo "    then, inside the guest: its POST_UPDATE command" || POST_UPDATE=""
     [ "$DRY_RUN" = 1 ] && { echo "  (dry-run: nothing done)"; return 0; }
     if [ "$yes" != 1 ]; then
         [ -t 0 ] || die "no terminal to confirm on; add --yes"
@@ -207,6 +211,7 @@ cmd_rollback() {
         # shellcheck disable=SC2086
         lvm_quiet $line 9>&- || { log "ERROR: '$line' failed; $GL$id may need attention"; return 1; }
     done < <(rollback_plan "$id" "$kind" "$target" "$run" "$st")
+    if [ -n "$POST_UPDATE" ]; then wait_booted "$id" || true; HOOK_OPEN=1; hook_post "$id" quiet; fi
     log "manual rollback done: $GL$id is now $(g_status "$id")"
     gui_update "$id" "$RK=$id name=$name status=rolled-back reason=\"rolled back by hand to $target\""
     tags=$(g_cfg "$id" | sed -n 's/^tags: //p')
