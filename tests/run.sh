@@ -962,7 +962,7 @@ eq "run_notify: away -> collected only"                   "AWAY result AWAY noti
 NT() { # mode(ok|noattach|down) -> calls
     ( C=$(mktemp); NTFY_URL=http://ntfy.test/t; NTFY_TOKEN=""; NOTIFY_ATTACH=1; log() { echo "LOG $*" >>"$C"; }
       curl() { local a="$*"; case $MODE in ok) ;; noattach) [[ $a == *" -T "* ]] && { echo "CURL-T-FAIL" >>"$C"; return 22; } ;; down) echo "CURL-FAIL" >>"$C"; return 7 ;; esac
-               [[ $a == *" -T "* ]] && echo "UPLOAD ${a##*\?}" >>"$C" || echo "PLAIN" >>"$C"; return 0; }
+               [[ $a == *" -T "* ]] && echo "UPLOAD ${a##*\?}" >>"$C" || { cat >/dev/null; echo "PLAIN" >>"$C"; }; return 0; }   # (read the body, as curl does: else printf may get SIGPIPE)
       MODE=$1; f=$(mktemp); echo evidence >"$f"
       notify_ntfy "Title" high warning "line1
 line2" "$f"; echo "rc=$?" >>"$C"; cat "$C"; rm -f "$C" "$f" ) }
