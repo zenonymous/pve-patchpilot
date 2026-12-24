@@ -884,7 +884,7 @@ if away_active; then   # away mode: no host upgrades or reboots while nobody is 
     ping_send "${PING_URL_HOST:-}" success "$PT host: paused (away mode until $AWAY_TO)"
     exit 0
 fi
-body=""; prio=low; tags=white_check_mark; title="$PT host: no updates"; rc=0
+body=""; prio=low; tags=white_check_mark; title="$PT host: no updates"; rc=0; stale=0
 APT_OPTS=(-q -y -o Dpkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 export DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none
 
@@ -899,10 +899,26 @@ if [ ${#HOST_CHECKS[@]} -gt 0 ]; then
     [ -n "$hc_now" ] && body+="host check(s) already failing before the update (not counted after a reboot): $(paste -sd';' <<<"$hc_now")"$'\n'
 fi
 ping_send "$PING_URL_HOST" start "pve-patchpilot host started"
-if ! apt-get -q update >/dev/null; then
-    rc=1; body+="apt-get update FAILED"$'\n'
+# apt_lists -> apt-get update, up to 3 times a minute apart (the next host run is a week away). rc 0: every list is fresh;
+# 1: some are not (LISTS_WHY), although apt-get itself exits 0 when a server can't be reached; 2: apt-get failed
+apt_lists() {
+    local try out rc
+    for try in 1 2 3; do
+        out=$(apt-get -qq update 2>&1 >/dev/null); rc=$?
+        [ -n "$out" ] && printf '%s\n' "$out"
+        LISTS_WHY=$(grep -E '^(E: |W: Failed to fetch)' <<<"$out" | cut -c4- | short_error)
+        [ "$rc" = 0 ] && [ -z "$LISTS_WHY" ] && return 0
+        [ "$try" = 3 ] || { log "package lists not refreshed: ${LISTS_WHY:-apt-get exited $rc}; trying again in a minute"; sleep "${APT_LISTS_PAUSE:-60}"; }
+    done
+    [ "$rc" = 0 ] && return 1; return 2
+}
+apt_lists; case $? in
+    1) stale=1; body+="Updates may be missing: the package lists could not all be refreshed (3 tries): $LISTS_WHY"$'\n'"Look again by hand: pve-patchpilot host --dry-run"$'\n' ;;
+    2) rc=1; body+="apt-get update FAILED: ${LISTS_WHY:-see the log}"$'\n' ;;
+esac
+if ! sim=$(apt-get -s full-upgrade 2>&1); then   # broken dependencies, an interrupted dpkg
+    rc=1; body+="apt can't work out the updates: $(grep '^E: ' <<<"$sim" | cut -c4- | short_error)"$'\n'
 fi
-sim=$(apt-get -s full-upgrade 2>/dev/null)
 pkgs=$(awk '/^Inst /{print $2}' <<<"$sim")
 npk=$(grep -c . <<<"$pkgs")
 nsec=$(awk "$AWK_APT_COUNT" <<<"$sim" | awk '{print $2}')
@@ -980,6 +996,10 @@ fi
 # ---------- summary + reboot ----------
 if [ $rc -ne 0 ]; then title="$PT host: update FAILED"; prio=high; tags=rotating_light
 elif [ "$npk" -gt 0 ]; then title="$PT host: $npk package(s) $([ "$DRY_RUN" = 1 ] && echo pending || echo upgraded)"; prio=default; tags=package; fi
+if [ "$stale" = 1 ] && [ "$rc" = 0 ]; then   # nothing found is not the same as nothing there
+    prio=default; tags=warning
+    if [ "$npk" -gt 0 ]; then title+=", more may be missing"; else title="$PT host: could not look for updates"; fi
+fi
 
 do_reboot=0
 if [ "$need_reboot" = 1 ]; then
