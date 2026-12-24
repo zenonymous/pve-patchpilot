@@ -138,8 +138,11 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `HOST_SNAP_MIN_GB` | 2 | No root snapshot if less than this is free (volume group, or ZFS pool) |
 | `HOST_SNAP_MAX_GB` | 16 | LVM: largest size of the root snapshot |
 | `KERNEL_TRIAL` | 1 | Boot a new kernel once before it becomes the default; only after `host --setup-kernel-trial` |
+| `HOST_CHECKS` | | Your own checks of the host after its reboot; one that worked before and fails now counts as a failed update |
+| `HOST_CHECK_WAIT` | 180 | Seconds those checks get to succeed |
 | `STORAGE_MAX_PCT` | 92 | Storage other than LVM-thin and ZFS: no update above this use |
 | `STORAGE_WARN_PCT` | 85 | The same storage: warn above this use |
+| `IMAGE_MIN_AGE_DAYS` * | 0 | Install a new Docker image only after it stayed the same for this many days (0 = right away) |
 | `REHEARSE` * | 0 | Try each apt/dnf update on an offline clone first (LVM-thin or ZFS) |
 | `HELPER_REVIEW` * | 1 | Review what changed in the community scripts before a helper app runs a newer commit |
 | `KEEP_FAILED_STATE` * | 1 | Failed update: snapshot the broken state before rolling back (LVM-thin only) |
@@ -154,6 +157,10 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `BISECT_MAX_MINUTES` * | 60 | Limit: minutes |
 | `BISECT_MAX_CULPRITS` * | 2 | Limit: packages held back at most |
 | `QUARANTINE_DAYS` | 14 | How long a package version that broke a guest is held back |
+| `KUMA_URL` | | Uptime Kuma's address, for maintenance windows during updates |
+| `KUMA_USER`, `KUMA_PASSWORD`, `KUMA_TOKEN` | | Its login |
+| `KUMA_HOST_MONITORS` | | Monitors or groups in maintenance while the host reboots |
+| `KUMA_WINDOW_MIN` | 120 | A window ends by itself after this many minutes |
 | `METRICS_FILE` | auto | Prometheus textfile; `auto` = in node-exporter's folder if that exists, empty = off |
 
 Older names that still work: `KUMA_PUSH_URL` (now `PING_URL`) and `IMMICH_MIN_AGE_DAYS` (now `PIN_MIN_AGE_DAYS`).
