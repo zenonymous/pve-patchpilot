@@ -42,6 +42,7 @@ else
     MTIME=$(git log -1 --format=%ct "$TAG")
     grep -qE "^## $VERSION( |\$)" CHANGELOG.md || die "CHANGELOG.md has no '## $VERSION' section"
     grep -qE "^## $VERSION .*unreleased" CHANGELOG.md && die "CHANGELOG.md still marks $VERSION as unreleased"
+    [ -z "$(git ls-tree --name-only "$TAG" changelog.d/)" ] || die "changelog.d/ still has entries: run tools/changelog.py release $VERSION, commit, and tag that"
     echo "building $NAME from tag $TAG ($(git rev-parse --short "$TAG^{commit}"))"
 fi
 
