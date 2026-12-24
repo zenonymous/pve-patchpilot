@@ -130,7 +130,7 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   space in its volume group, `/boot` not a separate partition: a rollback of `/` would leave the new kernel there
   without its modules): before the upgrade, `/` is snapshotted (`pve/pp-root-snap`, min(16 GB, free - 1 GB)) and the
   EFI partition is backed up. No reboot needed: the snapshot is dropped right after the upgrade. Reboot: the check after
-  boot (kernel, PVE services, guests started, *new* failed units) decides:
+  boot (kernel, PVE services, guests started, *new* failed units, your own `HOST_CHECKS`) decides:
   - fine: the snapshot is dropped;
   - failed (`HOST_ROLLBACK=1`): the EFI partition is restored, the failed boot's journal is saved to the EFI partition,
     the snapshot is merged back and the host reboots into its pre-update state. Then host updates are **on hold**

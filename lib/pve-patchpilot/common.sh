@@ -131,6 +131,8 @@ QUARANTINE_DAYS=14          # a package version that broke a guest is held back 
 HOST_ROOT_SNAPSHOT=1        # before a host upgrade: snapshot of / (LVM with free space in its VG, or ZFS root + systemd-boot); dropped after a good boot
 HOST_SNAP_MIN_GB=2          # skip the snapshot if less than this is free in the VG (ZFS: in the pool, which must also be < 90 % full)
 HOST_SNAP_MAX_GB=16         # snapshot size: min(this, VG free - 1 GB); it only has to hold the blocks the upgrade changes
+HOST_CHECKS=()              # your own checks of the host: worked before a host update, fails after its reboot -> rollback (hostchecks.sh)
+HOST_CHECK_WAIT=180         # seconds a failing one gets to recover after the reboot
 HOST_ROLLBACK=1             # post-boot check failed and a valid root snapshot exists: merge it back and reboot (then: hold)
 HELPER_REVIEW=1             # helper apps: review what changed in the community scripts before running a newer commit
 METRICS_FILE=auto           # Prometheus textfile: auto = /var/lib/prometheus/node-exporter/pve-patchpilot.prom if that dir exists; "" = off
