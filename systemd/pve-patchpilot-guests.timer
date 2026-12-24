@@ -1,5 +1,6 @@
 [Unit]
 Description=pve-patchpilot: nightly guest updates
+Wants=pve-patchpilot-second-check.timer
 
 [Timer]
 OnCalendar=*-*-* 03:30

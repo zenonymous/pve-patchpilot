@@ -1,0 +1,11 @@
+[Unit]
+Description=pve-patchpilot: second look at updated guests (it only looks, and reports what is wrong)
+After=network-online.target pve-guests.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pve-patchpilot second-check
+SyslogIdentifier=pve-patchpilot-guests
+TimeoutStartSec=3h
+Nice=5

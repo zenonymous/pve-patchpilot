@@ -7,7 +7,8 @@ Code: `bin/pve-patchpilot` (dispatcher) runs `lib/pve-patchpilot/guests.sh` (the
 `host.sh` and `discover.sh`; all source `common.sh` (defaults, config loading, notifications, locking, pool guards).
 `guests.sh` sources one file per part of a guest run: `gexec.sh` (commands in guests, the Podman shim), `checks.sh`
 (health, data canaries, fingerprint), `evidence.sh` (evidence, Notes status), `updates.sh` (OS and app updates),
-`vzdump.sh`, `bisect.sh`, `rehearse.sh`, and `commands.sh` (status, rollback, inspect, quarantine). `pinplan.py` decides
+`vzdump.sh`, `bisect.sh`, `rehearse.sh`, `secondcheck.sh` (the look some hours later), and `commands.sh` (status, rollback,
+inspect, quarantine). `pinplan.py` decides
 version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for `discover`.
 
 ## Guest pipeline (`process_guest`, runs in a subshell per guest)
@@ -85,6 +86,15 @@ version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for 
     `/var/lib/pve-patchpilot/guests/<id>.json`. Ping: `PING_URL` (nightly) / `PING_URL_STOPPED` (monthly), start + success|fail.
     Exit 1 on any failure.
 
+13. Hours later, `second-check` (its own timer and process, `secondcheck.sh`). Right before each update `second_before` takes a
+    sample in the guest (`SECOND_SAMPLE_SH`: memory without file cache, `oom_kill`, `NRestarts` of all services, Docker's
+    restart counts, disks); after a run that ended `updated` with the guest running, `second_note` takes another and keeps
+    both in `PP_STATE_DIR/second/<id>/`, with the failed units, the fingerprint (only items that were there before the
+    update as well) and the data counts. `second_guest` looks at each update that is at least 2 hours old, once: first the task log
+    (rolled back, restored or stopped by someone: skipped), then `health_wait` against that state, then
+    `secondcheck.py compare` on the samples and, for containers, on Proxmox's memory history of the last day (`rrddata`).
+    `result.json` keeps the outcome (`ok|problem|skipped`); all problems of a run go into one notification.
+
 Ordering (`order_guests`): ascending, then guests tagged `patchpilot-last`, then `ORDER_LAST` in that order. The token
 `dns` in ORDER_LAST expands to `dns_guests` (guests whose static `net*: ip=` or, for DHCP, `lxc-info -i` address is a
 nameserver in /etc/resolv.conf).
@@ -149,6 +159,7 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `TAG_STATUS` * | 1 | Tag guests whose last update failed or was rolled back |
 | `FINGERPRINT` * | 1 | Ports, services, containers and web pages that worked before an update must work after it, or it counts as failed |
 | `FINGERPRINT_IGNORE` * | | What that comparison leaves out (`kind:name` patterns) |
+| `SECOND_CHECK` * | 1 | Look at updated guests once more, hours later: crash loops, memory, disks. It only reports |
 | `BISECT` * | 1 | After a rollback, find the package that broke the guest and install the rest |
 | `BISECT_MAX_ROUNDS` * | 20 | Limit of that search: rounds |
 | `BISECT_MAX_MINUTES` * | 60 | Limit: minutes |

@@ -106,6 +106,11 @@ Not rehearsed: helper-script apps (they download during the update), stopped gue
 Then: `pct/qm rollback` to the pre-update snapshot, the guest is started again if it was running, and checked again.
 The notification says `ROLLED BACK` with the reason and where the evidence is. The snapshot is kept.
 
+**Hours later**, at 09:30, each guest updated that night is looked at once more (`SECOND_CHECK=1`): is all of that still so,
+does a service keep crashing, does memory or a disk run full? That check never changes anything. It reports, with the
+command to roll back, because by then only you can weigh the update against the data written since. Up to that moment a
+problem of this kind goes unnoticed, and afterwards the decision is yours.
+
 **What a rollback loses:** everything written to the guest since the snapshot, which is minutes in an unattended run, but
 includes app data: uploads, database writes, logs. If a guest holds data that must never be lost, put that data on a
 storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=notify` for it.

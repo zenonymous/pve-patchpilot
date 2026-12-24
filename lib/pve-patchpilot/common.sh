@@ -115,6 +115,7 @@ NEXT_DEBIAN_CODENAME=""     # "" = derived from the host's codename (next_debian
 ALLOW_CLUSTER=0             # 1 (or --allow-cluster): run on a cluster node, per node (see docs/cluster.md)
 CLUSTER_LOCK_WAIT_MIN=90    # cluster: how long a node that needs a reboot waits while another node holds the reboot lock
 CLUSTER_LOCK_MAX_H=6        # cluster: a reboot lock older than this is taken over (its node never came back to free it)
+SECOND_CHECK=1              # look at updated guests once more, hours later (secondcheck.sh): crash loops, memory, disks; only reports
 FINGERPRINT=1               # zero-config health: ports/services/containers/web that worked before must work after
 FINGERPRINT_IGNORE=""       # e.g. "port:8080 svc:foo* ctr:bar" (kind:name patterns)
 KEEP_FAILED_STATE=1         # on a failed update, snapshot the broken state before rolling back (LVM-thin only)
