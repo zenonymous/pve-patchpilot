@@ -139,7 +139,7 @@ EOS
     fi
     if [ "$p" = nofetch ]; then
         grep -q "SUMMARY .*: $n package(s) could not be downloaded\$" "$f-run.log" || bad+=("the summary says: $(grep -o 'SUMMARY .*' "$f-run.log" | tail -n 1)")
-        on 'tail -n 1 /var/lib/vz/pp-notify.log' >"$f-notify.txt" || true
+        on 'grep . /var/lib/vz/pp-notify.log | tail -n 1' >"$f-notify.txt" || true
         grep -q 'NOT installed: they could not be downloaded (3 tries): Failed to fetch file:' "$f-notify.txt" || bad+=("no message with the reason")
         [ "$(on 'cat /proc/sys/kernel/random/boot_id')" = "$b" ] || bad+=("it rebooted")
         w=$(on 'cat /var/lib/pve-patchpilot/host-hold 2>/dev/null; ls -d /var/lib/pve-patchpilot/host-snapshot.info 2>/dev/null; lvs --noheadings -o lv_name 2>/dev/null | grep pp-root-snap; zfs list -H -t snapshot -o name 2>/dev/null | grep pve-patchpilot-pre-update; true') || w="no answer"
