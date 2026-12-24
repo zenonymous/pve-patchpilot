@@ -39,6 +39,10 @@ Under the guest lines, things that are not failures but want a decision some day
   answering): `pve-patchpilot links --dead` explains each.
 - **space**: the pool is filling up and when it will be full at the current rate (`pve-patchpilot space`).
 - **unit failed before the update**, **disk over N %**: was already so before this run.
+- **updates may be missing**: a guest could not look for updates properly, so "nothing pending" doesn't mean up to date.
+  The reason is with it: no connection to its package servers (tried twice), a repository that is gone, packages that
+  block each other. One notice for all guests concerned, and `os="updates may be missing: ..."` on each guest's line.
+  Run the guest's own update command to see it (`pct exec ID -- apt-get update`), fix it, then `guests --guest ID`.
 
 ## The weekly host run
 
@@ -46,6 +50,7 @@ Under the guest lines, things that are not failures but want a decision some day
 |---|---|---|
 | `pve host: N package(s) upgraded` | updated, no reboot needed | nothing |
 | `pve host: ..., rebooting` then `pve host: reboot OK (<kernel>)` | a new kernel, rebooted, healthy | nothing |
+| `pve host: could not look for updates` / `..., more may be missing` | not every package server could be reached (three tries, a minute apart) | read the reason; later, by hand: `pve-patchpilot host` |
 | `pve host: PROBLEMS after reboot` | up again, but something is wrong (a service, storage, a guest that didn't start) | read the list; no rollback without a root snapshot |
 | `pve host: ROLLING BACK` then `pve host: rolled back to the pre-update state` | unhealthy after the reboot, so it booted the pre-update root snapshot; host updates are now on hold | find the cause (the failed boot's log is kept under `/var/lib/pve-patchpilot/evidence/`), then `pve-patchpilot approve host` |
 | `pve host: kernel <version> did not boot` | the new kernel's trial boot failed; it is back on the old one | wait for the next kernel, or look at the kernel's changelog |

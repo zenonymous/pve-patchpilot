@@ -93,6 +93,7 @@ for r in rows:
     if st in ("failed", "rolled-back") and why: print(f"  {'':<9}-> {why}")
     if st in ("failed", "rolled-back") and res.get("failstate"): print(f"  {'':<9}-> broken state kept: {res['failstate']} (pve-patchpilot inspect {gid})")
     if st in ("failed", "rolled-back") and res.get("evidence"): print(f"  {'':<9}-> evidence: {res['evidence']}")
+    if res.get("os"): print(f"  {'':<9}-> OS packages: {res['os']}")
     if res.get("held"): print(f"  {'':<9}-> held back: {res['held']}")
     if res.get("majors"): print(f"  {'':<9}-> new major waiting for your OK: {res['majors']}")
     if res.get("restarted"): print(f"  {'':<9}-> to load the updated code: {res['restarted']}")
