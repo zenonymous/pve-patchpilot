@@ -3,6 +3,9 @@
 - `make check` (shellcheck + offline unit tests) must pass; CI runs it on every push.
 - Every behaviour change needs a test in `tests/run.sh`. Put parsing and decisions in pure functions (input on stdin or
   arguments, output on stdout) so they can be tested without a PVE host; PVE commands are stubbed in `tests/stubs/`.
+- A change that users notice gets a file in `changelog.d/`, for example `changelog.d/host-checks.md`: a group in bold and one
+  or more entries, in words a user understands. Don't edit `CHANGELOG.md` itself: the release puts the files together there,
+  so that branches don't conflict. `tools/changelog.py show` prints the result; its `--help` text shows the format.
 - Anything that changes guests must keep the safety model ([docs/safety-model.md](docs/safety-model.md)) true, and update it
   if it changes. Destructive actions log the exact command that undoes them.
 - Changes to the update, snapshot or rollback paths: also run `tests/e2e.sh` on a PVE node (throwaway containers only; it
