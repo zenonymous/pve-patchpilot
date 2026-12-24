@@ -1,0 +1,164 @@
+# shellcheck shell=bash
+# tools/nested-hostupdate.sh -- sourced by nested-test.sh: the suite `hostupdate`, real updates of the test host itself.
+#
+# The setup puts a dozen Proxmox packages back to an older version, removes the newest kernel (the installer's stays) and
+# adds a package of our own, pp-probe. So a host run has real updates to install, a new kernel among them. Every part
+# starts the host run the way its timer does (pve-patchpilot-host.service):
+#   halfway  pp-probe's install script fails: on hold, root snapshot kept, no reboot; then back by hand (--rollback-root)
+#   broken   pp-probe breaks a main service from the next boot on: the check after boot rolls the host back
+#   trial    the same with the kernel trial set up
+#   good     everything newest, the new kernel through its trial boot, and still there after one more reboot
+#   again    (only when named; LVM) like broken, but GRUB can't be told to start the old kernel: a second reboot must do
+# After a rollback the host must be exactly what it was: kernel, modules, /boot, every package, services and guests.
+# Logs: NT_OUT/hu-PART-*.
+# SPDX-License-Identifier: GPL-3.0-or-later
+HU_ALL=halfway,broken,trial,good
+HU_PKGS="pve-manager qemu-server pve-container pve-qemu-kvm libpve-storage-perl libpve-access-control libpve-guest-common-perl
+ proxmox-widget-toolkit proxmox-backup-client proxmox-backup-file-restore spiceterm vncterm
+ proxmox-backup-server proxmox-backup-docs proxmox-termproxy proxmox-mini-journalreader pve-xtermjs
+ pmg-api pmg-gui pmg-docs pmg-log-tracker"
+
+hu_setup() { # updates waiting on the test host, the installer's kernel the only one; snapshot `pre-hostupdate`
+    on "PKGS='$HU_PKGS' bash -s" <<'EOS' || return 1
+set -ex
+export DEBIAN_FRONTEND=noninteractive
+[ ! -r /var/lib/pve-patchpilot/kernel-trial.conf ] || pve-patchpilot host --remove-kernel-trial --yes
+apt-get -qq update
+mapfile -t ks < <(ls /boot/vmlinuz-*-pve | sed 's|.*/vmlinuz-||' | sort -V)
+[ ${#ks[@]} -ge 2 ] || { echo "only one kernel installed"; exit 1; }
+old=${ks[0]} new=${ks[-1]} meta=proxmox-kernel-$(cut -d. -f1,2 <<<"${ks[-1]}")
+apt-cache madison "$meta" | awk '{print $3}' | grep -qx "${old%-pve}" || { echo "$meta has no version ${old%-pve}"; exit 1; }
+want=("$meta=${old%-pve}") gone=0 names=("$meta")
+for k in "${ks[@]:1}"; do want+=("$(dpkg-query -S "/boot/vmlinuz-$k" | cut -d: -f1)-"); gone=$((gone + 1)); done
+# as many of PKGS as apt can put back without removing anything else
+for p in $PKGS; do
+    cur=$(dpkg-query -W -f='${db:Status-Abbrev}${Version}' "$p" 2>/dev/null) || continue
+    [[ $cur == "ii "* ]] || continue
+    v=$(apt-cache madison "$p" | awk '{print $3}' | while read -r x; do if dpkg --compare-versions "$x" lt "${cur#ii }"; then echo "$x"; break; fi; done)
+    [ -n "$v" ] || continue
+    sim=$(apt-get -s install --allow-downgrades "${want[@]}" "$p=$v" 2>/dev/null) || continue
+    [ "$(grep -c '^Remv ' <<<"$sim")" = "$gone" ] || continue
+    want+=("$p=$v"); names+=("$p")
+done
+[ ${#names[@]} -ge 4 ] || { echo "only ${#names[@]} packages have an older version"; exit 1; }
+apt-get -q -y -o Dpkg::Options::=--force-confold --purge install --allow-downgrades "${want[@]}"
+if command -v pveversion >/dev/null; then echo pveproxy; elif command -v pmgversion >/dev/null; then echo pmgproxy; else echo proxmox-backup-proxy; fi >/root/pp-service
+echo "$new" >/root/pp-new-kernel; echo "${names[@]}" >/root/pp-packages
+
+cat >/usr/local/sbin/pp-offer <<'GO'
+#!/bin/bash
+# test-only: pp-offer VERSION [halfway|broken|again]: the local repository has this version of pp-probe
+set -e
+d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; mkdir -p "$d/DEBIAN" "$d/usr/share/pp-probe" /opt/pp-repo
+echo "$1" >"$d/usr/share/pp-probe/version"
+printf 'Package: pp-probe\nVersion: %s\nArchitecture: all\nMaintainer: tests <root@localhost>\nDescription: test-only\n' "$1" >"$d/DEBIAN/control"
+case ${2:-} in
+    halfway) printf '#!/bin/sh\necho "pp-probe: made to fail" >&2\nexit 1\n' >"$d/DEBIAN/postinst"; chmod 755 "$d/DEBIAN/postinst" ;;
+    broken|again)   # fine until the reboot: the service only starts in the boot this package was made in
+        u=$d/usr/lib/systemd/system/$(cat /root/pp-service).service.d; mkdir -p "$u"
+        printf '[Service]\nExecStartPre=/bin/grep -q %s /proc/sys/kernel/random/boot_id\n' "$(cat /proc/sys/kernel/random/boot_id)" >"$u/pp-probe.conf"
+        [ "$2" = broken ] || { mkdir -p "$d/usr/local/sbin"; printf '#!/bin/sh\nexit 0\n' >"$d/usr/local/sbin/grub-reboot"; chmod 755 "$d/usr/local/sbin/grub-reboot"; } ;;
+esac
+cd /opt/pp-repo; rm -f ./*.deb; dpkg-deb --root-owner-group -b "$d" "pp-probe_$1_all.deb" >/dev/null
+for f in *.deb; do dpkg-deb -f "$f"; echo "Filename: ./$f"; echo "Size: $(stat -c %s "$f")"; echo "SHA256: $(sha256sum "$f" | cut -d" " -f1)"; echo; done >Packages
+GO
+cat >/usr/local/sbin/pp-state <<'GO'
+#!/bin/bash
+# test-only: what a rollback of the host must bring back
+k=$(uname -r) s=$(cat /root/pp-service)
+echo "kernel $k, modules $([ -d "/lib/modules/$k/kernel" ] && echo there || echo MISSING)"
+echo "service $s $(systemctl is-active "$s")"
+echo "failed units: $(systemctl --failed --plain --no-legend | awk '{print $1}' | paste -sd' ')"
+if command -v pct >/dev/null; then pct list | awk 'NR > 1 {print "CT" $1, $2}'; fi
+echo "kernels in /boot: $(ls /boot | sed -n 's/^vmlinuz-//p' | sort -V | paste -sd' ')"
+echo "module folders: $(ls /lib/modules | sort -V | paste -sd' ')"
+proxmox-boot-tool status 2>/dev/null | grep -i 'configured with'
+echo "changed package files:"; dpkg -V $(cat /root/pp-packages) 2>&1 | sort
+dpkg-query -W -f='${db:Status-Abbrev}${Package} ${Version}\n'
+GO
+chmod 755 /usr/local/sbin/pp-offer /usr/local/sbin/pp-state
+pp-offer 1; echo "deb [trusted=yes] file:/opt/pp-repo ./" >/etc/apt/sources.list.d/pp-probe.list
+apt-get -qq update; apt-get -q -y install pp-probe
+EOS
+    snap pre-hostupdate "updates waiting, the installer's kernel"
+}
+hu_wait() { # OLD-BOOT-ID PATTERN SECONDS -> the journal line of a later boot that has PATTERN; rc 1: not in time, 2: no ssh for 10 minutes
+    local end r down=""; end=$(( $(date +%s) + $3 ))
+    while [ "$(date +%s)" -lt "$end" ]; do
+        sleep 10
+        if r=$(timeout 20 "${SSH[@]}" "root@$IP" "cat /proc/sys/kernel/random/boot_id; journalctl -b -t pve-patchpilot-host --no-pager -o cat | grep -E '$2' | tail -n 1" </dev/null 2>/dev/null); then
+            down=""; [ "$(head -n 1 <<<"$r")" = "$1" ] || [ -z "$(sed 1d <<<"$r")" ] || { sleep 5; sed 1d <<<"$r"; return 0; }
+        else down=${down:-$(date +%s)}; [ $(( $(date +%s) - down )) -lt 600 ] || return 2; fi
+    done; return 1
+}
+hu_autopsy() { # FILE: what the last boots say. A VM that does not answer is reset first: its journal is on the disk
+    if ! wait_ssh 60; then
+        log "the VM does not answer: resetting it to read its journal"; echo "no ssh: had to be reset" >"$1"
+        vm_stop; vm_start; wait_ssh 600 || { echo "no ssh after the reset either" >>"$1"; return 1; }
+    fi
+    on 'for b in -3 -2 -1 0; do echo "== boot $b: $(journalctl -b $b -k -o cat --no-pager 2>/dev/null | grep -m 1 -o "Linux version [^ ]*")"
+        journalctl -b $b -p err -o cat --no-pager 2>/dev/null | head -n 25; echo "-- pve-patchpilot"; journalctl -b $b -t pve-patchpilot-host -o cat --no-pager 2>/dev/null | tail -n 25; done; echo "== now"; pp-state | head -n 12' >>"$1" 2>&1
+}
+hu_part() { # PART -> rc 0 and what was seen; rc 1 and what was wrong
+    local p=$1 f=$NT_OUT/hu-$1 b n new svc line hold w bad=()
+    if ! on "bash -s $p" >"$f-before.txt" 2>"$f-prepare.log" <<'EOS'; then echo "could not prepare it (log: $f-prepare.log)"; return 1; fi
+exec 3>&1 1>&2; set -ex
+case $1 in trial|good) [ -r /var/lib/pve-patchpilot/kernel-trial.conf ] || pve-patchpilot host --setup-kernel-trial --yes ;; esac
+case $1 in halfway) pp-offer 2 halfway ;; trial) pp-offer 3 broken ;; good) pp-offer 4 ;; *) pp-offer 3 "$1" ;; esac
+if command -v pct >/dev/null; then for id in 100 101; do pct status $id | grep -q running || pct start $id; done; fi
+apt-get -qq update; apt-get -s full-upgrade | awk '/^Inst / {print $2}' >/root/pp-pending
+grep -qx pp-probe /root/pp-pending; grep -q "^proxmox-kernel-$(cat /root/pp-new-kernel)" /root/pp-pending
+pp-state >&3
+EOS
+    n=$(on 'wc -l </root/pp-pending'); new=$(on 'cat /root/pp-new-kernel'); svc=$(on 'cat /root/pp-service'); b=$(on 'cat /proc/sys/kernel/random/boot_id')
+    on 'systemctl start --no-block pve-patchpilot-host.service'
+    if [ "$p" = halfway ]; then
+        for _ in $(seq 1 120); do sleep 10; [ "$(on 'systemctl show -p ActiveState --value pve-patchpilot-host.service' || true)" = activating ] || break; done
+        on 'journalctl -b -t pve-patchpilot-host -o cat --no-pager' >"$f-run.log" || true
+        grep -q 'SUMMARY .*update FAILED' "$f-run.log" || bad+=("not reported as failed")
+        [ "$(on 'cat /proc/sys/kernel/random/boot_id')" = "$b" ] || bad+=("it rebooted")
+        hold=$(on 'cat /var/lib/pve-patchpilot/host-hold' 2>/dev/null) || true; [[ $hold == *"full-upgrade failed"* ]] || bad+=("not on hold after the failure")
+        on 'pve-patchpilot host --rollback-root --yes' >"$f-rollback.log" 2>&1 || true
+    fi
+    line=$(hu_wait "$b" 'POSTBOOT( ok| rolled back| interrupted|:)' 1800); case $? in
+        1) bad+=("no result of the check after boot within half an hour") ;;
+        2) bad+=("no ssh for 10 minutes") ;;
+    esac
+    if [ ${#bad[@]} -gt 0 ] && [ -z "$line" ]; then hu_autopsy "$f-autopsy.txt" || true; (IFS=';'; echo "${bad[*]} (see $f-autopsy.txt)"); return 1; fi
+    on pp-state >"$f-after.txt" || bad+=("could not read the state")
+    on 'journalctl -t pve-patchpilot-host -o short-iso --no-pager | tail -n 200' >"$f-journal.txt" || true
+    on 'tail -n 6 /var/lib/vz/pp-notify.log' >"$f-notify.txt" || true
+    hold=$(on 'cat /var/lib/pve-patchpilot/host-hold 2>/dev/null') || hold=""
+    if [ "$p" = good ]; then
+        [[ $line == *"POSTBOOT ok"*"kernel $new passed its trial boot and is now the default"* ]] || bad+=("check after boot: $line")
+        grep -q "SUMMARY .*: $n package(s) upgraded, rebooting" "$f-journal.txt" || bad+=("the summary does not say $n packages")
+        for w in "kernel $new, modules there" "service $svc active" "failed units: "; do grep -qxF "$w" "$f-after.txt" || bad+=("not found: $w"); done
+        grep '^CT' "$f-before.txt" | diff - <(grep '^CT' "$f-after.txt") >/dev/null || bad+=("not the same guests running")
+        w=$(on "apt-get -s full-upgrade | grep -c '^Inst '") || true; [ "$w" = 0 ] || bad+=("$w packages still waiting")
+        [ -z "$hold" ] || bad+=("on hold: $hold")
+        plain_reboot || bad+=("no ssh after one more reboot"); w=$(on 'uname -r') || w="no answer"; [ "$w" = "$new" ] || bad+=("one more reboot ran $w")
+        line="$n packages, kernel $new"
+    else
+        diff "$f-before.txt" "$f-after.txt" >"$f-diff.txt" || bad+=("$(grep -c '^[<>]' "$f-diff.txt") lines differ from before, first: $(grep -m 1 '^>' "$f-diff.txt")")
+        grep -q 'rolled back to the pre-update state' "$f-notify.txt" || bad+=("no message about the rollback")
+        [[ $hold == *"rolled back"* ]] || bad+=("not on hold after the rollback: ${hold:-nothing}")
+        if [ "$p" != halfway ]; then
+            [[ $hold == *"$svc not running"* ]] || bad+=("other reason: $hold")
+            w=$(on 'head -n 2 "$(ls -td /var/lib/pve-patchpilot/evidence/host-* | head -n 1)/failed-boot.log"') || true
+            [[ $w == *"kernel $new;"* ]] || bad+=("the check did not fail on the new kernel: $w")
+        fi
+        on 'pve-patchpilot host --release-hold && pve-patchpilot host --check-root-snapshot' >"$f-release.log" 2>&1 || bad+=("no new root snapshot possible")
+        line="$n packages with kernel $new gone again, all as before on $(sed -n '1s/^kernel \([^,]*\).*/\1/p' "$f-after.txt")"
+    fi
+    [ ${#bad[@]} = 0 ] && { echo "$line"; return 0; }
+    hu_autopsy "$f-autopsy.txt" || true; (IFS=';'; echo "${bad[*]} (logs: $f-*)"); return 1
+}
+hostupdate() { # hostupdate[:PART,PART...] -> results; rc 1 if anything failed
+    local p out rc=0 list=${1#hostupdate}; local -a parts; list=${list#:}; IFS=, read -r -a parts <<<"${list:-$HU_ALL}"
+    hu_setup >"$NT_OUT/hu-setup.log" 2>&1 || { result hostupdate "FAILED: setup (log: $NT_OUT/hu-setup.log)"; rollback prepared; return 1; }
+    for p in "${parts[@]}"; do
+        if out=$(hu_part "$p"); then result "hostupdate $p" "passed ($out)"
+        else result "hostupdate $p" "FAILED: $out"; rc=1; rollback pre-hostupdate; fi
+    done
+    rollback prepared; return $rc
+}
