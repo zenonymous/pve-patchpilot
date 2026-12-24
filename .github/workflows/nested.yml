@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       layouts:
-        description: "host layouts to test (JSON list: zfs, zfs-mirror, zfs-bios, ext4; Backup Server: pbs, pbs-zfs; Mail Gateway: pmg)"
+        description: "host layouts to test (JSON list: zfs, zfs-mirror, zfs-bios, zfs-sb, ext4, ext4-sb; Backup Server: pbs, pbs-zfs; Mail Gateway: pmg)"
         default: '["zfs", "zfs-mirror", "zfs-bios", "ext4", "pbs", "pmg"]'
       suites:
         description: "suites (unit host hostrun enc byhand e2e:SCENARIOS; guest suites are skipped on pbs/pmg)"

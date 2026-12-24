@@ -40,7 +40,7 @@ works without the GitHub CLI.
 ## Real-host tests: `tools/nested-test.sh`
 
 `tools/nested-test.sh` installs Proxmox VE into a throwaway VM on a PVE host (`build zfs`, `zfs-mirror`, `zfs-bios`
-(legacy BIOS, GRUB) or `ext4`, from the official ISO with an answer file), copies the checkout in (`prepare`), and runs `unit`, `host` (the host self-tests:
+(legacy BIOS, GRUB), `ext4`, or with Secure Boot on `zfs-sb` and `ext4-sb`, from the official ISO with an answer file), copies the checkout in (`prepare`), and runs `unit`, `host` (the host self-tests:
 `--check-root-snapshot`, `--test-root-snapshot all`, `--test-kernel-trial`, with real reboots) and `e2e:SCENARIOS`
 (`tests/e2e.sh` inside the VM). Before each reboot test it snapshots the VM and rolls it back if it doesn't come back.
 It runs as root on the PVE host, or anywhere with an API token. It only ever touches one VM: its VMID range, its pool,
