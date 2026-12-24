@@ -107,6 +107,10 @@ pve-patchpilot status                                   last runs, per guest: re
 pve-patchpilot rollback ID [SNAPSHOT|BACKUP] [--dry-run] [--yes]
 pve-patchpilot inspect ID [FAILED-SNAPSHOT] [--dry-run] [--yes]   copy a failed update's broken state, offline
 pve-patchpilot quarantine [list | release NAME[=VERSION]]          updates held back after breaking a guest
+pve-patchpilot held [--all]                                        everything that waits for you, with an ID each
+pve-patchpilot approve ID | snooze ID [DAYS]                       let it go ahead | no reminders for DAYS (7)
+pve-patchpilot digest [--preview | --send]                         the weekly digest (NOTIFY_STYLE=digest)
+pve-patchpilot listen                                              tap-to-approve buttons (run by its own service)
 pve-patchpilot release-upgrade ID [--rehearse-only] [--yes]        Debian container -> next release, rehearsed first
 pve-patchpilot doctor [--send-test]                                check the setup, with the fix for each problem
 pve-patchpilot doctor --report                                     summary of the setup for bug reports (no names/addresses)
@@ -117,7 +121,8 @@ pve-patchpilot space [--guest ID]                                  pool use, tre
 pve-patchpilot history ID [--diff [N]]                             each guest's config over time (who changed what)
 pve-patchpilot away FROM..TO | until DATE | status | off          security-only updates while you're away
 pve-patchpilot discover [--guest ID]... [--write]
-pve-patchpilot check-config
+pve-patchpilot check-config                                        validate the config files
+pve-patchpilot version | help
 ```
 Schedule (systemd timers, all `Persistent=true`): running guests nightly 03:30, stopped guests the first Saturday of the
 month 02:00 (start, update, check, stop again), host Sundays 05:00. All runs share one lock.
