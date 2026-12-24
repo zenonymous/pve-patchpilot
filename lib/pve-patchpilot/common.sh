@@ -43,6 +43,25 @@ services_down() { local s; for s in $(product_info services); do systemctl is-ac
 services_lost() {
     local s; for s in ${2-$(services_down)}; do [[ " $1 " == *" $s "* ]] || echo "$s"; done
 }
+# services_settle DOWN-BEFORE -> services_down (one line) once every service that ran before the reboot runs again; waits
+# up to 3 minutes for that: on a slow machine some are still starting when the check after boot looks
+services_settle() {
+    local n down
+    for ((n = 0; ; n++)); do
+        down=$(services_down | paste -sd' ')
+        { [ -z "$(services_lost "$1" "$down")" ] || [ "$n" -ge 18 ]; } && break
+        sleep "${SERVICES_PAUSE:-10}"
+    done
+    printf '%s' "$down"
+}
+# boot_failures < journal lines in JSON -> the units that ended up failed within 15 minutes after the boot   (pure, unit-tested)
+boot_failures() {
+    python3 -I -c 'import json, sys
+for l in sys.stdin:
+    try: d = json.loads(l); u, t = d["UNIT"], int(d["__MONOTONIC_TIMESTAMP"])
+    except (ValueError, KeyError, TypeError): continue
+    if t < 900 * 10**6: print(u)' | sort -u
+}
 # product_version -> "pve-manager 9.3.1" (the product's main package and its installed version)
 product_version() { local p; p=$(product_info pkg); [ -n "$p" ] && printf '%s %s' "$p" "$(dpkg-query -W -f '${Version}' "$p" 2>/dev/null)"; }
 # product_major -> the installed major version (9 for PVE 9.x, 4 for PBS 4.x)
@@ -462,6 +481,7 @@ root_unlock_prompt() {
     UNLOCK_WHY=""
     [ "${ROOT_UNLOCK_UNATTENDED:-0}" = 1 ] && return 1
     read -r src fs < <(findmnt -n -o SOURCE,FSTYPE / 2>/dev/null)
+    src=${src%%\[*}   # btrfs: /dev/mapper/NAME[/@SUBVOLUME]
     if [ "$fs" = zfs ]; then
         er=$(zfs get -H -o value encryptionroot "$src" 2>/dev/null)
         [ -n "$er" ] && [ "$er" != - ] || return 1
@@ -611,7 +631,7 @@ for kv in hosts:
     lines["host_status"].append(f'{P}host_status{{host="{h}",status="{esc(kv.get("status", "?"))}"}} 1')
     for fam, key in (("host_pending_updates", "pkgs"), ("host_security_updates", "sec")):
         if kv.get(key, "").isdigit(): lines[fam].append(f'{P}{fam}{{host="{h}"}} {kv[key]}')
-    if kv.get("kernel_running") and kv.get("kernel_newest"):
+    if kv.get("kernel_running") and kv.get("kernel_newest"):   # (kernel_newest: the newest installed, or the pinned one)
         lines["host_kernel_outdated"].append(f'{P}host_kernel_outdated{{host="{h}"}} {int(kv["kernel_running"] != kv["kernel_newest"])}')
 ids = {g for g, _, _ in rows}
 succeeded = {g for g, _, kv in rows if kv.get("status") in OK}

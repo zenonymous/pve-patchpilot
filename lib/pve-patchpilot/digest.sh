@@ -25,8 +25,9 @@ digest_record() { # RESULTS [NOTICES_KV] -> appends this run's results and notic
 digest_host() { # TITLE -> the host run's summary line for the digest
     [ "$DRY_RUN" = 1 ] || printf '%s\thost\t-\t%s\n' "$(date +%s)" "$(tr '\t\n' '  ' <<<"$1")" >>"$DIGEST_LOG"
 }
+# (a Backup Server / Mail Gateway host has no guest runs, which send the digest, and one run a week: always sent now)
 notify_or_digest() { # title priority tags body -> digest mode: only "high" goes out now, the rest into the digest
-    if [ "${NOTIFY_STYLE:-nightly}" = digest ] && [ "$2" != high ]; then digest_host "$1"; else notify "$@"; fi
+    if [ "${NOTIFY_STYLE:-nightly}" = digest ] && [ "$2" != high ] && [ "${PRODUCT:-pve}" = pve ]; then digest_host "$1"; else notify "$@"; fi
 }
 digest_due() { # -> rc 0 on DIGEST_DAY once the last digest is 5+ days old
     local last

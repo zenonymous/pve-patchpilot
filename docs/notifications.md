@@ -49,6 +49,9 @@ Under the guest lines, things that are not failures but want a decision some day
 | `pve host: N package(s) upgraded` | updated, no reboot needed | nothing |
 | `pve host: ..., rebooting` then `pve host: reboot OK (<kernel>)` | a new kernel, rebooted, healthy | nothing |
 | `pve host: could not look for updates` / `..., more may be missing` | not every package server could be reached (three tries, a minute apart) | read the reason; later, by hand: `pve-patchpilot host` |
+| `pve host: N package(s) could not be downloaded` | the connection broke off, or a mirror was in the middle of its own update (three tries); nothing was installed or changed | nothing: the next run tries again; sooner by hand: `pve-patchpilot host` |
+| `pve host: ..., reboot needed (by hand)` | `HOST_REBOOT=0`, or the encrypted root asks for its passphrase at boot | reboot when it suits you |
+| `pve host: ..., reboot postponed` | a backup or another node's reboot was in the way | nothing: the next run reboots |
 | `pve host: PROBLEMS after reboot` | up again, but something is wrong (a service, storage, a guest that didn't start) | read the list; no rollback without a root snapshot |
 | `pve host: ROLLING BACK` then `pve host: rolled back to the pre-update state` | unhealthy after the reboot, so it booted the pre-update root snapshot; host updates are now on hold | find the cause (the failed boot's log is kept under `/var/lib/pve-patchpilot/evidence/`), then `pve-patchpilot approve host` |
 | `pve host: kernel <version> did not boot` | the new kernel's trial boot failed; it is back on the old one | wait for the next kernel, or look at the kernel's changelog |
