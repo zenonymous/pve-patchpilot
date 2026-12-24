@@ -1538,6 +1538,7 @@ printf 'hostname: secret-mon\nostype: alpine\n' >"$RP/lxc/105.conf"
 printf 'name: secret-vm\nostype: l26\n' >"$RP/qemu-server/900.conf"
 printf 'APPS=(compose:/opt/app)\nREHEARSE=1\n' >"$RP/conf/guests.d/102.conf"
 printf 'tags: web;patchpilot-notify\n' >>"$RP/lxc/105.conf"
+printf 'tags: patchpilot-test\n' >>"$RP/lxc/103.conf"
 REP=$( unset OS_UPDATE REHEARSE MODE; hostname() { echo secret-host; }; HOSTNAME=secret-host; PP_PVE_DIR=$RP PP_CONF_DIR=$RP/conf NTFY_URL=https://ntfy.sh/secret-topic PP_BIN=/bin/false
        pvesh() { echo '[{"storage":"local","type":"dir"},{"storage":"local-lvm","type":"lvmthin"},{"storage":"zfs1","type":"zfspool"}]'; }
        pveversion() { echo 'pve-manager/9.1.2/abcdef (running kernel: 6.17.2-1-pve)'; }
@@ -1547,7 +1548,7 @@ eq "report: storage types, not names" "storage types: dir ×1, lvmthin ×1, zfsp
 eq "report: proxmox version only" "pve-manager/9.1.2/abcdef" "$(sed -n 's/^proxmox: \([^ ]*\).*/\1/p' <<<"$REP")"
 eq "report: notify URL only as 'set'" "1|0" "$(grep -c 'ntfy=set' <<<"$REP")|$(grep -c 'secret-topic' <<<"$REP")"
 eq "report: no names, storage IDs, addresses or the host name" "0" "$(grep -ciE "secret|zfs1|local-lvm|192\.168|/opt/app" <<<"$REP")"
-eq "report: per-guest settings counted (guests.d + tags), not named" "guest configs: 1 in guests.d; rehearse=1 security-only=0 notify-only=1 excluded=0" "$(grep '^guest configs:' <<<"$REP")"
+eq "report: per-guest settings counted (guests.d + tags), not named" "guest configs: 1 in guests.d; rehearse=1 security-only=0 test-guests=1 notify-only=1 excluded=0" "$(grep '^guest configs:' <<<"$REP")"
 rm -rf "$RP"
 echo "== looking for updates that didn't work is not 'nothing to update'"
 SG=$(mktemp -d)   # guests: each one's package manager is a stub in $SG/NAME; sleep only counts

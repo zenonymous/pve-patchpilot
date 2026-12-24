@@ -335,7 +335,7 @@ for s in json.load(sys.stdin): print(s.get("type", "?"))' 2>/dev/null | tally)"
     # per-guest settings, counted: guests.d lines and PVE tags (never which guest)
     local gd=("$PP_CONF_DIR"/guests.d/*.conf) pv=("$PP_PVE_DIR"/lxc/*.conf "$PP_PVE_DIR"/qemu-server/*.conf)
     [ -e "${gd[0]}" ] || gd=(); cnt() { [ $# -gt 1 ] || { echo 0; return; }; local rx=$1; shift; grep -lE "$rx" "$@" 2>/dev/null | grep -c .; }
-    echo "guest configs: ${#gd[@]} in guests.d; rehearse=$(cnt '^REHEARSE=1' "${gd[@]}") security-only=$(( $(cnt '^OS_UPDATE=security' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-security" "${pv[@]}") )) notify-only=$(( $(cnt '^MODE=notify' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-notify" "${pv[@]}") )) excluded=$(( $(cnt '^MODE=exclude' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-exclude" "${pv[@]}") ))"
+    echo "guest configs: ${#gd[@]} in guests.d; rehearse=$(cnt '^REHEARSE=1' "${gd[@]}") security-only=$(( $(cnt '^OS_UPDATE=security' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-security" "${pv[@]}") )) test-guests=$(test_guests | grep -c .) notify-only=$(( $(cnt '^MODE=notify' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-notify" "${pv[@]}") )) excluded=$(( $(cnt '^MODE=exclude' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-exclude" "${pv[@]}") ))"
     echo '```'
 }
 

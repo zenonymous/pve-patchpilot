@@ -147,7 +147,7 @@ tf_stuck_notice() {
         END {if (!n) exit; for (x in l) s = s (s ? ", " : "") x
              printf "%s\t", s; for (i = 1; i <= n && i <= 6; i++) printf "%s%s (%s)", (i > 1 ? ", " : ""), o[i], g[o[i]]; if (n > 6) printf ", and %d more", n - 6}' "$RUN_DIR/tfstuck")
     [ -n "$t" ] || return 0
-    notice "test-stuck:${t%%$'\t'*}" "test guest ${t%%$'\t'*} doesn't get updates that other guests have been waiting for since more than $((TEST_DAYS + 7)) days: ${t#*$'\t'}. Is it stopped, excluded or not updated (pve-patchpilot status), or are they on hold in it (apt-mark showhold)? To update a guest without waiting: pve-patchpilot guests --guest ID --no-wait"
+    notice "test-stuck:${t%%$'\t'*}" "test guest ${t%%$'\t'*} doesn't get these updates, and other guests have been waiting for them for more than $((TEST_DAYS + 7)) days: ${t#*$'\t'}. Is it stopped, excluded or not updated (pve-patchpilot status), or are they on hold in it (apt-mark showhold)? To update a guest without waiting: pve-patchpilot guests --guest ID --no-wait"
 }
 # tf_doctor ID STATE MODE OS_UPDATE -> for doctor: sets TF_NOTE (what the guest is or waits for) and TF_ISSUE
 tf_doctor() {
