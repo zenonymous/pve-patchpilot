@@ -2,11 +2,6 @@
 
 ## Unreleased
 
-**Security**
-- New: a warning when a Debian or Ubuntu guest, or the host, has no security repository for its release (or one for
-  another release, or one that was never downloaded). Such a system looks up to date but gets no security fixes.
-  `SECURITY_REPO_CHECK=0` turns it off, also per guest.
-
 **Apps**
 - Fixed: a failed Pi-hole update was reported as `updated`. `pihole -up` exits 0 whatever happened, so the versions are
   now read again afterwards: still behind, or no answer, is a failed update (and rolled back).
