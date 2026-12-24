@@ -20,6 +20,9 @@
 #                                    e2e:...qcow2... also runs on a loopback NFS storage, added for the run only;
 #                                    e2e:...pbs... installs Proxmox Backup Server in the test VM (a datastore and a
 #                                    PVE storage for it, removed after the run; the package stays)
+#                                    A suite that needs the internet and fails while the connection was down gets one
+#                                    second try from the snapshot `prepared` (e2e: only the scenarios that need it);
+#                                    the summary shows both tries, the first one's logs are in NT_OUT/first-try-SUITE/
 #   nested-test.sh ssh [CMD]         a shell (or CMD) in the test VM
 #   nested-test.sh status | destroy
 #
@@ -74,6 +77,7 @@ log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 need() { for c in "$@"; do command -v "$c" >/dev/null || die "$c is required"; done; }
 mkdir -p "$NT_CACHE" "$NT_OUT"; chmod 700 "$NT_CACHE"
+. "$REPO/tools/nested-net.sh"
 
 # ---------- the PVE API: pvesh on the host, or curl with a token ----------
 api() { # METHOD PATH [key=value ...] -> the response's data as JSON
@@ -159,7 +163,8 @@ serial_start() { # on the host only: log the VM's serial console
     SERIAL_PID=$!
 }
 serial_stop() { [ -n "$SERIAL_PID" ] && kill "$SERIAL_PID" 2>/dev/null; SERIAL_PID=""; }
-trap serial_stop EXIT
+NET_PID=""
+trap 'serial_stop; [ -z "$NET_PID" ] || kill "$NET_PID" 2>/dev/null' EXIT
 
 # ---------- build ----------
 lay_product() { case $1 in pbs*) echo pbs ;; pmg*) echo pmg ;; *) echo pve ;; esac; }   # LAYOUT -> pve | pbs | pmg
@@ -219,15 +224,16 @@ build() {
     [ -r "$NT_SSH_KEY.pub" ] || die "no public key $NT_SSH_KEY.pub"
     if vm_exists; then vm_ours || die "VM $VMID exists and is not a test VM: refusing"; destroy; fi
     ping -c 2 -W 1 "$IP" >/dev/null 2>&1 && die "$IP already answers: pick a free address for NT_IP"
+    net_wait || die "no working internet connection for an hour"
     local free; free=$(api get "/nodes/$NODE/storage/$NT_STORAGE/status" | jget avail)
     [ -n "$free" ] && [ $(( free / 1073741824 )) -ge "$NT_MIN_FREE_GB" ] \
         || die "$NT_STORAGE has $(( ${free:-0} / 1073741824 )) GB free, less than NT_MIN_FREE_GB ($NT_MIN_FREE_GB): refusing to build"
 
     local base=$NT_CACHE/${url##*/}
     if [ ! -s "$base" ]; then
-        log "downloading ${url##*/}"; curl -fL --retry 3 -o "$base.part" "$url"; mv "$base.part" "$base"; fi
+        log "downloading ${url##*/}"; curl -fL "${CURL_AGAIN[@]}" -o "$base.part" "$url"; mv "$base.part" "$base"; fi
     local sum=""; [ "$prod" = pve ] && sum=$NT_ISO_SHA256
-    [ -n "$sum" ] || sum=$(curl -fsS "${url%/*}/SHA256SUMS" | awk -v f="${url##*/}" '$2 == f || $2 == "*" f {print $1}')
+    [ -n "$sum" ] || sum=$(curl -fsS "${CURL_AGAIN[@]}" "${url%/*}/SHA256SUMS" | awk -v f="${url##*/}" '$2 == f || $2 == "*" f {print $1}')
     [ -n "$sum" ] || die "no checksum for ${url##*/} (set NT_ISO_SHA256)"
     echo "$sum  $base" | sha256sum -c --quiet || { rm -f "$base"; die "ISO checksum mismatch"; }
     local pass; pass=$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9'); printf '%s\n' "$pass" >"$NT_CACHE/root-password-$VMID"
@@ -261,6 +267,12 @@ set -e
 # errors with a timestamp, like log lines: the workflow shows only those
 exec 2> >(while IFS= read -r l; do printf '%s %s\n' "$(date '+%F %T')" "$l" >&2; done)
 export DEBIAN_FRONTEND=noninteractive
+cat >/usr/local/bin/pp-again <<'A'
+#!/bin/bash
+# test-only: a command that needs the internet; if it fails, again every minute, up to 20 times
+for i in $(seq 1 20); do "$@" && exit 0; echo "try $i failed: $*" >&2; sleep 60; done; exit 1
+A
+chmod 755 /usr/local/bin/pp-again
 cd /etc/apt/sources.list.d
 for f in *enterprise*.sources ceph.sources; do [ -e $f ] && ! grep -q '^Enabled: false' $f && echo 'Enabled: false' >>$f; done
 . /etc/os-release
@@ -268,9 +280,9 @@ printf "Types: deb\nURIs: http://download.proxmox.com/debian/$PRODUCT\nSuites: %
 # a freshly installed host may still be refreshing its package lists (first boot): wait for it, up to 10 minutes
 for _ in $(seq 1 120); do pgrep -x 'apt-get|apt|unattended-upgr' >/dev/null || break; sleep 5; done
 echo 'DPkg::Lock::Timeout "600";' >/etc/apt/apt.conf.d/90pp-lock-wait
-apt-get -q update >/dev/null
-apt-get -q -y -o Dpkg::Options::=--force-confold full-upgrade >/dev/null
-apt-get -q -y install git make shellcheck python3 bc curl efibootmgr jq rsync socat mokutil >/dev/null
+pp-again apt-get -q -o APT::Update::Error-Mode=any update >/dev/null   # (without it: rc 0 when a list can't be fetched)
+pp-again apt-get -q -y -o Dpkg::Options::=--force-confold full-upgrade >/dev/null
+pp-again apt-get -q -y install git make shellcheck python3 bc curl efibootmgr jq rsync socat mokutil >/dev/null
 if [ "$PRODUCT" = pve ]; then   # (a Backup Server / Mail Gateway has no guests)
 # the test guests' own network: vmbr1 with DHCP (dnsmasq, on vmbr1 only) and NAT out through vmbr0. On vmbr0 every
 # throwaway guest took a lease from the outer network's DHCP server, and a busy day of runs ran its pool dry.
@@ -292,7 +304,7 @@ printf 'interface=vmbr1\nbind-interfaces\nexcept-interface=lo\ndhcp-range=%s.100
 ifreload -a
 # installed without starting (policy-rc.d): Debian's default instance would serve DNS on every interface first
 printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d; chmod 755 /usr/sbin/policy-rc.d
-apt-get -q -y install dnsmasq >/dev/null || { rm -f /usr/sbin/policy-rc.d; echo "dnsmasq install failed" >&2; exit 1; }
+pp-again apt-get -q -y install dnsmasq >/dev/null || { rm -f /usr/sbin/policy-rc.d; echo "dnsmasq install failed" >&2; exit 1; }
 rm -f /usr/sbin/policy-rc.d
 systemctl enable dnsmasq >/dev/null 2>&1
 systemctl restart dnsmasq || { echo "dnsmasq did not start:" >&2; journalctl -u dnsmasq -n 15 --no-pager >&2; ip -br addr >&2; exit 1; }
@@ -351,9 +363,9 @@ printf '[Unit]\nDescription=test-only webhook catcher\nBefore=pve-patchpilot-pos
 systemctl daemon-reload; systemctl enable --now pp-webhook-catcher.service >/dev/null 2>&1
 sed -i 's|^WEBHOOK_URL=.*|WEBHOOK_URL="http://127.0.0.1:8099/"|; s|^NOTIFY_BACKENDS=.*|NOTIFY_BACKENDS=webhook|' /etc/pve-patchpilot/pve-patchpilot.conf
 [ "$PRODUCT" = pve ] || exit 0   # no guests on a Backup Server / Mail Gateway
-pveam update >/dev/null
+pp-again pveam update >/dev/null
 T=$(pveam available --section system | awk '/debian-13-standard.*amd64/ {print $2}' | sort -V | tail -n 1)
-pveam list local | grep -q "$T" || pveam download local "$T" >/dev/null
+pveam list local | grep -q "$T" || pp-again pveam download local "$T" >/dev/null
 for id in 100 101; do pct status $id >/dev/null 2>&1 && pct destroy $id --purge --force >/dev/null; done
 pct create 100 "local:vztmpl/$T" --hostname ct-onboot --rootfs "$GST:2" --memory 256 --net0 name=eth0,bridge=vmbr1,ip=dhcp --onboot 1 --unprivileged 1 --features nesting=1 >/dev/null
 pct create 101 "local:vztmpl/$T" --hostname ct-noboot --rootfs "$GST:2" --memory 256 --net0 name=eth0,bridge=vmbr1,ip=dhcp --onboot 0 --unprivileged 1 --features nesting=1 >/dev/null
@@ -372,8 +384,8 @@ set -e
 if ! command -v proxmox-backup-manager >/dev/null; then
     printf 'Types: deb\nURIs: http://download.proxmox.com/debian/pbs\nSuites: %s\nComponents: pbs-no-subscription\nSigned-By: /usr/share/keyrings/proxmox-archive-keyring.gpg\n' \
         "$(. /etc/os-release; echo "$VERSION_CODENAME")" >/etc/apt/sources.list.d/pp-pbs.sources
-    apt-get -q update >/dev/null
-    DEBIAN_FRONTEND=noninteractive apt-get -q -y install proxmox-backup-server >/dev/null
+    pp-again apt-get -q -o APT::Update::Error-Mode=any update >/dev/null
+    DEBIAN_FRONTEND=noninteractive pp-again apt-get -q -y install proxmox-backup-server >/dev/null
 fi
 systemctl is-active --quiet proxmox-backup-proxy || systemctl start proxmox-backup-proxy
 proxmox-backup-manager datastore list --output-format json | grep -q '"pp-e2e"' || { mkdir -p /var/lib/pp-pbs; proxmox-backup-manager datastore create pp-e2e /var/lib/pp-pbs >/dev/null; }
@@ -403,7 +415,7 @@ NFS_STORE=pp-nfs
 nfs_on() {
     on "S=$NFS_STORE bash -s" <<'EOS'
 set -e
-command -v exportfs >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get -q -y install nfs-kernel-server >/dev/null
+command -v exportfs >/dev/null || DEBIAN_FRONTEND=noninteractive pp-again apt-get -q -y install nfs-kernel-server >/dev/null
 mkdir -p /srv/pp-nfs
 grep -q '^/srv/pp-nfs ' /etc/exports 2>/dev/null || echo '/srv/pp-nfs 127.0.0.1(rw,sync,no_root_squash,no_subtree_check)' >>/etc/exports
 systemctl enable --now nfs-server >/dev/null 2>&1; exportfs -ra
@@ -456,10 +468,22 @@ new_boot() { # OLD-BOOT-ID -> rc 0 once the VM runs another boot, rc 1 after 10 
     done
     return 1
 }
+second_try() { # SUITE STARTED FIRST-RESULT: after a failure; rc 0 = try again (the connection was down meanwhile)
+    local n i; n=$(net_down_since "$NT_OUT/net-down.log" "$2")
+    net_suite "$1" && [ "$n" -gt 0 ] || return 1
+    log "$1 failed, and the internet connection was down meanwhile ($n checks): waiting for it, then once more"
+    for (( i = $3; i < ${#RESULTS[@]}; i++ )); do RESULTS[i]="first try, connection down ($n checks): ${RESULTS[i]}"; done
+    local d=$NT_OUT/first-try-${1%%:*}; mkdir -p "$d"; find "$NT_OUT" -maxdepth 1 -type f ! -name net-down.log -exec cp -a -t "$d" {} +
+    net_wait || { log "no working internet connection for an hour: no second try"; return 1; }
+    rollback prepared || log "could not roll back to the snapshot prepared: trying as it is"
+}
 run() {
-    guard; local s rc=0 prod; prod=$(prod_on)
+    guard; local s try started first all=0 rc=0 prod begin; prod=$(prod_on); begin=$(date +%s)
     on 'cd /root/pve-patchpilot && git log --oneline -1' >"$NT_OUT/commit.txt" || true
-    for s in "$@"; do
+    net_watch "$NT_OUT/net-down.log" </dev/null >/dev/null 2>&1 & NET_PID=$!
+    for s in "$@"; do for try in 1 2; do
+        if [ $try = 1 ]; then all=$(( all | rc )); rc=0; started=$(date +%s); first=${#RESULTS[@]}
+        else [ $rc = 1 ] && second_try "$s" "$started" "$first" || break; rc=0; fi
         if [ "$prod" != pve ] && [[ $s == e2e:* || $s == enc || $s == byhand ]]; then result "$s" "skipped: no guests on a $prod host"; continue; fi
         case $s in
             hostrun)
@@ -561,7 +585,10 @@ EOS
                 else result byhand "FAILED (older $bo, ran $b1; newest $bn, a reboot by hand ran $b2; log: $NT_OUT/byhand-host.log)"; rc=1; fi
                 rollback pre-byhand ;;
             e2e:*)
-                local sc=${s#e2e:} gst lg fst="" pst=""; lg=$NT_OUT/e2e-${sc//,/-}.log; gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
+                local sc=${s#e2e:} gst lg fst="" pst=""; lg=$NT_OUT/e2e-${sc//,/-}.log
+                # second try: only what failed or did not get its turn
+                [ $try = 1 ] || { sc=$(sed -n 's/^ *to run again: //p' "$lg" | tail -n 1); sc=${sc:-${s#e2e:}}; lg=$NT_OUT/e2e-second-try.log; }
+                gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
                 if [[ ,$sc, == *,qcow2,* ]]; then nfs_on && fst="dir $NFS_STORE" || { result "e2e $sc" "FAILED: NFS setup"; rc=1; continue; }; fi
                 if [[ ,$sc, == *,pbs,* ]]; then pbs_on >"$NT_OUT/pbs-setup.log" 2>&1 && pst=$PBS_STORE || { result "e2e $sc" "FAILED: Proxmox Backup Server setup (log: $NT_OUT/pbs-setup.log): $(tail -n 1 "$NT_OUT/pbs-setup.log")"; rc=1; [ -z "$fst" ] || nfs_off; continue; }; fi
                 if on "cd /root/pve-patchpilot && E2E_STORAGE=$gst E2E_FILE_STORAGES='$fst' E2E_PBS_STORAGE='$pst' E2E_BRIDGE=vmbr1 E2E_LOG_DIR=/var/lib/vz/e2e-logs tests/e2e.sh --only $sc" >"$lg" 2>&1; then
@@ -572,11 +599,12 @@ EOS
                 [ -z "$pst" ] || pbs_off ;;
             *) die "unknown suite: $s" ;;
         esac
-    done
+    done; done
     { echo "pve-patchpilot nested test, $(date -Is)"; echo "commit: $(cat "$NT_OUT/commit.txt")"
       echo "host: $(on 'pveversion 2>/dev/null || dpkg-query -W -f "\${Package} \${Version}\n" proxmox-backup-server pmg-api 2>/dev/null; uname -r; proxmox-boot-tool status 2>/dev/null | grep -iE "configured with|uefi|legacy" | head -n 2' | paste -sd' ')"
+      echo "internet connection: down in $(net_down_since "$NT_OUT/net-down.log" "$begin") checks (one every $NET_PAUSE s)"
       printf '%s\n' "${RESULTS[@]}"; } | tee "$NT_OUT/summary.txt"
-    return $rc
+    return $(( all | rc ))
 }
 
 destroy() {
