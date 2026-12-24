@@ -1582,6 +1582,9 @@ eq "os_pending apk: the old lists still show one update; more may be missing" \
 eq "os_pending: a guest that stops answering" "0 0 looking for them did not finish" "$( (gsh() { return 124; }; os_pending 102 apt-get) )"
 eq "os_pending: no package manager (said elsewhere); no command could be run" "0 0|0 0 no command could be run in it" \
    "$( (gsh() { return 126; }; os_pending 102 none; os_pending 102 "") | paste -sd'|')"
+eq "short_error: a failed connection: the first reason, without the addresses tried" \
+   "Failed to fetch http://deb.example.org Cannot initiate the connection to deb.example.org:80. - connect (101: Network is unreachable)" \
+   "$(short_error <<<"Failed to fetch http://deb.example.org/debian/dists/x/InRelease  Cannot initiate the connection to deb.example.org:80 (2001:db8::644). - connect (101: Network is unreachable) Could not connect to deb.example.org:80 (192.0.2.7), connection timed out")"
 nl() { ( RUN_DIR=$(mktemp -d); log() { :; }; notify_due() { return 0; }; GL=CT; "$@"; not_looked_notice
          cat "$RUN_DIR/notices" 2>/dev/null; cut -f1 "$RUN_DIR/notices.kv" 2>/dev/null | head -n 1; rm -rf "$RUN_DIR" ); }
 nl1() { not_looked 102 web "no DNS"; echo "$OS_NOTE"; }
