@@ -1530,6 +1530,86 @@ eq "report: notify URL only as 'set'" "1|0" "$(grep -c 'ntfy=set' <<<"$REP")|$(g
 eq "report: no names, storage IDs, addresses or the host name" "0" "$(grep -ciE "secret|zfs1|local-lvm|192\.168|/opt/app" <<<"$REP")"
 eq "report: per-guest settings counted (guests.d + tags), not named" "guest configs: 1 in guests.d; rehearse=1 security-only=0 notify-only=1 excluded=0" "$(grep '^guest configs:' <<<"$REP")"
 rm -rf "$RP"
+echo "== looking for updates that didn't work is not 'nothing to update'"
+SG=$(mktemp -d)   # guests: each one's package manager is a stub in $SG/NAME; sleep only counts
+gu() { local d=$SG/$1; mkdir -p "$d"; { echo '#!/bin/sh'; cat; } >"$d/$2"; printf '#!/bin/sh\necho x >>%s/slept\n' "$SG" >"$d/sleep"; chmod +x "$d/$2" "$d/sleep"; }
+pend() { local g=$1; shift; ( : >"$SG/slept"; gsh() { local s=$2; shift 2; PATH="$SG/$g:$PATH" sh -c "$s" sh "$@"; }
+         MAJOR_PIN_FILE=$SG/pin; os_pending 102 "$@"; wc -l <"$SG/slept" ) | paste -sd'|'; }
+gu ok apt-get <<'STUB'
+case "$*" in *update) exit 0 ;; *) cat "$PP_FIXTURES/apt-sim-tricky.txt" ;; esac
+STUB
+eq "os_pending apt: fresh lists: the numbers only, no waiting" "3 1|0" "$(pend ok apt-get)"
+gu nonet apt-get <<'STUB'
+case "$*" in *update) echo "W: Failed to fetch http://user:pw@deb.example.org/debian/dists/trixie/InRelease  Temporary failure resolving 'deb.example.org'" >&2
+    echo "W: Some index files failed to download. They have been ignored, or old ones used instead." >&2 ;; esac
+exit 0
+STUB
+eq "os_pending apt: exit 0 but no server reached: said, after a second try; without login and path" \
+   "0 0 its package lists could not all be refreshed: Failed to fetch http://deb.example.org Temporary failure resolving 'deb.example.org'|1" "$(pend nonet apt-get)"
+eq "os_pending apt norefresh: the lists are not looked at again" "0 0|0" "$(pend nonet apt-get norefresh)"
+gu back apt-get <<'STUB'
+case "$*" in *update) [ -s "${0%/*}/../slept" ] || echo "W: Failed to fetch http://deb.example.org/x  Connection timed out" >&2 ;; *) cat "$PP_FIXTURES/apt-sim-tricky.txt" ;; esac
+exit 0
+STUB
+eq "os_pending apt: a short dropout: the second try is good" "3 1|1" "$(pend back apt-get)"
+gu keys apt-get <<'STUB'
+case "$*" in *update) echo "W: https://pkgs.example.org/InRelease: Key is stored in legacy trusted.gpg keyring" >&2 ;; esac
+exit 0
+STUB
+eq "os_pending apt: other warnings are none of this" "0 0|0" "$(pend keys apt-get)"
+gu broken apt-get <<'STUB'
+case "$*" in *update) exit 0 ;; *) echo "E: Unmet dependencies. Try 'apt --fix-broken install' with no packages (or specify a solution)." >&2; exit 100 ;; esac
+STUB
+eq "os_pending apt: broken dependencies" \
+   "0 0 apt can't work out its updates: Unmet dependencies. Try 'apt --fix-broken install' with no packages (or specify a solution).|0" "$(pend broken apt-get)"
+gu dnfok dnf <<'STUB'
+case "$*" in *--security) echo "openssl.x86_64  3.2  baseos" ;; *) printf 'openssl.x86_64  3.2  baseos\nvim.x86_64  9.1  appstream\n' ;; esac
+exit 100
+STUB
+eq "os_pending dnf: updates (exit 100)" "2 1|0" "$(pend dnfok dnf)"
+gu dnfgone dnf <<'STUB'
+echo "Error: Failed to download metadata for repo 'gone': Cannot download repomd.xml: All mirrors were tried" >&2
+exit 1
+STUB
+eq "os_pending dnf: one repository gone: nothing is found at all, and that is said" \
+   "0 0 its package lists could not be refreshed: Failed to download metadata for repo 'gone': Cannot download repomd.xml: All mirrors were tried|1" "$(pend dnfgone dnf)"
+gu apkbad apk <<'STUB'
+case $1 in update) echo "WARNING: updating and opening https://dl.example.org/v3/main/x86_64/APKINDEX.tar.gz: DNS: transient error (try again later)"; exit 2 ;;
+    *) printf 'Installed: Available:\nzlib-1 < 2\n' ;; esac
+STUB
+eq "os_pending apk: the old lists still show one update; more may be missing" \
+   "1 0 its package lists could not all be refreshed: updating and opening https://dl.example.org DNS: transient error (try again later)|1" "$(pend apkbad apk)"
+eq "os_pending: a guest that stops answering" "0 0 looking for them did not finish" "$( (gsh() { return 124; }; os_pending 102 apt-get) )"
+eq "os_pending: no package manager (said elsewhere); no command could be run" "0 0|0 0 no command could be run in it" \
+   "$( (gsh() { return 126; }; os_pending 102 none; os_pending 102 "") | paste -sd'|')"
+eq "short_error: a failed connection: the first reason, without the addresses tried" \
+   "Failed to fetch http://deb.example.org Cannot initiate the connection to deb.example.org:80. - connect (101: Network is unreachable)" \
+   "$(short_error <<<"Failed to fetch http://deb.example.org/debian/dists/x/InRelease  Cannot initiate the connection to deb.example.org:80 (2001:db8::644). - connect (101: Network is unreachable) Could not connect to deb.example.org:80 (192.0.2.7), connection timed out")"
+nl() { ( RUN_DIR=$(mktemp -d); log() { :; }; notify_due() { return 0; }; GL=CT; "$@"; not_looked_notice
+         cat "$RUN_DIR/notices" 2>/dev/null; cut -f1 "$RUN_DIR/notices.kv" 2>/dev/null | head -n 1; rm -rf "$RUN_DIR" ); }
+nl1() { not_looked 102 web "no DNS"; echo "$OS_NOTE"; }
+nl8() { local i; for i in 1 2 3 4 5 6 7 8; do not_looked "10$i" a "no DNS"; done; }
+eq "one guest: a note on its result line and one notice" "updates may be missing: no DNS|- CT102 web: updates may be missing: no DNS|not-looked:CT102" "$(nl nl1 | paste -sd'|')"
+eq "eight guests: still one notice, shortened" "- 8 guests: updates may be missing|  CT101 a: no DNS|  and 2 more|not-looked:CT101,CT102,CT103,CT104,CT105,CT106,CT107,CT108" \
+   "$(nl nl8 | sed '3,7d' | paste -sd'|')"
+eq "nothing wrong: no notice" "" "$(nl true)"
+eq "status: the note is shown under the guest's line" "1" \
+   "$(d=$(mktemp -d); mkdir "$d/guests"; echo '{"results": [{"status": "ok", "os": "updates may be missing: no DNS"}]}' >"$d/guests/102.json"
+      printf '102\tCT\tweb\trunning\t\t0\n' | status_render "$d" | grep -c -- '-> OS packages: updates may be missing: no DNS'; rm -rf "$d")"
+# the host: the same, three tries a minute apart
+eval "$(sed -n '/^apt_lists() {/,/^}/p' "$LIB/host.sh")"
+al() { ( local g=$1; log() { :; }; sleep() { echo x >>"$SG/slept"; }; : >"$SG/slept"; apt-get() { "$SG/$g/apt-get" "$@"; }
+         apt_lists >/dev/null; echo "$?|$LISTS_WHY|$(wc -l <"$SG/slept")" ); }
+eq "host lists: fresh" "0||0" "$(al ok)"
+eq "host lists: no server reached (apt-get exits 0)" "1|Failed to fetch http://deb.example.org Temporary failure resolving 'deb.example.org'|2" "$(al nonet)"
+eq "host lists: a short dropout" "0||1" "$(al back)"
+gu fail apt-get <<'STUB'
+echo "E: The repository 'https://enterprise.example.org/debian trixie InRelease' is not signed." >&2
+exit 100
+STUB
+eq "host lists: apt-get fails" "2|The repository 'https://enterprise.example.org trixie InRelease' is not signed.|2" "$(al fail)"
+rm -rf "$SG"; unset -f gu pend nl nl1 nl8 al apt_lists
+
 echo "== guests it can't update: Windows VMs, no supported package manager"
 eq "is_windows: win11, w2k8, wxp, wvista yes; l26, other, none no" "0 0 0 0 1 1 1" \
    "$(for o in win11 w2k8 wxp wvista l26 other; do printf 'ostype: %s\n' "$o" | is_windows; echo -n "$? "; done; printf 'cores: 2\n' | is_windows; echo $?)"
