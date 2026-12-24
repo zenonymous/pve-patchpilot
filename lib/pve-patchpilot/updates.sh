@@ -29,14 +29,71 @@ apt_sim_count() { awk "$AWK_APT_COUNT"; }
 # apt_sim_security_pkgs < sim output -> package names whose candidate comes from a *-security origin
 apt_sim_security_pkgs() { awk "$AWK_APT_SECPKGS"; }
 
-os_pending() { # id pm [norefresh] -> "TOTAL SECURITY" (refreshes indexes and drops a major-version pin left by a crashed run)
+# Scripts run in the guest: refresh the package lists, find the updates. "@@why REASON" = updates may be missing. That has
+# to be said: apt exits 0 when a server can't be reached (it goes on with the old lists), dnf finds nothing at all when
+# one repository is gone, and "nothing pending" would look like up to date. A refresh that fails is tried once more after
+# 30 seconds. "@@end" = the script got to its end.
+PENDING_APT_SH=$(cat <<'EOS'
+lists() { e=$(apt-get -qq update 2>&1 >/dev/null) && ! printf '%s\n' "$e" | grep -q '^W: Failed to fetch'; }
+if [ "$2" != norefresh ]; then
+    rm -f "$1"   # a major-version pin left by a crashed run
+    lists || { sleep 30; lists; } ||
+        printf '@@why its package lists could not all be refreshed: %s\n' "$(printf '%s\n' "$e" | grep -E '^(E: |W: Failed to fetch)' | head -n 1 | cut -c4-)"
+fi
+s=$(apt-get -s full-upgrade 2>&1) ||
+    printf "@@why apt can't work out its updates: %s\n" "$(printf '%s\n' "$s" | grep '^E: ' | head -n 1 | cut -c4-)"
+printf '%s\n' "$s" | grep '^Inst '
+echo "@@end"
+EOS
+)
+PENDING_DNF_SH=$(cat <<'EOS'
+look() { o=$("$1" -q check-update 2>/dev/null); rc=$?; [ $rc = 0 ] || [ $rc = 100 ]; }
+look "$1" || { sleep 30; e=$("$1" -q check-update 2>&1 >/dev/null); look "$1"; } ||
+    printf '@@why its package lists could not be refreshed: %s\n' "$(printf '%s\n' "$e" | grep -v '^ *$' | head -n 1 | sed 's/^[Ee]rror: *//')"
+echo "$(printf '%s\n' "$o" | grep -cE '^[[:alnum:]]') $("$1" -q check-update --security 2>/dev/null | grep -cE '^[[:alnum:]]')"
+echo "@@end"
+EOS
+)
+PENDING_APK_SH=$(cat <<'EOS'
+lists() { e=$(apk update -q 2>&1); }
+lists || { sleep 30; lists; } ||
+    printf '@@why its package lists could not all be refreshed: %s\n' "$(printf '%s\n' "$e" | grep -E '^(WARNING|ERROR): ' | head -n 1 | sed 's/^[A-Z]*: //')"
+echo "$(apk version -l '<' 2>/dev/null | tail -n +2 | wc -l) 0"
+echo "@@end"
+EOS
+)
+# pending_why < output of these scripts -> why updates may be missing; nothing if all is well   (pure, unit-tested)
+pending_why() {
+    awk '/^@@why / {if (w == "") w = substr($0, 7)} /^@@end$/ {e = 1}
+         END {if (w != "") print w; else if (!e) print "looking for them did not finish"}' | short_error
+}
+os_pending() { # id pm [norefresh] -> "TOTAL SECURITY [WHY]" (refreshes the package lists; WHY: updates may be missing)
+    local out="" n="" why
     case $2 in
-        apt-get) if [ "${3:-}" = norefresh ]; then gsh "$1" 'apt-get -s full-upgrade 2>/dev/null' | apt_sim_count
-                 else gsh "$1" 'rm -f "$1"; apt-get -qq update >/dev/null 2>&1; apt-get -s full-upgrade 2>/dev/null' "$MAJOR_PIN_FILE" | apt_sim_count; fi ;;
-        dnf|yum) gsh "$1" "t=\$($2 -q check-update 2>/dev/null | grep -cE '^[[:alnum:]]'); s=\$($2 -q check-update --security 2>/dev/null | grep -cE '^[[:alnum:]]'); echo \$t \$s" ;;
-        apk)     gsh "$1" 'apk update -q >/dev/null 2>&1; echo "$(apk version -l "<" 2>/dev/null | tail -n +2 | wc -l) 0"' ;;
-        *) echo "0 0" ;;
+        apt-get) out=$(gsh "$1" "$PENDING_APT_SH" "$MAJOR_PIN_FILE" "${3:-refresh}"); n=$(apt_sim_count <<<"$out") ;;
+        dnf|yum) out=$(gsh "$1" "$PENDING_DNF_SH" "$2"); n=$(grep -m 1 -E '^[0-9]+ [0-9]+$' <<<"$out") ;;
+        apk)     out=$(gsh "$1" "$PENDING_APK_SH"); n=$(grep -m 1 -E '^[0-9]+ [0-9]+$' <<<"$out") ;;
+        none)    echo "0 0"; return ;;   # (process_guest says so)
+        *)       echo "0 0 no command could be run in it"; return ;;
     esac
+    why=$(pending_why <<<"$out")
+    printf '%s\n' "${n:-0 0}${why:+ $why}"
+}
+# not_looked ID NAME WHY -- updates may be missing: on the guest's result line, and in one notice for the whole run
+not_looked() {
+    OS_NOTE="updates may be missing: $3"; log "  $OS_NOTE"
+    printf '%s\t%s\t%s\n' "$GL$1" "$2" "$3" >>"$RUN_DIR/notlooked"
+}
+not_looked_notice() { # one for all guests: an outage of the internet connection is one problem, not fourteen
+    local n key text
+    [ -s "$RUN_DIR/notlooked" ] || return 0
+    n=$(wc -l <"$RUN_DIR/notlooked"); key=$(cut -f1 "$RUN_DIR/notlooked" | paste -sd,)
+    if [ "$n" = 1 ]; then text=$(awk -F'\t' '{print $1 " " $2 ": updates may be missing: " $3}' "$RUN_DIR/notlooked")
+    else
+        text="$n guests: updates may be missing"$'\n'$(head -n 6 "$RUN_DIR/notlooked" | awk -F'\t' '{print "  " $1 " " $2 ": " substr($3, 1, 130)}')
+        [ "$n" -gt 6 ] && text+=$'\n'"  and $((n - 6)) more"
+    fi
+    notice "not-looked:$key" "$text"
 }
 os_update() { # id pm mode(1|security) [names to hold back, space-separated (apt/dnf)]
     local ex=${4:-} x xs="" upd="apt-get -q update &&" ao=$APT_OPTS rf=--refresh tg=""

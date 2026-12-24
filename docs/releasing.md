@@ -44,6 +44,9 @@ works without the GitHub CLI.
 (legacy BIOS, GRUB) or `ext4`, from the official ISO with an answer file), copies the checkout in (`prepare`), and runs `unit`, `host` (the host self-tests:
 `--check-root-snapshot`, `--test-root-snapshot all`, `--test-kernel-trial`, with real reboots) and `e2e:SCENARIOS`
 (`tests/e2e.sh` inside the VM). Before each reboot test it snapshots the VM and rolls it back if it doesn't come back.
+If the internet connection drops, downloads wait and try again. A suite that needs the internet and fails while the
+connection was down gets one second try, for the guest tests only the scenarios that need it. The summary shows both
+tries: read the first one's log (`first-try-SUITE/`) before you trust the second.
 It runs as root on the PVE host, or anywhere with an API token. It only ever touches one VM: its VMID range, its pool,
 its tag, and it refuses to start when the storage is short of space. Addresses and the token live in
 `/etc/pp-nested-test.conf`, never in the repo. See the header of the script for every setting.

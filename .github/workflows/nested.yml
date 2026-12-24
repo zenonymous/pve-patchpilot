@@ -24,7 +24,7 @@ jobs:
     if: github.repository == 'zenonymous/pve-patchpilot'
     name: nested PVE (${{ matrix.layout }})
     runs-on: [pve-nested]
-    timeout-minutes: 300
+    timeout-minutes: 480          # includes waiting for the internet connection and second tries (tools/nested-net.sh)
     strategy:
       fail-fast: false
       max-parallel: 1             # one test VM at a time
@@ -34,6 +34,14 @@ jobs:
       NT_OUT: ${{ github.workspace }}/../../nested-out/${{ github.run_id }}-${{ matrix.layout }}
       SUITES: ${{ github.event.inputs.suites || 'unit host hostrun enc byhand e2e:debian,hooks,bisect,rehearse,alpine,vm,qcow2,podman,quadlet,pbs' }}
     steps:
+      - name: Wait for the internet connection    # the checkout below gives up after a minute
+        run: |
+          ok=0
+          for _ in $(seq 1 180); do
+            if curl -fsS -o /dev/null --max-time 8 https://github.com/robots.txt 2>/dev/null; then ok=$((ok + 1)); [ $ok -lt 3 ] || exit 0; else ok=0; fi
+            sleep 10
+          done
+          echo "no working internet connection for half an hour"; exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build the test VM (${{ matrix.layout }})
         run: |
