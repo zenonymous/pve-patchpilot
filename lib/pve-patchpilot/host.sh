@@ -233,6 +233,10 @@ host_snap_drop() { # [reason]
     rm -f "$SNAPINFO" "$PP_STATE_DIR/esp-backup.tar"
 }
 # host_snap_rollback REASON -> merge the snapshot back (takes effect at the next boot) and reboot. Does not return on success.
+RB_BY_HAND="rolled back by hand"
+rb_why() { # REASON -> the first line of the messages about a rollback
+    if [ "$1" = "$RB_BY_HAND" ]; then echo "Rolled back by hand (--rollback-root)."; else echo "The check after the update failed: $1"; fi
+}
 host_snap_rollback() {
     local reason=$1 vg esp ESP_BACKUP="" KERNEL_BEFORE=""
     vg=$(snap_vg)
@@ -257,7 +261,7 @@ host_snap_rollback() {
     fi
     log "ROLLBACK host root: merging $vg/$HOST_SNAP_NAME at the next boot ($reason)"
     notify "$PT host: ROLLING BACK ($(hostname))" high rotating_light \
-        "The check after the update failed: $reason"$'\n'"The root filesystem is merged back to its pre-update state; rebooting now. Host updates will be on hold afterwards."
+        "$(rb_why "$reason")"$'\n'"The root filesystem is merged back to its pre-update state; rebooting now. Host updates will be on hold afterwards."
     sleep 5
     KEEP_CLUSTER_LOCK=1   # cluster: the reboot lock stays ours until the post-boot check after the rollback
     systemctl reboot
@@ -370,7 +374,7 @@ zfs_snap_rollback() { # REASON -> arm the one-shot rollback boot and reboot. Doe
     fi
     log "ROLLBACK host root: the next boot (only) rolls $ds back to @$HOST_ZFS_SNAP, kernel $KERNEL_BEFORE ($reason)"
     notify "$PT host: ROLLING BACK ($(hostname))" high rotating_light \
-        "The check after the update failed: $reason"$'\n'"The root filesystem is rolled back to its pre-update snapshot during the next boot; rebooting now. Host updates will be on hold afterwards."
+        "$(rb_why "$reason")"$'\n'"The root filesystem is rolled back to its pre-update snapshot during the next boot; rebooting now. Host updates will be on hold afterwards."
     sleep 5
     systemctl reboot
     exit 0
@@ -681,7 +685,7 @@ EOF
         [ "$(snap_now)" = snapshot ] || die "no valid root snapshot ($(snap_now))"
         echo "Roll the host's root filesystem back to $(snap_label) and reboot now? Everything written to / since then is lost."
         confirm "" || { echo "aborted"; exit 1; }
-        take_lock 0; host_snap_rollback "rolled back by hand" ;;
+        take_lock 0; host_snap_rollback "$RB_BY_HAND" ;;
     test)
         case $TEST_MODE in good|fail|all) ;; *) die "usage: pve-patchpilot host --test-root-snapshot good|fail|all [--yes]" ;; esac
         echo "Test of the host root snapshot ($TEST_MODE): snapshot /, reboot now, check after boot."
@@ -897,7 +901,7 @@ if [ "$POST_BOOT" = 1 ]; then
                 exit 0
             fi
             notify "$PT host: rolled back to the pre-update state" high rotating_light \
-                "The check after the update failed: $REASON"$'\n'"The root filesystem is back to $SNAP_CREATED; running kernel $(uname -r). ${merged:-}"$'\n'"${evd:+Log of the failed boot: $evd/failed-boot.log}"$'\n'"Host updates are ON HOLD until you look at it: pve-patchpilot host --release-hold"
+                "$(rb_why "$REASON")"$'\n'"The root filesystem is back to $SNAP_CREATED; running kernel $(uname -r). ${merged:-}"$'\n'"${evd:+Log of the failed boot: $evd/failed-boot.log}"$'\n'"Host updates are ON HOLD until you look at it: pve-patchpilot host --release-hold"
             exit 0
         fi
         if [ -e "$HOLD" ]; then   # e.g. a failed full-upgrade already kept the snapshot and said why

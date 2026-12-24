@@ -9,6 +9,7 @@
   new programs, or apt's list of the new versions, there.
 - An encrypted btrfs root that asks for its passphrase at boot holds the reboot, as LVM and ZFS roots do.
 - The title of the message says when a reboot is needed by hand or was postponed.
+- After `host --rollback-root` the messages say that it was rolled back by hand, not that a check failed.
 
 **Backup Server and Mail Gateway**
 - Fixed: with `NOTIFY_STYLE=digest` nothing but failures was ever sent there. Each weekly run sends its message now.
