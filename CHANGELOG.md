@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-**Docker apps**
-- New: `IMAGE_MIN_AGE_DAYS`, a waiting period for ordinary images such as `latest`: a new image is installed once it has
-  stayed the same for that many days, after 14 days at the latest. Off by default.
-
 **Apps**
 - Fixed: a failed Pi-hole update was reported as `updated`. `pihole -up` exits 0 whatever happened, so the versions are
   now read again afterwards: still behind, or no answer, is a failed update (and rolled back).
