@@ -3,7 +3,8 @@
 1. `make check` passes, and the `nested` workflow (real-host tests, below) is green on the commit to release; run it
    by hand (Actions → nested → Run workflow) if the weekly run is older than the last change to update, snapshot,
    rollback or boot code.
-2. Move the `## X.Y.Z (unreleased)` heading in CHANGELOG.md to `## X.Y.Z (YYYY-MM-DD)`, commit.
+2. `tools/changelog.py release X.Y.Z` moves the entries from `changelog.d/` into a new section `## X.Y.Z (today)` of
+   CHANGELOG.md. Read it, add an introduction, commit. A tag with files left in `changelog.d/` is refused.
 3. Tag: `git tag -a vX.Y.Z -m vX.Y.Z` (signed: `-s`), push the tag (`git push origin vX.Y.Z`).
 4. The `release` workflow (`.github/workflows/release.yml`) builds it with `tools/release.sh X.Y.Z` →
    `pve-patchpilot-X.Y.Z.tar.gz`, `get.sh`, `SHA256SUMS`. That builds from the tag with `git archive` (only committed
