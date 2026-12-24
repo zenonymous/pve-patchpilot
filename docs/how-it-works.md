@@ -138,6 +138,8 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `HOST_SNAP_MIN_GB` | 2 | No root snapshot if less than this is free (volume group, or ZFS pool) |
 | `HOST_SNAP_MAX_GB` | 16 | LVM: largest size of the root snapshot |
 | `KERNEL_TRIAL` | 1 | Boot a new kernel once before it becomes the default; only after `host --setup-kernel-trial` |
+| `HOST_CHECKS` | | Your own checks of the host after its reboot; one that worked before and fails now counts as a failed update |
+| `HOST_CHECK_WAIT` | 180 | Seconds those checks get to succeed |
 | `STORAGE_MAX_PCT` | 92 | Storage other than LVM-thin and ZFS: no update above this use |
 | `STORAGE_WARN_PCT` | 85 | The same storage: warn above this use |
 | `REHEARSE` * | 0 | Try each apt/dnf update on an offline clone first (LVM-thin or ZFS) |
