@@ -37,6 +37,35 @@ PVE tags (GUI → guest → Tags, or `pct set <id> --tags "existing;patchpilot-e
 `patchpilot-exclude`, `patchpilot-notify` (report only), `patchpilot-security` (security updates only),
 `patchpilot-last` (update after the others). Or per file: `echo 'MODE=exclude' > /etc/pve-patchpilot/guests.d/<id>.conf`.
 
+## Test guests first
+Some updates pass every check and still cause trouble a day later. To find that out on one guest instead of all of them,
+tag it `patchpilot-test`:
+```bash
+pct set 105 --tags "web;patchpilot-test"     # --tags replaces the list: name the guest's other tags too
+pve-patchpilot doctor                        # shows which guests wait for it, and which have no test guest
+```
+- The test guest is updated first in each run. The other guests **with the same OS release** (Debian 13, say) install a
+  package version once it has run there for `TEST_DAYS` (3) and the test guest is still healthy.
+- Every night it is checked against its last healthy night: failed units, services, ports, containers, `CHECKS`. If
+  something is gone, you get a message, and what it got in the last three days stays off the other guests until it is
+  fixed, and then three days more. Something you removed or switched off yourself doesn't count. If it is meant to be like that now:
+  `pve-patchpilot approve <ID>`.
+- Only packages the test guest has can be tested, everything else is updated as always. So choose one that has what you
+  worry about (Docker, for example); you can have several, also with the same OS.
+- **Security updates don't wait.** `TEST_SECURITY=1` makes them wait too.
+- Apps have waiting periods of their own (`PIN_MIN_AGE_DAYS`, `HELPER_COOLDOWN_DAYS`). Alpine's packages don't wait, and
+  each cluster node looks at its own guests only.
+
+You notice yourself that the test guest has a problem since an update:
+```bash
+pve-patchpilot quarantine add 105 containerd.io   # hold that package back on all guests (14 days, or until a newer one)
+pve-patchpilot rollback 105                       # and undo the update there
+```
+What waits is in the summary, in the guest's Notes and in `status`: `waits="12 package(s) for test guest CT105, until
+2026-12-27"`. To update a guest without waiting: `pve-patchpilot guests --guest 110 --no-wait`; to never let it wait:
+`TEST_DAYS=0` in its `guests.d/110.conf`. A package that gets new versions all the time waits twice as long at most.
+If the test guest doesn't get an update at all (stopped, or the package is on hold in it), you are told after ten days.
+
 ## Logs and state
 ```bash
 journalctl -t pve-patchpilot-guests -t pve-patchpilot-host --since today
@@ -375,6 +404,7 @@ large, or 300+ files) is never passed unread: it holds, like a finding.
 - If it was a single OS package (apt/dnf), the run usually fixed itself: the result is `updated` with `held=<package>=<version>`
   and a notice naming the package and what it broke. The guest has every other update. Look at the package's bug
   tracker; the hold ends after `QUARANTINE_DAYS` or when a newer version is published, or release it by hand.
+- You found the package yourself, no check did: `pve-patchpilot quarantine add <id> <package>` holds it back everywhere.
 - `pve-patchpilot status` shows the reason, the evidence directory and the kept broken state per guest; the guest's
   Notes in the GUI say the same, and it carries the `patchpilot-failed` tag until the next good run.
 - Evidence: `/var/lib/pve-patchpilot/evidence/<id>-<time>/`: `summary.txt` (what was lost), `update.log`,

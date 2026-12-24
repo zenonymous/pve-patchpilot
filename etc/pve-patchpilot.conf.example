@@ -94,6 +94,13 @@ BISECT_MAX_MINUTES=60
 BISECT_MAX_CULPRITS=2       # more than this needed to explain the failure: plain rollback
 QUARANTINE_DAYS=14          # a version that broke a guest is held back on all guests this long (or until a newer one)
 
+# --- test guests first (apt/dnf guests) ---
+# Tag a guest patchpilot-test: it is updated first, and other guests with the same OS release get a package version only
+# once it has run there for TEST_DAYS and the guest is still healthy. Packages no test guest has don't wait.
+TEST_GUESTS=""              # the same without a tag: guest IDs, e.g. "105 110"
+TEST_DAYS=3                 # 0: don't wait (in guests.d/ID.conf: for that guest)
+TEST_SECURITY=0             # 1: security updates wait too
+
 # --- host root snapshot (root on LVM, free space in its volume group) ---
 HOST_ROOT_SNAPSHOT=1        # snapshot / before a host upgrade; dropped after a good boot
 HOST_SNAP_MIN_GB=2          # skip the snapshot if less is free in the VG (ZFS root: in the pool, also skipped if >= 90 % full)

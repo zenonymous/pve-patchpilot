@@ -213,6 +213,19 @@ apply_tags() {
     return 0
 }
 
+# test_guests -> IDs of this node's test guests (testfirst.sh): the tag <TAG_PREFIX>-test, or listed in TEST_GUESTS.
+# From the config files, all in one go: `pct config` takes half a second per guest.
+test_guests() {
+    local f=("$PP_PVE_DIR"/lxc/*.conf "$PP_PVE_DIR"/qemu-server/*.conf) l=()
+    for f in "${f[@]}"; do [ -r "$f" ] && l+=("$f"); done
+    [ ${#l[@]} -gt 0 ] || return 0
+    awk -v t="$TAG_PREFIX-test" -v ids=" ${TEST_GUESTS:-} " '
+        FNR == 1 {id = FILENAME; sub(/.*\//, "", id); sub(/\.conf$/, "", id); snap = 0; if (index(ids, " " id " ")) T[id] = 1}
+        /^\[/ {snap = 1}
+        !snap && /^tags:/ {n = split(substr($0, 6), a, /[;, ]+/); for (i = 1; i <= n; i++) if (a[i] == t) T[id] = 1}
+        END {for (id in T) print id}' "${l[@]}" | sort -n
+}
+
 # expand_order_last -> ORDER_LAST with the "dns" token replaced by dns_guests, de-duplicated, order kept
 expand_order_last() {
     local l d out=" "
@@ -222,7 +235,6 @@ expand_order_last() {
     done
     printf '%s' "${out# }"
 }
-# order_guests ID... -> ascending, then tagged <prefix>-last, then ORDER_LAST (in that order)
 sel_guests() { # IDS... (from --guest) -> sets the caller's sel: each once, checked, in the run order; dies on an unknown one
     local id seen=" "; sel=()
     for id in "$@"; do
@@ -234,16 +246,18 @@ sel_guests() { # IDS... (from --guest) -> sets the caller's sel: each once, chec
     return 0
 }
 
+# order_guests ID... -> test guests (testfirst.sh), the others ascending, then tagged <prefix>-last, then ORDER_LAST (in that order)
 order_guests() {
-    local id l normal=() tagged=() last=() ol
-    ol=" $(expand_order_last) "
+    local id l first=() normal=() tagged=() last=() ol tg
+    ol=" $(expand_order_last) "; tg=" $(test_guests | paste -sd' ') "
     for id in "$@"; do
         if [[ $ol == *" $id "* ]]; then continue
         elif g_tags "$id" | grep -qx "$TAG_PREFIX-last"; then tagged+=("$id")
+        elif [[ $tg == *" $id "* ]]; then first+=("$id")
         else normal+=("$id"); fi
     done
     for l in $ol; do [[ " $* " == *" $l "* ]] && last+=("$l"); done
-    printf '%s\n' "${normal[@]}" "${tagged[@]}" "${last[@]}" | sed '/^$/d'
+    printf '%s\n' "${first[@]}" "${normal[@]}" "${tagged[@]}" "${last[@]}" | sed '/^$/d'
 }
 
 # GUEST_BOOTSTATE_SH -> systemd: is-system-running; OpenRC: "running" once in the default runlevel with nothing

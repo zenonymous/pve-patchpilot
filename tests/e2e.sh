@@ -15,6 +15,9 @@
 #            must find exactly it, hold it, apply all the others, quarantine it, and hold it on the next run too
 #   sources: a package source that is gone doesn't stop the updates of the others; a package that can't be downloaded is
 #            reported: nothing installed, no rollback, no restart, no search for a culprit; the next run installs it
+#   first  : test guests first: the test guest is updated first, the other one gets only security updates and what the
+#            test guest doesn't have; a service of the test guest that stops keeps the rest waiting, days later it goes
+#            in (rehearsed); --no-wait, quarantine add; the same with dnf and real updates
 #   rehearse: REHEARSE=1: an update whose package hook quietly stops a service must fail on the offline clone and
 #            leave the real guest untouched; without the hook the rehearsal passes and the real guest is updated
 #   release: Debian 12 -> 13 via `release-upgrade`: a rehearsal that breaks a service leaves the guest on 12; a
@@ -73,7 +76,7 @@ IMGDIR=${E2E_IMAGE_DIR:-/var/lib/vz/pp-e2e-img}
 IMGURL=${E2E_VM_IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/latest}
 IMGNAME=debian-13-genericcloud-amd64.qcow2
 NOTES="pve-patchpilot "
-KEEP=0 KEEP_TMPL=0 ONLY="debian,bisect,sources,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman,quadlet,pbs"
+KEEP=0 KEEP_TMPL=0 ONLY="debian,bisect,sources,first,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman,quadlet,pbs"
 PBSTORE=${E2E_PBS_STORAGE:-}
 while [ $# -gt 0 ]; do
     case $1 in
@@ -471,6 +474,97 @@ touch /run/pp-e2e-same-boot'
     pct exec "$G" -- mv /root/pp-e2e-good_3.0.deb /opt/pp-repo/
     run "$G"
     ok  "the next run installs it"                 "updated|3.0|" "$(field "$RES" status)|$(good)|$(field "$RES" os)"
+fi
+
+if want first; then
+    T=$((BASE + 19)) O=$((BASE + 20))
+    say "first: CT $T (test guest) and CT $O (waits for it)"
+    mkct "$T" 'debian-13-standard' pp-e2e-test
+    mkct "$O" 'debian-13-standard' pp-e2e-other
+    pct set "$T" --tags "$(pct config "$T" | sed -n 's/^tags: //p');patchpilot-test"
+    # only our own sources in both: /opt/pp-repo, and /opt/pp-sec, whose Release file makes it a security archive
+    for id in "$T" "$O"; do pct exec "$id" -- bash -c '
+set -e
+mk() { # name version [control line]
+    d=$(mktemp -d); mkdir -p "$d/DEBIAN"
+    printf "Package: %s\nVersion: %s\n%sArchitecture: all\nMaintainer: e2e <e2e@localhost>\nDescription: pve-patchpilot e2e test package\n" "$1" "$2" "${3:+$3
+}" >"$d/DEBIAN/control"
+    dpkg-deb --build --root-owner-group "$d" "/root/debs/$1_$2.deb" >/dev/null; rm -rf "$d"
+}
+mkdir -p /root/debs /root/apt-off /opt/pp-repo /opt/pp-sec
+for v in 1.0 2.0 3.0 4.0; do mk pp-e2e-lib $v; done
+mk pp-e2e-app 1.0 "Depends: pp-e2e-lib"; mk pp-e2e-app 2.0 "Depends: pp-e2e-lib (>= 2.0)"
+for p in pp-e2e-own pp-e2e-sec; do mk $p 1.0; mk $p 2.0; done
+cat >/root/idx <<"X"
+for r in /opt/pp-repo /opt/pp-sec; do cd $r
+    for f in *.deb; do dpkg-deb -f "$f"; echo "Filename: ./$f"; echo "Size: $(stat -c %s "$f")"; echo "SHA256: $(sha256sum "$f" | cut -d" " -f1)"; echo; done >Packages
+done   # (in /opt/pp-sec now)
+printf "Origin: pp\nLabel: pp\nSuite: stable-security\nDate: %s\nSHA256:\n %s %s Packages\n" "$(LC_ALL=C date -u "+%a, %d %b %Y %T UTC")" "$(sha256sum Packages | cut -d" " -f1)" "$(stat -c %s Packages)" >Release
+X
+cd /root/debs; mv pp-e2e-lib_2.0.deb pp-e2e-app_2.0.deb pp-e2e-own_2.0.deb /opt/pp-repo/; mv pp-e2e-sec_2.0.deb /opt/pp-sec/; bash /root/idx
+for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do [ -e "$f" ] && mv "$f" /root/apt-off/; done
+printf "deb [trusted=yes] file:/opt/pp-repo ./\ndeb [trusted=yes] file:/opt/pp-sec ./\n" >/etc/apt/sources.list.d/pp-e2e.list
+dpkg -i pp-e2e-lib_1.0.deb pp-e2e-app_1.0.deb pp-e2e-sec_1.0.deb $1 >/dev/null; apt-mark auto pp-e2e-lib >/dev/null
+printf "[Unit]\nDescription=pp e2e long-running service\n[Service]\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n" >/etc/systemd/system/pp-e2e-sleep.service
+systemctl daemon-reload; systemctl enable --now pp-e2e-sleep.service >/dev/null 2>&1' _ "$([ "$id" = "$O" ] && echo pp-e2e-own_1.0.deb)"; done   # the test guest doesn't have pp-e2e-own
+    vers() { pct exec "$1" -- sh -c 'for p in lib app own sec; do dpkg-query -W -f "\${Version} " pp-e2e-$p 2>/dev/null || printf -- "- "; done' | sed 's/ $//'; }
+    newlib() { for id in "$T" "$O"; do pct exec "$id" -- sh -c "mv /root/debs/pp-e2e-lib_$1.deb /opt/pp-repo/ && bash /root/idx && apt-get -qq update"; done; }
+    rest() { grep -o 'RESULT .*' "$LOGF" | head -n 1; }   # the test guest's result line (it runs first)
+    run "$O" --guest "$T"
+    ok  "the test guest is updated first"          "$T $O" "$(grep -oE 'RESULT ct=[0-9]+' "$LOGF" | grep -oE '[0-9]+$' | paste -sd' ')"
+    ok  "the test guest gets everything"           "updated|2.0 2.0 - 2.0" "$(field "$(rest)" status)|$(vers "$T")"
+    ok  "the other one: the security update and what only it has" "updated|2|1.0 1.0 2.0 2.0" "$(field "$RES" status)|$(field "$RES" pkgs)|$(vers "$O")"
+    ok  "the rest waits, and it says until when"   "2 package(s) for test guest CT$T, until $(date -d '+3 days' +%F)" "$(field "$RES" waits)"
+    okm "...in its Notes"                          "waiting: 2 package" "$(notes "$O" | tr '\n' ' ')"
+    ok  "...and in status"                         "1" "$(pp status | grep -c 'waiting: 2 package')"
+    # a service of the test guest stops the day after (no update did that): not healthy -> it goes on waiting
+    pct exec "$T" -- systemctl stop pp-e2e-sleep.service
+    run "$O" --guest "$T"
+    okm "a service of the test guest is gone: noticed" "NOT healthy: lost: service pp-e2e-sleep.service no longer running" "$(cat "$LOGF")"
+    ok  "...what it got waits until that is fixed" "ok|1.0 1.0 2.0 2.0|2 package(s) for test guest CT$T, until healthy again" "$(field "$RES" status)|$(vers "$O")|$(field "$RES" waits)"
+    pp approve "$(pp held | awk '/test guest is no longer/ {print $1}')" >/dev/null
+    run "$O" --guest "$T"
+    okm "approved: accepted as it is now"          "accepted as it is now" "$(cat "$LOGF")"
+    okm "...and the waiting has an end again"      "until $(date +%Y)|until $(date -d '+3 days' +%Y)" "$(field "$RES" waits)"
+    # "four days later": the files the installation time is read from get an older date; with a rehearsal on the way
+    pct exec "$T" -- sh -c 'systemctl start pp-e2e-sleep.service; touch -d "4 days ago" /var/lib/dpkg/info/pp-e2e-*.list'
+    echo 'REHEARSE=1' >"$W/conf/guests.d/$O.conf"
+    run "$O" --guest "$T"
+    ok  "days later, still healthy: the other guest gets the rest" "updated|2|2.0 2.0 2.0 2.0|" "$(field "$RES" status)|$(field "$RES" pkgs)|$(vers "$O")|$(field "$RES" waits)"
+    okm "...rehearsed with the same packages"      "rehearsal passed" "$(cat "$LOGF")"
+    ok  "...a package that came as a dependency is still marked so" "pp-e2e-lib" "$(pct exec "$O" -- apt-mark showauto | grep pp-e2e)"
+    rm -f "$W/conf/guests.d/$O.conf"
+    # switched off on purpose; and not waiting, for once
+    newlib 3.0; pct exec "$T" -- systemctl disable --now pp-e2e-sleep.service >/dev/null 2>&1
+    run "$O" --guest "$T"
+    ok  "a service that was switched off is not a failure" "1|0" "$(grep -c 'removed or switched off since the last run: pp-e2e-sleep.service' "$LOGF")|$(grep -c 'NOT healthy' "$LOGF")"
+    ok  "the next version waits again"             "3.0|2.0|ok|0" "$(vers "$T" | cut -d' ' -f1)|$(vers "$O" | cut -d' ' -f1)|$(field "$RES" status)|$(field "$RES" pkgs)"
+    run "$O" --no-wait
+    ok  "--no-wait: installed"                     "updated|3.0|" "$(field "$RES" status)|$(vers "$O" | cut -d' ' -f1)|$(field "$RES" waits)"
+    newlib 4.0
+    okm "quarantine add: held back by hand"        "pp-e2e-lib=4.0 is held back on all guests" "$(pp quarantine add "$T" pp-e2e-lib)"
+    run "$O" --guest "$T"
+    ok  "...on the test guest and the other one"   "3.0|3.0|pp-e2e-lib=4.0|pp-e2e-lib=4.0" "$(vers "$T" | cut -d' ' -f1)|$(vers "$O" | cut -d' ' -f1)|$(field "$(rest)" held)|$(field "$RES" held)"
+    pp quarantine release pp-e2e-lib >/dev/null
+    pct stop "$T"; pct stop "$O"
+
+    T=$((BASE + 21)) O=$((BASE + 22))
+    say "first (dnf, real updates): CT $T (test guest) and CT $O"
+    mkct "$T" 'almalinux-10-default' pp-e2e-dnftest
+    mkct "$O" 'almalinux-10-default' pp-e2e-dnfother
+    pct set "$T" --tags "$(pct config "$T" | sed -n 's/^tags: //p');patchpilot-test"
+    left() { pct exec "$O" -- sh -c "dnf -q check-update $1 2>/dev/null | awk 'NF == 3 && \$1 ~ /\\./' | grep -c ."; }   # updates it still has
+    run "$O" --guest "$T"
+    if [ "$(field "$(rest)" pkgs)" = 0 ]; then info "no updates for this template: nothing to test"
+    else
+        ok  "dnf: the test guest gets everything"  "updated" "$(field "$(rest)" status)"
+        okm "dnf: the other one waits"             "^[0-9]+ package\(s\) for test guest CT$T, until " "$(field "$RES" waits)"
+        ok  "dnf: ...but not for security updates" "0" "$(left --security)"
+        okm "dnf: updates are left"                '^[1-9]' "$(left)"
+        awk -F'\t' -v OFS='\t' '$3 ~ /^[0-9]+$/ {$3 -= 4 * 86400} {print}' "$W/state/testguests/$T.tsv" >"$W/tsv" && cp "$W/tsv" "$W/state/testguests/$T.tsv"
+        run "$O"
+        ok  "dnf: days later it gets the rest"     "updated||0" "$(field "$RES" status)|$(field "$RES" waits)|$(left)"
+    fi
 fi
 
 if want rehearse; then

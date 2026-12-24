@@ -2,7 +2,7 @@
 # pve-patchpilot guests -- snapshot, update, health-check and (on failure) roll back guests: LXC containers and
 # QEMU VMs. VMs are included when their config has the guest agent enabled (agent: 1); commands run through it.
 #
-#   pve-patchpilot guests [--dry-run] [--guest ID]... [--stopped] [--simulate-health-failure] [--allow-cluster]
+#   pve-patchpilot guests [--dry-run] [--guest ID]... [--stopped] [--no-wait] [--simulate-health-failure] [--allow-cluster]
 #   pve-patchpilot status                     : last runs, per-guest result and newest restore point
 #   pve-patchpilot rollback ID [SNAP|VOLID] [--yes] [--dry-run] : back to the newest (or given) restore point
 #   pve-patchpilot inspect ID [SNAP] [--yes] [--dry-run]  : copy a kept failed state into a new guest without network
@@ -11,10 +11,12 @@
 #   default    : all *running* guests (nightly timer)
 #   --stopped  : all *stopped* guests: snapshot, start, update, check, stop (monthly timer)
 #   --guest ID : just this guest, whatever its state (repeatable: these guests, in the usual order)
+#   --no-wait  : install what waits for a test guest now (TEST_DAYS)
 #   --simulate-health-failure : real run, but force the health check to fail (rollback test)
 #
 # PVE tags (GUI-editable, override guests.d MODE): patchpilot-exclude, patchpilot-notify,
-# patchpilot-security (security updates only), patchpilot-last (process at the end).
+# patchpilot-security (security updates only), patchpilot-last (process at the end), patchpilot-test (updated first;
+# the other guests with the same OS get a package version once it has run there for TEST_DAYS).
 set -uo pipefail
 # SPDX-License-Identifier: GPL-3.0-or-later
 GL=CT; RK=ct   # display label / result key of the guest being processed (VM / vm for QEMU guests)
@@ -33,7 +35,7 @@ PP_LIB_DIR=${PP_LIB_DIR:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")}
 . "$PP_LIB_DIR/held.sh"
 CANARIES=()   # per guest (guests.d); reset for each guest in process_guest
 
-SEL_GUEST="" ; STOPPED_RUN=0 ; SIM_FAIL=0
+SEL_GUEST="" ; STOPPED_RUN=0 ; SIM_FAIL=0 ; NO_WAIT=0
 RUN_DIR=${RUN_DIR:-}
 
 result() {
@@ -42,7 +44,7 @@ result() {
     # per-guest findings of this run (majors.sh, outdated.sh, radar.sh) ride along on the guest's result line
     local kv f n v
     if [[ $line =~ ^(ct|vm)= ]]; then
-        for kv in majors:MAJORS restarted:RESTARTED fixes:FIXES advisories:ADVISORIES eol:EOL sec_held:SEC_HELD os:OS_NOTE; do
+        for kv in majors:MAJORS restarted:RESTARTED fixes:FIXES advisories:ADVISORIES eol:EOL sec_held:SEC_HELD os:OS_NOTE waits:WAITS; do
             f=${kv%%:*}; n=${kv#*:}; v=${!n:-}
             [ -n "$v" ] && [[ $line != *" $f="* ]] && line+=" $f=\"${v//\"/}\""
         done
@@ -74,6 +76,7 @@ notice() { # key text [urgent] -> deduplicated notify-only item; "urgent" ones a
 . "$PP_LIB_DIR/updates.sh"
 . "$PP_LIB_DIR/vzdump.sh"
 . "$PP_LIB_DIR/bisect.sh"
+. "$PP_LIB_DIR/testfirst.sh"
 . "$PP_LIB_DIR/rehearse.sh"
 . "$PP_LIB_DIR/commands.sh"
 
@@ -94,7 +97,7 @@ process_guest() { # id
     # per-guest config (subshell: does not leak)
     MODE=auto; OS_UPDATE=1; APPS=(); APPS_DEFER=0; CHECKS=(); DOCKER_HEALTH_IGNORE=""; AUTO_ROLLBACK=1; COMPOSE_PREFLIGHT_ACK=""; CANARIES=()
     HELPER_REPO=""; HELPER_VERSION_FILE=""; HELPER_ACK=""   # HELPER_ACK: the token(s) from a review notice (one per set of findings)
-    GL=$(g_label "$id"); RK=${GL,,}; APP_FAILED=0; HELD=""; HELD_NAMES=""; SEC_HELD=""
+    GL=$(g_label "$id"); RK=${GL,,}; APP_FAILED=0; HELD=""; HELD_NAMES=""; SEC_HELD=""; WAITS=""; OS_ONLY=""
     PKG_ALLOW_MAJOR=(); MAJORS=""; MAJOR_EXCLUDE=""; MAJOR_TARGETS=""; MAJOR_PIN_ERR=0; RESTARTED=""; ADVISORY_REPOS=(); FIXES=""; ADVISORIES=""; EOL=""; OS_NOTE=""
     if [ -r "$PP_CONF_DIR/guests.d/$id.conf" ] && ! conf_load guest "$PP_CONF_DIR/guests.d/$id.conf"; then
         name=$(g_name "$id")
@@ -187,12 +190,14 @@ process_guest() { # id
     release_check "$id" "$name"
     detect_unconfigured "$id"
 
+    if grep -qx "$id" "$RUN_DIR/testguests" && [ -n "$(pm_family "$pm")" ]; then tf_health "$id" "$name"; fi   # testfirst.sh
+
     [ "${AWAY:-0}" = 1 ] && away_guest "$id" "$name" "$pm"
 
     # ---- plan / notify-only ----
     pending=0; sec=0
     if [ "$OS_UPDATE" != 0 ]; then
-        read -r pending sec a < <(os_pending "$id" "$pm"); [ -n "$a" ] && not_looked "$id" "$name" "$a"
+        read -r pending sec a < <(os_pending "$id" "$pm"); if [ -n "$a" ]; then not_looked "$id" "$name" "$a"; else : >"$RUN_DIR/offer.$id"; fi
         # vendor packages stay on their major version (majors.sh); apt: count again with the pin in place
         if vendor_majors "$id" "$pm" "$name"; then
             if [ "$pm" = apt-get ] && [ "$DRY_RUN" != 1 ] && [ "$MODE" != notify ]; then read -r pending sec _ < <(os_pending "$id" "$pm" norefresh)
@@ -215,6 +220,7 @@ process_guest() { # id
     # fleet quarantine: versions that broke a guest recently are held back here too; keep the pending list for bisect
     if [ -n "$(pm_family "$pm")" ] && [ "$pending" -gt 0 ] && [ "$OS_UPDATE" != 0 ]; then
         pending_pkgs "$id" "$pm" "$RUN_DIR/sim.$id" >"$RUN_DIR/pend.$id"
+        [ -e "$RUN_DIR/offer.$id" ] && [ "$OS_UPDATE" = 1 ] && cp "$RUN_DIR/pend.$id" "$RUN_DIR/offer.$id"   # (tf_record)
         if [ -n "$MAJOR_EXCLUDE" ]; then
             awk -v h=" $MAJOR_EXCLUDE " 'index(h, " " $1 " ") == 0' "$RUN_DIR/pend.$id" >"$RUN_DIR/pend.$id.tmp" && mv "$RUN_DIR/pend.$id.tmp" "$RUN_DIR/pend.$id"
         fi
@@ -236,6 +242,8 @@ process_guest() { # id
             fi
         fi
     fi
+    # test guests first (testfirst.sh): what a test guest hasn't run long enough waits
+    if [ "$pending" -gt 0 ] && [ "$OS_UPDATE" != 0 ] && [ "$MODE" != notify ] && tf_applies "$id" "$pm"; then tf_wait "$id" "$pm"; fi
     # security radar + end-of-life radar (radar.sh): what tonight's update fixes, open advisories, unsupported software
     [ "$pending" -gt 0 ] && [ "$OS_UPDATE" != 0 ] && radar_os "$id" "$name" "$pm"
     radar_apps "$id" "$name"
@@ -402,6 +410,7 @@ main() {
             --dry-run) DRY_RUN=1 ;;
             --guest) SEL_GUEST+="${SEL_GUEST:+ }${2:?--guest needs an ID}"; shift ;;
             --stopped) STOPPED_RUN=1 ;;
+            --no-wait) NO_WAIT=1 ;;
             --simulate-health-failure) SIM_FAIL=1 ;;
             --allow-cluster) ALLOW_CLUSTER=1 ;;
             -h|--help) sed -n '2,/^[^#]/{/^#/p}' "$0"; exit 0 ;;
@@ -421,6 +430,7 @@ main() {
     started=$(date +%FT%T%z)
 
     mapfile -t all < <(all_guest_ids)
+    tf_begin
     if [ -n "$SEL_GUEST" ]; then
         # shellcheck disable=SC2086  # a space-separated list of IDs
         sel_guests $SEL_GUEST
@@ -451,8 +461,10 @@ main() {
         major_pin_remove "$id"
         [ -e "$RUN_DIR/histpending.$id" ] &&
             history_after "$id" "$(grep -E "^(ct|vm)=$id " "$RUN_DIR/results" | tail -n 1 | grep -oE 'status=[a-z-]+' | cut -d= -f2)"
+        tf_record "$id"
     done
     not_looked_notice
+    tf_stuck_notice
 
     # ---------- address watch: a guest whose address moved (DHCP after a reboot) breaks links and bookmarks ----------
     if [ "$DRY_RUN" != 1 ] && [ "$STOPPED_RUN" != 1 ] && [ -z "$SEL_GUEST" ] && [ "$IP_WATCH" = 1 ]; then
