@@ -46,7 +46,7 @@ The full list of what is tested, what should work and what is skipped: [docs/com
 - Host root snapshot + automatic host rollback: root on LVM (the default ext4/xfs install, free space in the volume
   group) or on ZFS (the installer's ZFS option, booted through `proxmox-boot-tool`: UEFI, with or without Secure Boot,
   or legacy BIOS, pool below 90 % full). Kernel trial: UEFI with GRUB on `/boot/efi`, or `proxmox-boot-tool` (systemd-boot or GRUB).
-  With Secure Boot on, only for a ZFS root so far. Not on Btrfs or on an encrypted ZFS root: there the host is updated and checked after
+  Both also work with Secure Boot on. Not on Btrfs or on an encrypted ZFS root: there the host is updated and checked after
   the reboot, without automatic rollback. Details: [safety model](docs/safety-model.md#the-host).
 - Compose apps: Docker with the compose plugin, or Podman with docker-compose as its compose provider and `podman.socket`
   enabled ([docs/operations.md](docs/operations.md#podman-instead-of-docker)); Quadlet and other auto-update units,

@@ -182,7 +182,11 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   reboot) or hangs and is reset, the firmware boots normally, i.e. the old kernel: the new one is held back until a
   newer one is installed, and you get a notification. This also covers a kernel that doesn't boot at all, which the
   root rollback can't. A kernel that hangs without panicking still needs a reset (power button or a watchdog).
-  Not with Secure Boot on: it doesn't let the firmware start a Proxmox kernel directly.
+  With Secure Boot on, the firmware doesn't start a Proxmox kernel directly, so GRUB does it: while a trial is pending,
+  `/boot/grub/custom.cfg` holds an entry for the kernel in `\EFI\pp-trial\`, chosen by a flag in `grubenv` next to it.
+  GRUB clears that flag before it starts the kernel, and boots the old kernel if it can't. Afterwards all of it is
+  removed; your own lines in `custom.cfg` stay. If you turn Secure Boot on later, run `--remove-kernel-trial` and
+  `--setup-kernel-trial` again: until then new kernels are booted without a trial, and the log says so.
 - **Kernel trial with `proxmox-boot-tool` + systemd-boot** (ZFS-root installs): the setup adds `panic=30` to
   `/etc/kernel/cmdline` and runs `proxmox-boot-tool refresh`; nothing else is installed. Before the reboot the previous
   kernel is kept as the default with `proxmox-boot-tool kernel pin <previous>` (remembered as pve-patchpilot's own pin:
