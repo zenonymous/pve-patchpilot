@@ -412,7 +412,8 @@ doctor_guest() { # id -> one line per guest, sub-lines for issues
             majors)     issues+=("new major version waiting for your OK: $f (the last run's notice says how to allow it)") ;;
             advisories) issues+=("open security advisories: $f"); [ "$lvl" = ok ] && lvl=warn ;;
             eol)        issues+=("end of life: $f"); [ "$lvl" = ok ] && lvl=warn ;;
-            os)         issues+=("OS packages $f: update the OS yourself, or tag it $TAG_PREFIX-exclude"); lvl=bad ;;
+            os)         if [[ $f == "updates may be missing: "* ]]; then issues+=("$f (in the last run; fix it in the guest, then: pve-patchpilot guests --guest $id)")
+                        else issues+=("OS packages $f: update the OS yourself, or tag it $TAG_PREFIX-exclude"); fi; lvl=bad ;;
         esac
     done < <(python3 -I -c 'import json,sys
 try: r = (json.load(open(sys.argv[1])).get("results") or [{}])[0]

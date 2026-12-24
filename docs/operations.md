@@ -412,4 +412,7 @@ large, or 300+ files) is never passed unread: it holds, like a finding.
 - **Refused: thin pool ... data=9x%**: free space (`pct fstrim`, delete old snapshots) or raise the limit knowingly.
 - **A guest is rolled back every night**: the reason is in `status` and the notification; fix it, or tag the guest
   `patchpilot-notify` until you can. A failed unit that was already failed before the update does not count (it gets its own notice).
+- **"updates may be missing: ..."**: the guest (or host) could not look for updates; the reason follows. It keeps its
+  status (`ok` if it is healthy), but it may be behind. Usual causes: no DNS or internet in the guest, a third-party
+  repository that is gone or whose key expired (with dnf, one of those hides the updates of all the others).
 - **VM skipped: agent not responding**: install and start `qemu-guest-agent` in the VM and enable it in the VM options.
