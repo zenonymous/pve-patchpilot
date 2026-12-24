@@ -1234,6 +1234,13 @@ eq "zfs_rollback_ready, GRUB: still ready in the boot that rolled back (root=...
 eq "zfs_rollback_ready, GRUB: another root or snapshot -> not ready" "1 1" \
    "$(zr 'root=ZFS=rpool/ROOT/pve-2 ro' | grep -c 'rc=1') $(zr 'root=ZFS=rpool/ROOT/pve-1@other ro' | grep -c 'rc=1')"
 unset -f zr
+BM=$(mktemp -d); echo 7CE3-6347 >"$BM/uuids"
+bm() { ( eval "$(hfn pbt_host; hfn pbt_grub; awk '/^pbt_sdboot\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$LIB/host.sh")"; PBT_UUIDS=$BM/uuids SDB_VARS=$BM SDB_GUID=g
+         proxmox-boot-tool() { echo "$BT"; }; BT="7CE3-6347 is configured with: $1 (versions: x)"
+         bootctl() { :; }; grub-editenv() { :; }; pbt_sdboot && echo sdboot; pbt_grub && echo grub; echo end ) 2>&1 | paste -sd'|'; }
+eq "boot mode: GRUB under proxmox-boot-tool (Secure Boot has no LoaderInfo) -> grub, and no error text" "grub|end" "$(bm grub)"
+eq "boot mode: systemd-boot is not taken for GRUB" "end" "$(bm uefi)"
+rm -rf "$BM"; unset -f bm
 eq "snap kind: LVM root"  "lvm" "$(STUB_LVS_ROOT='pve root linear' snap_kind)"
 eq "snap kind: ZFS root"  "zfs" "$(STUB_FINDMNT='rpool/ROOT/pve-1 zfs' snap_kind)"
 eq "snap kind: neither"   ""    "$(STUB_FINDMNT='/dev/sda2 ext4' snap_kind)"

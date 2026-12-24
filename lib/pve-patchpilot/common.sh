@@ -693,7 +693,7 @@ zfs_rollback_cmdline() {
 }
 # sdboot_entry TITLE VERSION OPTIONS LINUX INITRD -> a systemd-boot (Boot Loader Specification type #1) entry   (pure)
 sdboot_entry() { printf 'title    %s\nversion  %s\noptions  %s\nlinux    %s\ninitrd   %s\n' "$@"; }
-# ---- GRUB managed by proxmox-boot-tool (legacy BIOS): grub.cfg, grubenv and custom.cfg live on every ESP. Our one-time
+# ---- GRUB managed by proxmox-boot-tool (legacy BIOS, Secure Boot): grub.cfg, grubenv and custom.cfg live on every ESP. Our one-time
 # entries go into custom.cfg (sourced by grub.cfg's 41_custom, untouched by proxmox-boot-tool refresh), between markers;
 # GRUB boots next_entry from grubenv once and clears it (save_env) before starting the kernel. ----
 # grub_linux_opts KERNEL < grub.cfg -> the options of KERNEL's normal (not recovery) entry; rc 1 if none   (pure, unit-tested)

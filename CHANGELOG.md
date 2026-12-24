@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Secure Boot**
+- Host root rollback and the kernel trial now work with Secure Boot on when the root is on ZFS (GRUB managed by
+  `proxmox-boot-tool`). On an ext4 or xfs root the kernel trial is still refused.
+- Fixed: host commands printed `No such file or directory` on UEFI hosts that boot GRUB through `proxmox-boot-tool`.
+
 **Apps**
 - Fixed: a failed Pi-hole update was reported as `updated`. `pihole -up` exits 0 whatever happened, so the versions are
   now read again afterwards: still behind, or no answer, is a failed update (and rolled back).
