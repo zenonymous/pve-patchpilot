@@ -91,10 +91,18 @@ pass=0; fail=0; CREATED=(); STORE_ADDED=0 IMG_DOWNLOADED=0
 say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 info() { printf '   %s\n' "$*"; }
 ok()   { if [ "$2" = "$3" ]; then pass=$((pass + 1)); printf '   ok   %s\n' "$1"
-         else fail=$((fail + 1)); printf '   FAIL %s\n        expected: %s\n        actual:   %s\n' "$1" "$2" "$3"; fi; }
+         else fail=$((fail + 1)); BAD+=" $NOW"; printf '   FAIL %s\n        expected: %s\n        actual:   %s\n' "$1" "$2" "$3"; fi; }
 okm()  { if [[ $3 =~ $2 ]]; then pass=$((pass + 1)); printf '   ok   %s\n' "$1"
-         else fail=$((fail + 1)); printf '   FAIL %s\n        expected to match: %s\n        actual: %s\n' "$1" "$2" "$3"; fi; }
-want() { [[ ",$ONLY," == *",$1,"* ]]; }
+         else fail=$((fail + 1)); BAD+=" $NOW"; printf '   FAIL %s\n        expected to match: %s\n        actual: %s\n' "$1" "$2" "$3"; fi; }
+NOW="" RAN="" BAD="" FINISHED=0   # the scenario running now, those started, those with a failed check, all done?
+want() { [[ ",$ONLY," == *",$1,"* ]] || return 1; NOW=$1 RAN+=" $1"; }
+to_run_again() { # -> the scenarios that failed, broke off or did not get their turn, comma-separated
+    local s out=""
+    for s in ${ONLY//,/ }; do
+        [[ " $BAD " == *" $s "* || " $RAN " != *" $s "* ]] || { [ "$FINISHED" = 0 ] && [ "$s" = "$NOW" ]; } || continue
+        out+=",$s"
+    done; echo "${out#,}"
+}
 
 [ "$(id -u)" = 0 ] || { echo "run as root on a PVE node" >&2; exit 1; }
 # one run at a time: two runs would share guest IDs, storage and templates and break each other
@@ -106,6 +114,7 @@ command -v pct >/dev/null && command -v pveam >/dev/null || { echo "pct/pveam no
 cleanup() {
     local id v
     say "cleanup"
+    [ -z "$(to_run_again)" ] || info "to run again: $(to_run_again)"
     [ -n "${GHPID:-}" ] && kill "$GHPID" 2>/dev/null
     [ -n "${NTFYPID:-}" ] && kill "$NTFYPID" 2>/dev/null
     if [ "$KEEP" = 1 ]; then info "--keep: leaving guests ${CREATED[*]:-none}, storage $DIRSTORE, $W"; return; fi
@@ -1402,5 +1411,6 @@ if want drill; then
     ok  "history: the password is not in the repository" "0" "$(grep -rc e2eSecretPW "$W/state/history" 2>/dev/null | awk -F: '{s+=$2} END{print s+0}')"
 fi
 
+FINISHED=1
 say "result: passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
