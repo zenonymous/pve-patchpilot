@@ -574,6 +574,8 @@ printf 'port 22 sshd any\nport 53 aardvark-dns any\nport 5000 conmon any\nsvc ne
 printf 'port 22 sshd any\n' >"$FA"
 eq "fp_diff: Podman's network helpers are not counted, the container and its port are" \
    "port 5000 (conmon) no longer listening;container reg no longer running" "$(fp_diff "$FB" "$FA" | paste -sd';')"
+printf 'ctr 3f2a9c1b77de-infra\nctr alice/81c04be2a9f0-infra\nctr alice/web-app\nctr shop-infra\n' >"$FB"; printf 'ctr 0a1b2c3d4e5f-infra\nctr alice/web-app\n' >"$FA"
+eq "fp_diff: a pod's helper container has a new name each time; other containers count" "container shop-infra no longer running" "$(fp_diff "$FB" "$FA")"
 printf 'port 22 sshd any\nport 8096 webapp any\nport 5432 postgres lo\nsvc ssh.service\nsvc webapp.service\nctr app\nhttp 8096 ok\nhttp 22 none\n' >"$FB"
 eq "fp_summary" "3 ports, 2 services, 1 containers, 2 web" "$(fp_summary "$FB")"
 eq "fp_ok_web_ports" "8096" "$(fp_ok_web_ports "$FB")"
@@ -704,6 +706,10 @@ bsdep() {
               [[ " $* " == *" pkg80 "* ]] || { HEALTH_MSG="still broken"; return 1; }; LAST=ok; return 0; }
       bisect_os 100 apt-get; r=$?; printf '%s|%s|%s' "$r" "$BISECT_HELD" "$LAST"; rm -rf "$RUN_DIR" ) }
 eq "bisect: a dependent package suspected first is not quarantined; guest left healthy" "0|pkg80=1.80|ok" "$(bsdep)"
+eq "notes block: could not look for updates is not up to date" "**pve-patchpilot** ⚠️ updates may be missing · w|- OS packages: updates may be missing: no DNS" \
+   "$(notes_block 'ct=102 name=x status=ok pkgs=0 sec=0 apps="" os="updates may be missing: no DNS"' w '' | sed -n '2p;/^- OS/p' | paste -sd'|')"
+eq "notes block: an OS we can't update" "**pve-patchpilot** ✅ checked · w|- OS packages: not updated: no apt, dnf/yum or apk in Arch Linux" \
+   "$(notes_block 'ct=102 name=x status=ok pkgs=0 os="not updated: no apt, dnf/yum or apk in Arch Linux"' w '' | sed -n '2p;/^- OS/p' | paste -sd'|')"
 eq "notes block: held back" "- held back: libfoo 2.3-1 (broke a guest; quarantined on all guests)" "$(notes_block 'ct=102 name=x status=updated pkgs=95 held="libfoo=2.3-1"' w '' | grep 'held back')"
 
 echo "== vendor packages stay on their major version (pkgmajor.py, majors.sh)"
@@ -1343,11 +1349,14 @@ eq "notes block: rehearsal-failed" "**pve-patchpilot** 🧪 held: the update fai
 
 echo "== review fixes (2)"
 ou() { ( gsh() { printf '%s' "$2"; }; log() { :; }; APT_OPTS="-y"; OS_OFFLINE=$1; os_update 100 "$2" "$3" "${4:-}" ) }
-eq "os_update online apt: refresh, no --no-download" "1|0" "$(o=$(ou 0 apt-get 1); echo "$(grep -c 'apt-get -q update' <<<"$o")|$(grep -c -- '--no-download' <<<"$o")")"
-eq "os_update offline apt: no index refresh" "0|0" "$(o=$(ou 1 apt-get 1); echo "$(grep -c 'apt-get -q update' <<<"$o")|$(grep -c -- '--no-download' <<<"$o")")"
-eq "os_update offline apt security: no refresh" "0|1" "$(o=$(ou 1 apt-get security); echo "$(grep -c 'apt-get -q update' <<<"$o")|$(grep -c -- 'install --only-upgrade' <<<"$o")")"
+eq "os_update online apt: refresh, no --no-download" "1|0" "$(o=$(ou 0 apt-get 1 | grep -v '^pp_'); echo "$(grep -c 'pp_fetch pp_apt_fetch -y -d full-upgrade && apt-get -y full-upgrade' <<<"$(ou 0 apt-get 1)")|$(grep -c -- '--no-download' <<<"$o")")"
+eq "os_update offline apt: no index refresh" "0|0" "$(o=$(ou 1 apt-get 1); echo "$(grep -cE 'apt-get -qq? update|pp_fetch' <<<"$o")|$(grep -c -- '--no-download' <<<"$o")")"
+eq "os_update offline apt security: no refresh" "0|1" "$(o=$(ou 1 apt-get security); echo "$(grep -cE 'apt-get -qq? update|pp_fetch' <<<"$o")|$(grep -c -- 'install --only-upgrade' <<<"$o")")"
 eq "os_update offline dnf: cache only + excludes" "dnf -y upgrade -C --exclude=libfoo" "$(ou 1 dnf 1 libfoo)"
-eq "os_update online dnf security" "dnf -y upgrade --security --refresh" "$(ou 0 dnf security)"
+eq "os_update online dnf security" "pp_fetch dnf -y upgrade --security --downloadonly --refresh && dnf -y upgrade --security" "$(ou 0 dnf security | tail -n 1)"
+eq "os_update online dnf: a held major's newest same-major version is fetched and installed first" \
+   "pp_fetch dnf -y upgrade --downloadonly --refresh nginx-1.2 && pp_fetch dnf -y upgrade --downloadonly --refresh --exclude=nginx && dnf -y upgrade nginx-1.2 && dnf -y upgrade --exclude=nginx" \
+   "$(MAJOR_TARGETS=nginx-1.2 MAJOR_EXCLUDE=nginx ou 0 dnf 1 | tail -n 1)"
 eq "bisect final round keeps the quarantine holds" "libq libsus" "$( (log() { :; }; base=/dev/null; HELD_NAMES=libq; BISECT_ROUNDS=0; bisect_reset() { :; }; health_wait() { return 0; }
     os_update() { echo "$4" >"$PP_STATE_DIR/ou"; }; RUN_DIR=$(mktemp -d); bisect_try_without 100 apt-get libsus; cat "$PP_STATE_DIR/ou"; rm -rf "$RUN_DIR") )"
 
@@ -1434,6 +1443,13 @@ metrics_text guests "$HR" 1796400000 "$MP" "100 900" >"$MP.new" && mv "$MP.new" 
 eq "metrics merge: a failed run keeps the guest's earlier success time, its status is new" \
    'pve_patchpilot_guest_last_success_timestamp_seconds{id="100",name="alpha"} 1796100000|rolled-back' \
    "$(grep 'last_success.*id="100"' "$MP")|$(grep 'guest_status{id="100"' "$MP" | grep -o 'rolled-back')"
+echo 'ct=100 name=alpha status=ok pkgs=0 sec=0 os="updates may be missing: no DNS"' >"$HR"
+eq "metrics: a guest that could not look for its updates: no new success either" \
+   'pve_patchpilot_guest_last_success_timestamp_seconds{id="100",name="alpha"} 1796100000' \
+   "$(metrics_text guests "$HR" 1796500000 "$MP" "100 900" | grep 'last_success.*id="100"')"
+echo 'ct=100 name=alpha status=ok pkgs=0 sec=0 os="not updated: no apt, dnf/yum or apk in Arch Linux"' >"$HR"
+eq "metrics: an OS pve-patchpilot can't update (said elsewhere) is no permanent alarm" "1796500000" \
+   "$(metrics_text guests "$HR" 1796500000 "$MP" "100 900" | sed -n 's/.*last_success.*id="100".* //p')"
 rm -f "$MP" "$HR"
 DS=$(mktemp); rm -f "$DS"; D0=1796100000
 printf '%s\n' 'ct=104 name=old status=notify-only pkgs=9 sec=2 apps=""' 'ct=100 name=alpha status=updated pkgs=1 sec=1' >"$MR"
@@ -1447,6 +1463,9 @@ patch_debt "$MR" "$DS" "$D0" 14 >/dev/null
 eq "patch debt: ok, but the security update was quarantined -> still waiting, notice after 15 days" \
    "patch-debt:CT104|CT104 old: 1 security update(s) waiting for 15 days (held: quarantined); this guest is not getting security fixes" \
    "$(patch_debt "$MR" "$DS" $((D0 + 15 * 86400)) 14 | tr '\t' '|')"
+printf '%s\n' 'ct=104 name=old status=ok pkgs=0 sec=0 sec_held=2 os="updates may be missing: 5 package(s) could not be downloaded, nothing was installed: no DNS"' >"$MR"
+eq "patch debt: security updates that can't be downloaded keep waiting" "2 security update(s) waiting for 15 days (could not be downloaded)" \
+   "$(patch_debt "$MR" "$DS" $((D0 + 15 * 86400)) 14 | grep -oE '[0-9]+ security.*\)')"
 printf '%s\n' 'ct=104 name=old status=updated pkgs=1 sec=1' >"$MR"
 eq "patch debt: quarantine over, installed -> cleared" "|0" "$(patch_debt "$MR" "$DS" $((D0 + 16 * 86400)) 14)|$(grep -c . "$DS")"
 rm -f "$MR" "$DS"
@@ -1585,6 +1604,52 @@ eq "os_pending: no package manager (said elsewhere); no command could be run" "0
 eq "short_error: a failed connection: the first reason, without the addresses tried" \
    "Failed to fetch http://deb.example.org Cannot initiate the connection to deb.example.org:80. - connect (101: Network is unreachable)" \
    "$(short_error <<<"Failed to fetch http://deb.example.org/debian/dists/x/InRelease  Cannot initiate the connection to deb.example.org:80 (2001:db8::644). - connect (101: Network is unreachable) Could not connect to deb.example.org:80 (192.0.2.7), connection timed out")"
+echo "== a failed download is not a failed update: nothing was installed, nothing to roll back (rc 75)"
+# osu GUEST PM MODE [HOLD] -> "rc|pauses|why|what the package manager was told to change"
+osu() { local g=$1; shift; ( : >"$SG/slept"; rm -f "$SG/did"; log() { :; }; APT_OPTS=-y
+        gsh() { local s=$2; shift 2; PATH="$SG/$g:$PATH" DID=$SG/did sh -c "$s" sh "$@"; }
+        o=$(os_update 102 "$@" 2>&1); echo "$?|$(wc -l <"$SG/slept")|$(download_why <<<"$o")|$(paste -sd, "$SG/did" 2>/dev/null)" ); }
+gu gone404 apt-get <<'STUB'
+case "$*" in *update) echo "E: The repository 'https://old.example.org x Release' does not have a Release file." >&2; exit 100 ;;
+    *" -d "*) echo "Get:1 something"; echo "E: Failed to fetch http://deb.example.org/pool/x_2.deb  404  Not Found [IP: 192.0.2.7 80]" >&2; echo "E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?" >&2; exit 100 ;;
+    *-s*) cat "$PP_FIXTURES/apt-sim-tricky.txt" ;; *) echo "$*" >>"$DID" ;; esac
+STUB
+eq "apt: a file that can't be fetched: tried twice, nothing installed, the reason is the download's own" \
+   "75|1|Failed to fetch http://deb.example.org 404 Not Found [IP: 192.0.2.7 80]|" "$(osu gone404 apt-get 1)"
+eq "apt, security updates only: the same" "75|1" "$(osu gone404 apt-get security | cut -d'|' -f1,2)"
+gu gone404 apt-mark <<'STUB'
+[ "$1" = showhold ] || echo "$*" >>"$DID"
+STUB
+eq "apt with a package held back: the hold is released again" "75|1|Failed to fetch http://deb.example.org 404 Not Found [IP: 192.0.2.7 80]|hold libbad,unhold libbad" "$(osu gone404 apt-get 1 libbad)"
+gu onegone apt-get <<'STUB'
+case "$*" in *update) echo "E: The repository 'https://old.example.org x Release' does not have a Release file." >&2; exit 100 ;; *" -d "*) ;; *) echo "$*" >>"$DID" ;; esac
+STUB
+eq "apt: one source is gone: the updates of the others are installed" "0|0||-y full-upgrade,-y autoremove" "$(osu onegone apt-get 1)"
+gu again apt-get <<'STUB'
+case "$*" in *update) ;; *" -d "*) [ -s "${0%/*}/../slept" ] || { echo "E: Failed to fetch http://deb.example.org/x.deb  Connection timed out" >&2; exit 100; } ;; *) echo "$*" >>"$DID" ;; esac
+STUB
+eq "apt: a short dropout: the second try is good" "0|1|-y full-upgrade,-y autoremove" "$(osu again apt-get 1 | cut -d'|' -f1,2,4)"
+gu badpost apt-get <<'STUB'
+case "$*" in *update|*" -d "*) ;; *) echo "$*" >>"$DID"; echo "E: Sub-process /usr/bin/dpkg returned an error code (1)" >&2; exit 100 ;; esac
+STUB
+eq "apt: a package that fails to install is a failed update" "100|0|-y full-upgrade" "$(osu badpost apt-get 1 | cut -d'|' -f1,2,4)"
+gu dnf404 dnf <<'STUB'
+case "$*" in *--downloadonly*) printf 'Error: Error downloading packages:\n  Cannot download x-2.rpm: All mirrors were tried\n' >&2; exit 1 ;; *) echo "$*" >>"$DID" ;; esac
+STUB
+eq "dnf: a file that can't be fetched" "75|1|Error downloading packages: Cannot download x-2.rpm: All mirrors were tried|" "$(osu dnf404 dnf 1)"
+gu apk0 apk <<'STUB'
+case $1 in info) echo zlib-1 ;; upgrade) echo "ERROR: zlib-2: temporary error (try again later)"; exit 1 ;; update) exit 1 ;; esac
+STUB
+eq "apk: nothing could be fetched, nothing has changed" "75|0|zlib-2: temporary error (try again later)|" "$(osu apk0 apk 1)"
+gu apkhalf apk <<'STUB'
+case $1 in info) echo "zlib-$(cat "$DID" 2>/dev/null)" ;; upgrade) echo 2 >"$DID"; echo "ERROR: musl-2: temporary error (try again later)"; exit 1 ;; esac
+STUB
+eq "apk: half of it installed is a failed update" "1" "$(osu apkhalf apk 1 | cut -d'|' -f1)"
+eq "bisect: a round without its packages stops the search (no innocent package gets the blame)" \
+   "1|1|packages could not be downloaded: Failed to fetch http://deb.example.org Connection timed out" \
+   "$( (log() { :; }; RUN_DIR=$SG; base=/dev/null; BISECT_ROUNDS=0; BISECT_ABORT=0; bisect_reset() { :; }; health_wait() { return 0; }
+        os_apply_subset() { cat >/dev/null; echo "E: Failed to fetch http://deb.example.org/x.deb  Connection timed out"; return 75; }
+        bisect_try 100 apt-get <<<"a 1"; echo "$?|$BISECT_ABORT|$HEALTH_MSG") )"
 nl() { ( RUN_DIR=$(mktemp -d); log() { :; }; notify_due() { return 0; }; GL=CT; "$@"; not_looked_notice
          cat "$RUN_DIR/notices" 2>/dev/null; cut -f1 "$RUN_DIR/notices.kv" 2>/dev/null | head -n 1; rm -rf "$RUN_DIR" ); }
 nl1() { not_looked 102 web "no DNS"; echo "$OS_NOTE"; }
@@ -1592,6 +1657,8 @@ nl8() { local i; for i in 1 2 3 4 5 6 7 8; do not_looked "10$i" a "no DNS"; done
 eq "one guest: a note on its result line and one notice" "updates may be missing: no DNS|- CT102 web: updates may be missing: no DNS|not-looked:CT102" "$(nl nl1 | paste -sd'|')"
 eq "eight guests: still one notice, shortened" "- 8 guests: updates may be missing|  CT101 a: no DNS|  and 2 more|not-looked:CT101,CT102,CT103,CT104,CT105,CT106,CT107,CT108" \
    "$(nl nl8 | sed '3,7d' | paste -sd'|')"
+nl2() { not_looked 102 web "no DNS"; not_looked 102 web "3 package(s) could not be downloaded"; }
+eq "one guest, two reasons: still one guest, the last reason" "- CT102 web: updates may be missing: 3 package(s) could not be downloaded" "$(nl nl2 | head -n 1)"
 eq "nothing wrong: no notice" "" "$(nl true)"
 eq "status: the note is shown under the guest's line" "1" \
    "$(d=$(mktemp -d); mkdir "$d/guests"; echo '{"results": [{"status": "ok", "os": "updates may be missing: no DNS"}]}' >"$d/guests/102.json"
