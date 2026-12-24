@@ -158,8 +158,8 @@ for line in open(results):
     held = kv.get("sec_held", "0")
     if st in ("updated", "ok"):   # installed, unless some were held back (fleet quarantine): those still wait
         if not (held.isdigit() and int(held) > 0): seen.pop(label, None); continue
-        sec, st = held, "held: quarantined"
-    if (st in waiting or st == "held: quarantined") and sec.isdigit() and int(sec) > 0:
+        sec, st = held, "could not be downloaded" if kv.get("os", "").startswith("updates may be missing") else "held: quarantined"
+    if (st in waiting or st in ("held: quarantined", "could not be downloaded")) and sec.isdigit() and int(sec) > 0:
         first = seen.get(label, (now, ""))[0]
         seen[label] = (first, kv.get("name", ""))
         age = (now - first) // 86400

@@ -81,8 +81,9 @@ os_pending() { # id pm [norefresh] -> "TOTAL SECURITY [WHY]" (refreshes the pack
 }
 # not_looked ID NAME WHY -- updates may be missing: on the guest's result line, and in one notice for the whole run
 not_looked() {
+    local f="$RUN_DIR/notlooked"
     OS_NOTE="updates may be missing: $3"; log "  $OS_NOTE"
-    printf '%s\t%s\t%s\n' "$GL$1" "$2" "$3" >>"$RUN_DIR/notlooked"
+    { awk -F'\t' -v g="$GL$1" '$1 != g' "$f" 2>/dev/null; printf '%s\t%s\t%s\n' "$GL$1" "$2" "$3"; } >"$f.new" && mv "$f.new" "$f"
 }
 not_looked_notice() { # one for all guests: an outage of the internet connection is one problem, not fourteen
     local n key text
@@ -95,31 +96,54 @@ not_looked_notice() { # one for all guests: an outage of the internet connection
     fi
     notice "not-looked:$key" "$text"
 }
-os_update() { # id pm mode(1|security) [names to hold back, space-separated (apt/dnf)]
-    local ex=${4:-} x xs="" upd="apt-get -q update &&" ao=$APT_OPTS rf=--refresh tg=""
+# Fetching is a step of its own: when it fails (no connection, a server that no longer has the file, a full disk),
+# nothing has been installed, so there is nothing to roll back. Tried twice; rc 75 = nothing was installed.
+PP_FETCH_SH='pp_fetch() { "$@" >/dev/null || { echo "download failed; trying again in 30 seconds" >&2; sleep 30; "$@" >/dev/null; } || return 75; }
+pp_apt_fetch() { apt-get -qq update >/dev/null 2>&1; apt-get "$@"; }
+'
+# os_update ID PM MODE(1|security) [NAMES to hold back, space-separated (apt/dnf)] -> rc 0 done, 75 nothing installed
+# (the packages could not be downloaded), else failed. A package source that can't be refreshed doesn't stop the updates
+# from the others: os_pending has just reported it.
+os_update() {
+    local ex=${4:-} x xs="" pre=$PP_FETCH_SH ao=$APT_OPTS get="" iget="" upd="" sec="" c="" all="" tg=""
     for x in $ex ${MAJOR_EXCLUDE:-}; do xs+=" --exclude=$x"; done   # (dnf) quarantined + vendor majors (majors.sh)
-    # OS_OFFLINE=1 (rehearsal clone, which has no network): no index refresh, so apt installs what was downloaded
+    # OS_OFFLINE=1 (rehearsal clone, which has no network): nothing is fetched, so apt installs what was downloaded
     # before the snapshot. No --no-download: apt can't fetch anything anyway, and that flag breaks local file: repos.
-    [ "${OS_OFFLINE:-0}" = 1 ] && { upd=""; rf=-C; }
-    [ -n "${MAJOR_TARGETS:-}" ] && tg="$2 -y upgrade $rf ${MAJOR_TARGETS} && "   # (dnf) newest same-major version of held majors
+    if [ "${OS_OFFLINE:-0}" = 1 ]; then pre=""; c=" -C"
+    else
+        upd="apt-get -qq update >/dev/null 2>&1; "
+        get="pp_fetch pp_apt_fetch $ao -d full-upgrade && "; iget="pp_fetch pp_apt_fetch $ao -d install --only-upgrade \$pk && "
+    fi
+    case $2 in dnf|yum)
+        [ "$3" = security ] && sec=" --security"
+        all="$2 -y upgrade$sec"
+        # MAJOR_TARGETS: the newest same-major version of held majors, before everything else
+        [ -n "${MAJOR_TARGETS:-}" ] && [ -z "$sec" ] && tg="$2 -y upgrade$c ${MAJOR_TARGETS} && "
+        [ -n "$pre" ] && pre+="${tg:+pp_fetch $2 -y upgrade --downloadonly --refresh ${MAJOR_TARGETS} && }pp_fetch $all --downloadonly --refresh$xs && "
+        gsh "$1" "$pre$tg$all$c$xs"; return ;;
+    esac
     if [ "$3" = security ]; then
         case $2 in
-            apt-get) gsh "$1" "awkp=\$1; $APT_HOLD_SH $upd pk=\$(apt-get -s full-upgrade 2>/dev/null | awk \"\$awkp\") &&
+            apt-get) gsh "$1" "awkp=\$1; $APT_HOLD_SH$pre${upd}pk=\$(apt-get -s full-upgrade 2>/dev/null | awk \"\$awkp\") &&
                      for p in \"\$@\"; do pk=\$(printf '%s\\n' \$pk | grep -vxF \"\$p\" || true); done &&
-                     { [ -z \"\$pk\" ] || apt-get $ao install --only-upgrade \$pk; }; rc=\$?; unhold_ours; exit \$rc" "$AWK_APT_SECPKGS" $ex ;;
-            dnf|yum) gsh "$1" "$2 -y upgrade --security $rf$xs" ;;
+                     { [ -z \"\$pk\" ] || { ${iget}apt-get $ao install --only-upgrade \$pk; }; }; rc=\$?; unhold_ours; exit \$rc" "$AWK_APT_SECPKGS" $ex ;;
             *) log "  security-only not supported for $2; doing a full upgrade"; os_update "$1" "$2" 1 "$ex" ;;
         esac
         return
     fi
     case $2 in
         apt-get) if [ -n "$ex" ]; then
-                     gsh "$1" "$APT_HOLD_SH $upd apt-get $ao full-upgrade && apt-get $ao autoremove; rc=\$?; unhold_ours; exit \$rc" _ $ex
-                 else gsh "$1" "$upd apt-get $ao full-upgrade && apt-get $ao autoremove"; fi ;;
-        dnf|yum) gsh "$1" "$tg$2 -y upgrade $rf$xs" ;;
-        apk)     gsh "$1" 'apk update && apk upgrade' ;;
+                     gsh "$1" "$APT_HOLD_SH$pre${get}apt-get $ao full-upgrade && apt-get $ao autoremove; rc=\$?; unhold_ours; exit \$rc" _ $ex
+                 else gsh "$1" "$pre${get}apt-get $ao full-upgrade && apt-get $ao autoremove"; fi ;;
+        # apk fetches and installs package by package: rc 75 only if nothing at all has changed
+        apk)     gsh "$1" 'l() { apk info -v 2>/dev/null | sort; }; b=$(l); apk update; apk upgrade; rc=$?
+                           [ $rc = 0 ] || [ "$b" != "$(l)" ] || rc=75; exit $rc' ;;
         *) return 0 ;;
     esac
+}
+# download_why < output of os_update with rc 75 -> why the packages could not be downloaded   (pure, unit-tested)
+download_why() {
+    awk '/^(E|Error|ERROR): / {l = $0; sub(/^[A-Za-z]+: /, "", l); if (l ~ /:$/ && (getline n) > 0) {sub(/^ +/, "", n); l = l " " n}; print l; exit}' | short_error
 }
 # Prefix for apt scripts run with the names to hold back as "$@" (after a placeholder $1): holds them for this run
 # only (apt-mark hold), then unhold_ours releases exactly the ones that were not already held by the admin.
@@ -127,14 +151,17 @@ APT_HOLD_SH='shift; pre=$(apt-mark showhold 2>/dev/null); ours=""
 for p in "$@"; do printf "%s\n" "$pre" | grep -qxF "$p" || { apt-mark hold "$p" >/dev/null 2>&1 && ours="$ours $p"; }; done
 unhold_ours() { for p in $ours; do apt-mark unhold "$p" >/dev/null 2>&1; done; }
 '
-# os_apply_subset id pm "name version" lines on stdin -> install exactly those updates (bisect round). The package
-# lists are refreshed first: bisect resets to the snapshot, which (stopped guests) can be older than the last refresh.
+# os_apply_subset id pm "name version" lines on stdin -> install exactly those updates (bisect round); rc 75: they could
+# not be downloaded. The package lists are refreshed first: bisect resets to the snapshot, which (stopped guests) can be
+# older than the last refresh.
 os_apply_subset() {
     local list
     list=$(cat)
     case $2 in
-        apt-get) gsh "$1" "apt-get -q update >/dev/null && apt-get $APT_OPTS install \$(printf '%s\n' \"\$1\" | awk '{print \$1\"=\"\$2}')" "$list" ;;
-        dnf|yum) gsh "$1" "$2 -y upgrade --refresh \$(printf '%s\n' \"\$1\" | awk '{print \$1}')" "$list" ;;
+        apt-get) gsh "$1" "${PP_FETCH_SH}l=\$(printf '%s\n' \"\$1\" | awk '{print \$1\"=\"\$2}')
+                           pp_fetch pp_apt_fetch $APT_OPTS -d install \$l && apt-get $APT_OPTS install \$l" "$list" ;;
+        dnf|yum) gsh "$1" "${PP_FETCH_SH}l=\$(printf '%s\n' \"\$1\" | awk '{print \$1}')
+                           pp_fetch $2 -y upgrade --downloadonly --refresh \$l && $2 -y upgrade \$l" "$list" ;;
         *) return 1 ;;
     esac
 }

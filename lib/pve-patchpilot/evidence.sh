@@ -147,11 +147,15 @@ except ValueError: kv = {}
 st = kv.get("status", "?")
 icon = {"updated": "✅", "ok": "✅", "notify-only": "🔔", "rolled-back": "⚠️", "failed": "❌", "rehearsal-failed": "🧪"}.get(st, "•")
 label = {"ok": "up to date", "notify-only": "notify only", "rolled-back": "rolled back", "rehearsal-failed": "held: the update failed its rehearsal (this guest was not changed)"}.get(st, st)
+osn = kv.get("os", "")   # updates may be missing: REASON | not updated: REASON (no supported package manager)
+if osn and st == "ok": label = "updates may be missing" if osn.startswith("updates may be missing") else "checked"
+if osn.startswith("updates may be missing") and st in ("ok", "updated"): icon = "⚠️"
 out = [b, "**pve-patchpilot** %s %s · %s" % (icon, label, when), ""]
 pk, sec = kv.get("pkgs"), kv.get("sec")
 if st in ("updated", "notify-only") and pk not in (None, "0"):
     out.append("- %s package update%s%s" % (pk, "" if pk == "1" else "s", " (%s security)" % sec if sec not in (None, "0") else "")
                + (" pending" if st == "notify-only" else ""))
+if osn: out.append("- OS packages: " + osn)
 apps = kv.get("apps", "").strip().rstrip(";").strip()
 if apps: out.append("- apps: " + apps)
 if kv.get("held"): out.append("- held back: " + kv["held"].replace("=", " ") + " (broke a guest; quarantined on all guests)")

@@ -6,10 +6,13 @@
 #                                    auto-install ISO (zfs-bios: legacy BIOS, so GRUB managed by proxmox-boot-tool),
 #                                    switch it to the no-subscription repo, upgrade, snapshot `clean-install`
 #   nested-test.sh prepare           copy THIS checkout into it, install, add test guests, snapshot `prepared`
-#   nested-test.sh run SUITE...      unit | host | hostrun | enc | kuma | byhand | e2e:SCENARIOS (e.g. e2e:debian,rehearse);
+#   nested-test.sh run SUITE...      unit | host | hostrun | hostupdate | enc | kuma | byhand | e2e:SCENARIOS (e.g. e2e:debian,rehearse);
 #                                    reports in NT_OUT.
 #                                    hostrun: a real `pve-patchpilot host` (no reboot), doctor without ✗, a test mail on
 #                                    Backup Server / Mail Gateway hosts. Guest suites are skipped on those.
+#                                    hostupdate[:PARTS]: host runs with real packages and a new kernel to install: one that
+#                                    fails halfway, one that breaks a service (rolled back), a good one. Parts and
+#                                    details: tools/nested-hostupdate.sh
 #                                    enc: (ZFS hosts) a running container on an encrypted dataset whose key is not
 #                                    loaded after a reboot: the root snapshot self-test must still pass (not roll back),
 #                                    the guest run skips it, doctor names the dataset
@@ -76,6 +79,7 @@ die() { log "ERROR: $*"; exit 1; }
 need() { for c in "$@"; do command -v "$c" >/dev/null || die "$c is required"; done; }
 mkdir -p "$NT_CACHE" "$NT_OUT"; chmod 700 "$NT_CACHE"
 . "$REPO/tools/nested-net.sh"
+. "$REPO/tools/nested-hostupdate.sh"
 
 # ---------- the PVE API: pvesh on the host, or curl with a token ----------
 api() { # METHOD PATH [key=value ...] -> the response's data as JSON
@@ -510,6 +514,7 @@ run() {
                 if [ "$hr" = 0 ] && grep -q 'SUMMARY' "$hl" && ! grep -q 'mail delivery failed' "$hl" && [ "${hd:-1}" = 0 ] && { [ "$prod" = pve ] || [ "${hm:-0}" -ge 1 ]; }; then
                     result hostrun "passed ($(grep -o 'SUMMARY .*' "$hl" | tail -n 1); doctor: no ✗$([ "$prod" = pve ] || echo "; test mail taken by postfix"))"
                 else result hostrun "FAILED (rc $hr, doctor ✗: $hd, mails: $hm; logs: $hl $NT_OUT/doctor.log)"; rc=1; fi ;;
+            hostupdate|hostupdate:*) hostupdate "$s" || rc=1 ;;
             unit)
                 if on 'cd /root/pve-patchpilot && make check' >"$NT_OUT/unit.log" 2>&1; then result unit "passed ($(grep -E 'passed=' "$NT_OUT/unit.log" | paste -sd' '))"
                 else result unit "FAILED (log: $NT_OUT/unit.log)"; rc=1; fi ;;
