@@ -100,6 +100,7 @@ RESTART_OUTDATED=auto       # after an update: restart services that still run r
 VENDOR_MAJOR_GUARD=1        # packages from vendor repositories (Jellyfin, ntfy, Docker, PPAs) stay on their major version; a new major is a notice
 APT_DISTRO_ORIGINS='^(Debian|Debian Backports|Ubuntu|Devuan|Raspbian)$'   # apt origins (o=) of the distribution itself: never held
 DNF_DISTRO_REPOS='^(baseos|appstream|extras|crb|powertools|highavailability|resilientstorage|rt|nfv|sap|saphana|devel|plus|epel.*|fedora|updates.*)$'
+IMAGE_MIN_AGE_DAYS=0        # compose: apps: a new image waits until it was first seen this many days ago (0 = off; at most 14 days in all)
 COMPOSE_REMOVE_OLD_IMAGES=1 # after compose up: remove images the project used before and nothing uses now
 CANARY_MAX_DROP_PCT=5       # data checks (CANARIES in guests.d): a count that drops more than this during an update -> rollback
 COMPOSE_PREFLIGHT=1         # before compose up: check each new image still fits its compose file (healthcheck program, user, volumes, ports)

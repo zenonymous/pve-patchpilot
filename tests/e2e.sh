@@ -772,6 +772,19 @@ if want docker; then
     ok  "pinned, fixed release: .env 1.1.0, app v3, side v2" "1.1.0 3 2" "$(sleep 10; penv) $(pimg app) $(pimg side)"
     kill "$GHPID" 2>/dev/null; unset PP_GITHUB_API; GHPID=""
 
+    say "waiting period (IMAGE_MIN_AGE_DAYS): CT $K"
+    printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\nIMAGE_MIN_AGE_DAYS=3\n' >"$W/conf/guests.d/$K.conf"
+    # (built again: the clean-up of old images may have removed ppside:v1)
+    ok  "setup: a new side image in the registry"  "yes" "$(pct exec "$K" -- sh -c 'docker build -q -t localhost:5000/ppside:latest /srv/s1 >/dev/null && docker push -q localhost:5000/ppside:latest >/dev/null && echo yes')"
+    run "$K"
+    ok  "a new image waits: side stays on v3"      "3 ok" "$(dimg side) $(field "$RES" status)"
+    okm "the result says it was kept"              'kept on current image: side' "$(field "$RES" apps)"
+    okm "the log says since when"                  'waiting period: side stays on its current image: the new one \([0-9a-f]{12}\) was first seen 0 day' "$(grep 'waiting period' "$LOGF")"
+    # three days later (the state file set back)
+    awk -F'\t' -v OFS='\t' '{$5 -= 3 * 86400; $6 -= 3 * 86400; print}' "$W/state/image-wait.tsv" >"$W/iw" && mv "$W/iw" "$W/state/image-wait.tsv"
+    run "$K"
+    ok  "three days later it is installed"         "1 updated" "$(dimg side) $(field "$RES" status)"
+
     say "old images (COMPOSE_REMOVE_OLD_IMAGES): CT $K"
     # each version is pushed under the registry's other name (127.0.0.1:5000) and removed locally, so the guest only
     # gets it by pulling localhost:5000/...: the update's own pull moves the tag, as with a real :latest

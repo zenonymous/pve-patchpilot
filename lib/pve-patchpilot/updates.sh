@@ -130,6 +130,8 @@ compose_update() {
     local id=$1 dir=$2 whole=${3:-0}
     PF_HELD=""
     compose_pull "$id" "$dir" || return 4   # nothing has changed yet: no reason to roll the guest back
+    # (a new release of a pinned app has had its own wait: PIN_MIN_AGE_DAYS)
+    [ "$whole" != 1 ] && [ "${IMAGE_MIN_AGE_DAYS:-0}" -gt 0 ] && image_wait "$id" "$dir" >&2
     [ "${COMPOSE_PREFLIGHT:-1}" = 1 ] && preflight "$id" "$dir" >&2   # stdout is this function's result
     if [ "$whole" = 1 ] && [ -n "$PF_HELD" ]; then echo "0 container(s) on new image, preflight held: $PF_HELD"; return 3; fi
     GSH_SHELL=bash gsh "$id" 'set -o pipefail; cd "$1" || exit 1
@@ -158,6 +160,26 @@ compose_update() {
         echo "$msg"' "$dir" "${COMPOSE_REMOVE_OLD_IMAGES:-1}" "$PF_HELD"
 }
 
+# image_wait ID DIR -- after pull, before up: a service whose new image is younger than IMAGE_MIN_AGE_DAYS stays on its
+# current one (added to PF_HELD). If the project can't be read, nothing waits: the update goes ahead as without it.
+image_wait() {
+    local id=$1 dir=$2 w args=() svc ref cur img age waited
+    w=$(mktemp -d "${RUN_DIR:-/tmp}/iw.XXXXXX")
+    if gsh "$id" 'cd "$1" && docker compose config --format json' "$dir" >"$w/config.json" 2>/dev/null &&
+       gsh "$id" 'cd "$1" && docker compose ps -aq | xargs -r docker inspect -f "{{index .Config.Labels \"com.docker.compose.service\"}} {{.Image}}"' \
+             "$dir" >"$w/containers" 2>/dev/null; then
+        while read -r svc ref cur; do args+=("$svc=$cur=$ref"); done < <(python3 -I "$PP_LIB_DIR/imgcheck.py" refs "$w")
+        if [ ${#args[@]} -gt 0 ] && gsh "$id" 'for a in "$@"; do s=${a%%=*}; a=${a#*=}; c=${a%%=*}
+                i=$(docker image inspect -f "{{.Id}}" "${a#*=}" 2>/dev/null) && echo "$s $i $c"; done; exit 0' "${args[@]}" >"$w/new" 2>/dev/null; then
+            while read -r svc img age waited; do
+                PF_HELD+="${PF_HELD:+ }$svc"
+                log "  waiting period: $svc stays on its current image: the new one ($img) was first seen $age day(s) ago, IMAGE_MIN_AGE_DAYS=$IMAGE_MIN_AGE_DAYS (waiting for $waited day(s), 14 at most)"
+            done < <(python3 -I "$PP_LIB_DIR/imgcheck.py" wait "$PP_STATE_DIR/image-wait.tsv" "$id" "$dir" "$IMAGE_MIN_AGE_DAYS" "$(date +%s)" <"$w/new")
+        fi
+    else log "  waiting period $dir: could not read the compose project; not applied"; fi
+    rm -rf "$w"; return 0
+}
+
 # preflight ID DIR -- after pull, before up: compare each service's new image with the one its container runs
 # (imgcheck.py decides). Sets PF_HELD ("svc ...": keep on the current image); a held service gets a notice.
 # Any error in the preflight itself is logged and the update goes ahead as without it.
@@ -169,7 +191,8 @@ preflight() {
              "$dir" >"$w/containers" 2>/dev/null; then
         log "  preflight $dir: could not read the compose project; skipped"; rm -rf "$w"; return 0
     fi
-    while read -r svc l tok; do args+=("new:$svc=$l" "old:$svc=$tok"); done < <(python3 -I "$PP_LIB_DIR/imgcheck.py" refs "$w")
+    # (a service that waits anyway is judged when its turn comes)
+    while read -r svc l tok; do [[ " $PF_HELD " == *" $svc "* ]] || args+=("new:$svc=$l" "old:$svc=$tok"); done < <(python3 -I "$PP_LIB_DIR/imgcheck.py" refs "$w")
     [ ${#args[@]} -gt 0 ] || { rm -rf "$w"; return 0; }
     gsh "$id" 'for a in "$@"; do k=${a%%:*}; a=${a#*:}; s=${a%%=*}; r=${a#*=}
             i=$(docker image inspect -f "{{.Id}}" "$r" 2>/dev/null); echo "@@$k $s $i"
