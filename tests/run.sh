@@ -1353,7 +1353,7 @@ eq "LVM root, a part of the system on another file system: refused, nothing crea
 eq "root_whole: all on one; a folder that does not exist doesn't count; its real default list is readable" "0|0|yes" \
    "$(ROOT_PARTS="/ /no/such/folder" root_whole; echo $?)|$(ROOT_PARTS=/ root_whole; echo $?)|$( (unset ROOT_PARTS; root_whole; [[ -z $ROOT_APART || $ROOT_APART == /* ]] && echo yes) )"
 lrb() { # the LVM rollback up to its reboot; KERNEL_BEFORE from SNAPINFO; $1 = rc of grub_next_boot, $2 = rc of lvconvert
-    ( eval "$(hfn host_snap_rollback)"; HOST_SNAP_NAME=pp-root-snap; log() { echo "LOG ${*%%,*}"; }; snap_vg() { echo pve; }; snap_now() { echo snapshot; }; notify() { :; }; sleep() { :; }
+    ( eval "$(hfn rb_why)"; eval "$(hfn host_snap_rollback)"; HOST_SNAP_NAME=pp-root-snap; log() { echo "LOG ${*%%,*}"; }; snap_vg() { echo pve; }; snap_now() { echo snapshot; }; notify() { :; }; sleep() { :; }
       conf_load() { KERNEL_BEFORE=7.0.14-30-pve; }; : >"$SNAPINFO"; esp_dir() { :; }; gr=$1 lr=${2:-0}
       PP_GRUB_DIR=$(mktemp -d); : >"$PP_GRUB_DIR/grub.cfg"; exec 3>&1; lvconvert() { echo "MERGE" >&3; return "$lr"; }; grub_next_boot() { echo "NEXT $1"; return "$gr"; }; systemctl() { echo "$*"; }
       trap 'rm -rf "$PP_GRUB_DIR"' EXIT; host_snap_rollback why; echo "rc=$?" ) | paste -sd'|'; }
@@ -1362,6 +1362,8 @@ eq "LVM rollback: merge, then the kernel from before the update for the next boo
 eq "LVM rollback: kernel can't be chosen -> said so, still rolled back" "1|reboot" "$(lrb 1 | grep -c 'WARN: could not choose kernel 7.0.14-30-pve')|$(lrb 1 | grep -o 'reboot$')"
 eq "LVM rollback: merge refused -> nothing changed, no reboot" "MERGE|LOG ERROR: lvconvert --merge failed; nothing changed|rc=1" "$(lrb 0 5)"
 unset -f lrb; rm -f "$SNAPINFO"
+eq "rollback message: a failed check, or by hand (no check failed)" "The check after the update failed: pveproxy not running|Rolled back by hand (--rollback-root).|1" \
+   "$( ( eval "$(hfn rb_why)"; eval "$(grep '^RB_BY_HAND=' "$LIB/host.sh")"; rb_why "pveproxy not running"; rb_why "$RB_BY_HAND"; grep -c 'host_snap_rollback "$RB_BY_HAND"' "$LIB/host.sh" ) | paste -sd'|')"
 eq "no LVM, no ZFS: refused" "LOG no host root snapshot: / is not on a linear LVM volume or a ZFS dataset|rc=1" "$( (STUB_FINDMNT='/dev/sda2 ext4'; export STUB_FINDMNT; log() { echo "LOG $*"; }; host_snap_create; echo "rc=$?") | paste -sd'|')"
 
 echo "== kernel trial state"

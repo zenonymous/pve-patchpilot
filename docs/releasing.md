@@ -40,10 +40,22 @@ works without the GitHub CLI.
 
 ## Real-host tests: `tools/nested-test.sh`
 
-`tools/nested-test.sh` installs Proxmox VE into a throwaway VM on a PVE host (`build zfs`, `zfs-mirror`, `zfs-bios`
-(legacy BIOS, GRUB) or `ext4`, from the official ISO with an answer file), copies the checkout in (`prepare`), and runs `unit`, `host` (the host self-tests:
-`--check-root-snapshot`, `--test-root-snapshot all`, `--test-kernel-trial`, with real reboots) and `e2e:SCENARIOS`
-(`tests/e2e.sh` inside the VM). Before each reboot test it snapshots the VM and rolls it back if it doesn't come back.
+`tools/nested-test.sh` installs Proxmox VE from the official ISO into a throwaway VM on a PVE host (`build ext4`, `zfs`,
+`zfs-mirror` or `zfs-bios`: legacy BIOS with GRUB), or a Backup Server (`pbs`, `pbs-zfs`) or Mail Gateway (`pmg`),
+copies the checkout in (`prepare`) and runs suites (`run`):
+
+- `unit`: the unit tests
+- `host`: the host self-tests with real reboots (`--check-root-snapshot`, `--test-root-snapshot all`,
+  `--test-kernel-trial`)
+- `hostrun`: a host run with nothing to install, and `doctor`
+- `hostupdate`: host runs with real packages and a new kernel to install: a failed download, a failed install, a
+  rollback after the reboot with and without the kernel trial, and a good one
+- `byhand`: a new kernel with `HOST_REBOOT=0`, then a reboot by hand
+- `enc` (ZFS): a guest whose encryption key isn't loaded after a reboot
+- `kuma`: maintenance windows on a real Uptime Kuma in a container of the test host
+- `e2e:SCENARIOS`: `tests/e2e.sh` inside the VM
+
+Before each reboot test it snapshots the VM and rolls it back if it doesn't come back.
 If the internet connection drops, downloads wait and try again. A suite that needs the internet and fails while the
 connection was down gets one second try, for the guest tests only the scenarios that need it. The summary shows both
 tries: read the first one's log (`first-try-SUITE/`) before you trust the second.
