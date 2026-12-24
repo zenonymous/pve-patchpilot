@@ -23,6 +23,7 @@ bisect_try() { # id pm < "name version" lines -> rc 0 if healthy after installin
     if [ -n "$list" ] && ! os_apply_subset "$id" "$pm" <<<"$list" >"$RUN_DIR/bisect.$id" 2>&1; then
         HEALTH_MSG="installing them failed: $(grep -m1 -E '^E:|Error' "$RUN_DIR/bisect.$id" || tail -n 1 "$RUN_DIR/bisect.$id")"; return 1
     fi
+    hook_post "$id"
     health_wait "$id" "$base"
 }
 bisect_try_without() { # id pm names... -> rc 0 if healthy after the full update with NAMES held back
@@ -30,6 +31,7 @@ bisect_try_without() { # id pm names... -> rc 0 if healthy after the full update
     BISECT_ROUNDS=$((BISECT_ROUNDS + 1))
     bisect_reset "$id" || return 1
     os_update "$id" "$pm" 1 "${HELD_NAMES:+$HELD_NAMES }$*" >"$RUN_DIR/bisect.$id" 2>&1 || { HEALTH_MSG="update without them failed"; return 1; }
+    hook_post "$id"
     health_wait "$id" "$base"
 }
 # bisect_minimise ID PM -- (bisect_os's held[] set, all held -> healthy) drop each member the guest is also healthy

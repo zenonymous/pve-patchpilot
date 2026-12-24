@@ -122,6 +122,7 @@ rehearse() {
         done
         # a new kernel or libc: reboot the clone too, so it is checked the way the real guest will run
         if g_reboot_needed "$id"; then g_reboot "$id" 9>&-; sleep 5; rh_wait "$id" || { echo "the clone did not come back after its reboot" >"$RUN_DIR/rh.$id"; exit 1; }; fi
+        hook_post "$id" quiet   # the clone was made after PRE_UPDATE
         if health_wait "$id" "$RUN_DIR/base.$id"; then exit 0; fi
         echo "$HEALTH_MSG" >"$RUN_DIR/rh.$id"; exit 1
     ) || r=$?
