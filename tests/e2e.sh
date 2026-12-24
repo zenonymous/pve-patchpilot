@@ -17,6 +17,9 @@
 #            leave the real guest untouched; without the hook the rehearsal passes and the real guest is updated
 #   release: Debian 12 -> 13 via `release-upgrade`: a rehearsal that breaks a service leaves the guest on 12; a
 #            passing --rehearse-only changes nothing; the real upgrade ends on 13 with the service running
+#   second : `second-check` after an update: all fine -> no message; then a service that crashes over and over, one that is
+#            gone, memory and disk filling up -> one message with all four and the way back, nothing changed; `rollback`
+#            clears it; a guest that went down by itself is reported, one that someone stopped is not
 #   alma   : stopped-guest flow (start, update, stop), dnf forced rollback
 #   alpine : apk + OpenRC: forced rollback, real update
 #   vm     : QEMU VM (Debian cloud image, guest agent via cloud-init): forced rollback, real update, `rollback`,
@@ -71,7 +74,7 @@ IMGDIR=${E2E_IMAGE_DIR:-/var/lib/vz/pp-e2e-img}
 IMGURL=${E2E_VM_IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/latest}
 IMGNAME=debian-13-genericcloud-amd64.qcow2
 NOTES="pve-patchpilot "
-KEEP=0 KEEP_TMPL=0 ONLY="debian,bisect,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman,quadlet,pbs"
+KEEP=0 KEEP_TMPL=0 ONLY="debian,bisect,rehearse,release,second,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman,quadlet,pbs"
 PBSTORE=${E2E_PBS_STORAGE:-}
 while [ $# -gt 0 ]; do
     case $1 in
@@ -1271,6 +1274,80 @@ elif want pbs; then
         info "pbs: $PBSTORE is not on this host: the verify and damage steps are skipped"
     fi
     unset -f gconf pbsdump
+fi
+
+if want second; then
+    T=$((BASE + 18))
+    say "second: CT $T (looked at again, hours after its update)"
+    mkct "$T" 'debian-13-standard' pp-e2e-second
+    pct exec "$T" -- bash -c '
+set -e
+# only our own package is updated: always exactly one update, and quick
+rm -f /etc/apt/sources.list.d/*; : >/etc/apt/sources.list
+cat >/etc/systemd/system/pp-e2e-sleep.service <<U
+[Service]
+ExecStart=/bin/sleep infinity
+[Install]
+WantedBy=multi-user.target
+U
+# fine until /root/crash exists; from then on it runs four seconds, dies and is started again, over and over
+cat >/etc/systemd/system/pp-e2e-loop.service <<U
+[Unit]
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/bin/sh -c "while [ ! -e /root/crash ]; do sleep 1; done; sleep 4; echo pp-e2e out of luck; exit 1"
+Restart=always
+RestartSec=100ms
+[Install]
+WantedBy=multi-user.target
+U
+systemctl daemon-reload; systemctl enable --now pp-e2e-sleep.service pp-e2e-loop.service >/dev/null 2>&1
+mk() { # version
+    d=$(mktemp -d); mkdir -p "$d/DEBIAN"
+    printf "Package: pp-e2e-good\nVersion: %s\nArchitecture: all\nMaintainer: e2e <e2e@localhost>\nDescription: pve-patchpilot e2e test package\n" "$1" >"$d/DEBIAN/control"
+    dpkg-deb --build --root-owner-group "$d" "$2" >/dev/null; rm -rf "$d"
+}
+mkdir -p /opt/pp-repo; mk 1.0 /root/old.deb; mk 2.0 /opt/pp-repo/new.deb; dpkg -i /root/old.deb >/dev/null; cd /opt/pp-repo
+for f in *.deb; do dpkg-deb -f "$f"; echo "Filename: ./$f"; echo "Size: $(stat -c %s "$f")"; echo "SHA256: $(sha256sum "$f" | cut -d" " -f1)"; echo; done >Packages
+echo "deb [trusted=yes] file:/opt/pp-repo ./" >/etc/apt/sources.list.d/pp-e2e.list'
+    SD=$W/state/second/$T
+    earlier() { python3 -I -c 'import json, sys, time   # as if the update had ended 5.5 hours ago
+d = json.load(open(sys.argv[1])); d["end"] = int(time.time()) - 19800; d["start"] = d["end"] - 60; json.dump(d, open(sys.argv[1], "w"))' "$SD/info.json"; }
+    found() { python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["result"], d["text"])' "$SD/result.json" 2>/dev/null || echo none; }
+    sent() { find "$W/ntfy" -name '*.json' | wc -l; }
+    version() { pct exec "$T" -- dpkg-query -W -f '${Version}' pp-e2e-good; }
+    run "$T"; snap=$(field "$RES" snap)
+    ok  "second: updated"                          "updated 2.0" "$(field "$RES" status) $(version)"
+    ok  "second: how it was, before and after"     "yes" "$(grep -q '^mem [0-9]' "$SD/before" && grep -q '^disk.*/.' "$SD/after" && grep -q pp-e2e-loop "$SD/fp" && echo yes)"
+    ok  "second: just updated: not yet"            "1|none" "$(pp second-check 2>&1 | grep -c "$T: updated less than 2 hours ago")|$(found)"
+    earlier; n=$(sent); LOGF=$W/second1.log; pp second-check >"$LOGF" 2>&1
+    ok  "second: all fine: no message"             "ok fine|0" "$(found)|$(($(sent) - n))"
+    ok  "second: looked at once per update"        "1" "$(pp second-check 2>&1 | grep -c '0 guest(s) looked at')"
+    info "now things break: a crash loop, a stopped service, memory and the disk filling up"
+    pct exec "$T" -- sh -c 'touch /root/crash; systemctl stop pp-e2e-sleep.service; fallocate -l 1500M /root/fill
+        systemd-run --quiet --unit pp-e2e-mem sh -c "(head -c 930M /dev/zero; sleep 900) | tail"'
+    sleep 25
+    LOGF=$W/second2.log; pp second-check --guest "$T" >"$LOGF" 2>&1
+    info "$(grep PROBLEM "$LOGF" | sed 's/^ *//; s/^/  | /')"
+    att=$(ntfy_att); msg=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["message"])' "${att%.att}.json" 2>/dev/null)
+    ok  "second: one message, high priority, with details" "1|high|pve second check: CT$T pp-e2e-second has a problem since its update|details.txt" "$(($(sent) - n - 1))|$(ntfy_meta "$att")"
+    okm "second: a service that is gone"           "- lost: service pp-e2e-sleep.service no longer running" "$msg"
+    okm "second: a crash loop"                     "- service pp-e2e-loop.service keeps crashing: restarted by itself [0-9]+ times since the update" "$msg"
+    okm "second: memory, and what uses it"         "- its memory is nearly full: 9[0-9]% of 1.0 GiB \([0-9]+% before the update\); the largest processes: tail" "$msg"
+    okm "second: a disk filling up"                "- disk / fills up: 1.5 GiB more since the update, .* full in about [0-9]+ hours" "$msg"
+    okm "second: the way back"                     "pve-patchpilot rollback $T $snap " "$msg"
+    ok  "second: details: the log of the crashing service" "yes" "$(grep -q 'pp-e2e out of luck' "$att" 2>/dev/null && echo yes)"
+    ok  "second: nothing was changed"              "running|2.0|1" "$(status_of "$T")|$(version)|$(pct listsnapshot "$T" | grep -c -- "$snap")"
+    ok  "second: status shows it"                  "1" "$(pp status | grep -cE -- '-> second check .*pp-e2e-loop.service keeps crashing')"
+    pp rollback "$T" "$snap" --yes >"$W/second3.log" 2>&1; sleep 5
+    ok  "second: rolled back: the old version, and no finding any more" "1.0|none|0" "$(version)|$(found)|$(pp status | grep -c -- '-> second check')"
+    run "$T"
+    pct exec "$T" -- poweroff 2>/dev/null; for _ in $(seq 1 30); do [ "$(status_of "$T")" = stopped ] && break; sleep 2; done
+    pp second-check --guest "$T" >"$W/second4.log" 2>&1
+    ok  "second: went down by itself"              "problem it is not running any more, and nobody stopped it from Proxmox" "$(found)"
+    pct start "$T"; sleep 8; pct shutdown "$T" --timeout 60 >/dev/null 2>&1; n=$(sent)
+    pp second-check --guest "$T" >"$W/second5.log" 2>&1
+    ok  "second: stopped by someone: left alone"   "skipped stopped since|0" "$(found)|$(($(sent) - n))"
 fi
 
 if want drill; then

@@ -13,7 +13,7 @@ on:
         default: '["zfs", "zfs-mirror", "zfs-bios", "ext4", "pbs", "pmg"]'
       suites:
         description: "suites (unit host hostrun enc byhand e2e:SCENARIOS; guest suites are skipped on pbs/pmg)"
-        default: "unit host hostrun enc byhand e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman,quadlet,pbs"
+        default: "unit host hostrun enc byhand e2e:debian,bisect,rehearse,second,alpine,vm,qcow2,podman,quadlet,pbs"
 permissions:
   contents: read
 concurrency:
@@ -32,7 +32,7 @@ jobs:
         layout: ${{ fromJSON(github.event.inputs.layouts || '["zfs", "zfs-mirror", "zfs-bios", "ext4", "pbs", "pmg"]') }}
     env:
       NT_OUT: ${{ github.workspace }}/../../nested-out/${{ github.run_id }}-${{ matrix.layout }}
-      SUITES: ${{ github.event.inputs.suites || 'unit host hostrun enc byhand e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman,quadlet,pbs' }}
+      SUITES: ${{ github.event.inputs.suites || 'unit host hostrun enc byhand e2e:debian,bisect,rehearse,second,alpine,vm,qcow2,podman,quadlet,pbs' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build the test VM (${{ matrix.layout }})
