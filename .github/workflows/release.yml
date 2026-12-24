@@ -15,7 +15,7 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0            # tools/release.sh builds from the tag object
       - name: Tools
@@ -27,7 +27,7 @@ jobs:
       - name: Debian package (from the tarball just built; added to SHA256SUMS)
         run: tools/build-deb.sh "${GITHUB_REF_NAME#v}" --dist dist
       - name: Build provenance attestations (signed, verifiable with gh attestation verify)
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: |
             dist/pve-patchpilot-*.tar.gz
