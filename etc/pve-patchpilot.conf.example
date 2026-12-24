@@ -58,6 +58,7 @@ VENDOR_MAJOR_GUARD=1        # packages from vendor repos (Jellyfin, ntfy, Docker
 #APT_DISTRO_ORIGINS='^(Debian|Debian Backports|Ubuntu|Devuan|Raspbian)$'   # apt origins (o=) that are the distribution: never held
 SECURITY_RADAR=1            # app versions vs. their published security advisories (notices; fixes skip PIN_MIN_AGE_DAYS)
 CVE_LOOKUP=osv              # which CVEs pending OS updates fix: osv (api.osv.dev; source package names + versions only) | off
+SECURITY_REPO_CHECK=1       # warn when a Debian/Ubuntu system has no security repository for its release
 EOL_RADAR=1                 # OS releases and runtimes past or near their end of life (endoflife.date)
 RESTART_OUTDATED=auto       # after an update: restart services still running replaced code; reboot if PID 1/dbus is (auto|units|off)
 HELPER_SOURCE=cooldown      # cooldown: run community-scripts pinned to the newest commit older than HELPER_COOLDOWN_DAYS

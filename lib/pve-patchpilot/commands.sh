@@ -99,6 +99,7 @@ for r in rows:
     if res.get("fixes"): print(f"  {'':<9}-> fixed: {res['fixes']}")
     if res.get("advisories"): print(f"  {'':<9}-> open security advisories: {res['advisories']}")
     if res.get("eol"): print(f"  {'':<9}-> end of life: {res['eol']}")
+    if res.get("secrepo"): print(f"  {'':<9}-> no security fixes: {res['secrepo']}")
 g = load(os.path.join(sd, "last-run-guests.json")) or {}
 if g.get("notices"):
     print("\nNotices (last guests run):")

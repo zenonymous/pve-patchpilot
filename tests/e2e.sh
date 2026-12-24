@@ -369,6 +369,18 @@ print(s[0]["name"] if s else "")')
         ok  "ZFS: the refusal changed nothing"     "2|running" "$(snaps "$D")|$(status_of "$D")"
     fi
     okm "status lists the guest"                   "CT$D +pp-e2e-debian +running" "$(pp status | grep "CT$D")"
+
+    say "debian: a guest without its security repository"
+    run "$D" --dry-run
+    ok  "security repository present: no warning"  "|0" "$(field "$RES" secrepo)|$(grep -c 'has no security repository' "$LOGF")"
+    pct exec "$D" -- sh -c 'mkdir /root/apt-keep && cp -a /etc/apt/sources.list* /root/apt-keep/ && rm -rf /etc/apt/sources.list /etc/apt/sources.list.d/* &&
+        . /etc/os-release && echo "deb http://deb.debian.org/debian $VERSION_CODENAME main" >/etc/apt/sources.list'
+    run "$D" --dry-run
+    okm "no security repository: on the result line" "^no security repository for [a-z]+$" "$(field "$RES" secrepo)"
+    okm "no security repository: notice with the line to add" "NOTICE CT$D pp-e2e-debian: apt has no security repository for .*deb http://security.debian.org/debian-security [a-z]+-security main" "$(grep 'has no security repository' "$LOGF")"
+    pct exec "$D" -- sh -c 'rm -rf /etc/apt/sources.list /etc/apt/sources.list.d && cp -a /root/apt-keep/. /etc/apt/ && rm -rf /root/apt-keep'
+    run "$D" --dry-run
+    ok  "repository back: the warning is gone"     "" "$(field "$RES" secrepo)"
 fi
 
 if want bisect; then
