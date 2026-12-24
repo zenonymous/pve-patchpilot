@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-**Notifications**
-- New: Uptime Kuma maintenance windows while a guest is updated (`KUMA_MONITORS`) and while the host reboots
-  (`KUMA_HOST_MONITORS`), so planned restarts raise no alerts. They end by themselves if something goes wrong.
-
 **Apps**
 - Fixed: a failed Pi-hole update was reported as `updated`. `pihole -up` exits 0 whatever happened, so the versions are
   now read again afterwards: still behind, or no answer, is a failed update (and rolled back).
