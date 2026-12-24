@@ -2110,5 +2110,22 @@ eq "app_step: compose app on podman-compose -> skipped with a notice, rc 2" "2|c
    "$( (RUN_DIR=$(mktemp -d); log() { :; }; GL=CT; COMPOSE_ENGINE_ID=""; gsh() { echo 'podman podman-compose no-socket'; }; notify_due() { return 0; }
         APP_LOG=""; app_step 102 beta compose:/opt/app apply; r=$?; echo "$r|$APP_LOG|$(grep -c 'install docker-compose' "$RUN_DIR/notices")"; rm -rf "$RUN_DIR") )"
 
+echo "== documentation: every setting and command is in it"
+if [ -r "$HERE/../docs/how-it-works.md" ] && [ -r "$HERE/../README.md" ]; then
+    # DOC is the settings reference only: a mention elsewhere in the file doesn't count
+    undocumented() { python3 -I -c 'import re, sys; sys.path.insert(0, sys.argv[1]); import ppconf
+doc = open(sys.argv[2]).read().split("## Config reference", 1)[1]
+print(" ".join(sorted(k for k in {**ppconf.GLOBAL, **ppconf.GUEST_ONLY} if not re.search(r"\b" + k + r"\b", doc))))' "$LIB" "$1"; }
+    eq "docs: every setting is in how-it-works.md's config reference" "" "$(undocumented "$HERE/../docs/how-it-works.md")"
+    DT=$(mktemp); sed 's/KERNEL_TRIAL/x/g' "$HERE/../docs/how-it-works.md" >"$DT"
+    eq "docs: a missing setting is found" "KERNEL_TRIAL" "$(undocumented "$DT")"; rm -f "$DT"
+    # commands: the names bin/pve-patchpilot accepts (init is the old name of discover)
+    cmds=$(sed -n '/^case \$cmd in/,/^esac/p' "$HERE/../bin/pve-patchpilot" | grep -oE '^    [a-z|-]+' | tr -d ' ' | tr '|' '\n' | grep -vE '^(-.*|init)$' | sort -u)
+    miss() { local c; for c in $cmds; do grep -qE "(pve-patchpilot|\|) $c( |\$)" <<<"$1" || echo "$c"; done | paste -sd' '; }
+    eq "docs: the command names were found" "yes" "$([ "$(wc -w <<<"$cmds")" -ge 20 ] && echo yes || echo "only: $cmds")"
+    eq "docs: every command is in the README" "" "$(miss "$(sed -n '/^## Commands/,/^## Configure/p' "$HERE/../README.md")")"
+    eq "docs: every command is in the built-in help" "" "$(miss "$(sed -n '2,/^[^#]/p' "$HERE/../bin/pve-patchpilot")")"
+fi
+
 echo; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
