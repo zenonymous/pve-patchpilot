@@ -1325,12 +1325,12 @@ d = json.load(open(sys.argv[1])); d["end"] = int(time.time()) - 19800; d["start"
     ok  "second: looked at once per update"        "1" "$(pp second-check 2>&1 | grep -c '0 guest(s) looked at')"
     info "now things break: a crash loop, a stopped service, memory and the disk filling up"
     pct exec "$T" -- sh -c 'touch /root/crash; systemctl stop pp-e2e-sleep.service; fallocate -l 1500M /root/fill
-        systemd-run --quiet --unit pp-e2e-mem sh -c "(head -c 930M /dev/zero; sleep 900) | tail"'
+        systemd-run --quiet --unit pp-e2e-mem sh -c "(head -c 960M /dev/zero; sleep 900) | tail"'
     sleep 25
     LOGF=$W/second2.log; pp second-check --guest "$T" >"$LOGF" 2>&1
     info "$(grep PROBLEM "$LOGF" | sed 's/^ *//; s/^/  | /')"
     att=$(ntfy_att); msg=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["message"])' "${att%.att}.json" 2>/dev/null)
-    ok  "second: one message, high priority, with details" "1|high|pve second check: CT$T pp-e2e-second has a problem since its update|details.txt" "$(($(sent) - n - 1))|$(ntfy_meta "$att")"
+    ok  "second: one message, high priority, with details" "1|high|pve second check: CT$T pp-e2e-second has a problem since its update|details.txt" "$(($(sent) - n))|$(ntfy_meta "$att")"
     okm "second: a service that is gone"           "- lost: service pp-e2e-sleep.service no longer running" "$msg"
     okm "second: a crash loop"                     "- service pp-e2e-loop.service keeps crashing: restarted by itself [0-9]+ times since the update" "$msg"
     okm "second: memory, and what uses it"         "- its memory is nearly full: 9[0-9]% of 1.0 GiB \([0-9]+% before the update\); the largest processes: tail" "$msg"
