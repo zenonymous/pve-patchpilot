@@ -2027,5 +2027,46 @@ eq "app_step: compose app on podman-compose -> skipped with a notice, rc 2" "2|c
    "$( (RUN_DIR=$(mktemp -d); log() { :; }; GL=CT; COMPOSE_ENGINE_ID=""; gsh() { echo 'podman podman-compose no-socket'; }; notify_due() { return 0; }
         APP_LOG=""; app_step 102 beta compose:/opt/app apply; r=$?; echo "$r|$APP_LOG|$(grep -c 'install docker-compose' "$RUN_DIR/notices")"; rm -rf "$RUN_DIR") )"
 
+echo "== changelog files (tools/changelog.py)"
+if [ -r "$HERE/../tools/changelog.py" ]; then
+    CL() { python3 -I "$HERE/../tools/changelog.py" "$@" 2>&1; }
+    eq "changelog: this checkout's files in changelog.d/ are well-formed" "|0" "$(CL check)|$(CL check >/dev/null; echo $?)"
+    CD=$(mktemp -d); mkdir "$CD/changelog.d"
+    printf '# Changelog\n\n## Unreleased\n\n**Host**\n- Old host entry,\n  in two lines.\n\n**Docs**\n- Old docs entry.\n\n## 0.9.0 (2026-01-01)\n\nText.\n\n**Host**\n- Released.\n' >"$CD/CHANGELOG.md"
+    printf '**Guests**\n- New: one thing.\n' >"$CD/changelog.d/b.md"; printf '**Host**\n- New: another\n  thing.\n\n**Guests**\n- First by name.\n' >"$CD/changelog.d/a.md"
+    want='**Host**|- Old host entry,|  in two lines.|- New: another|  thing.||**Docs**|- Old docs entry.||**Guests**|- First by name.|- New: one thing.'
+    eq "changelog: groups put together, Unreleased first, then by file name" "$want" "$(CL show --root "$CD" | paste -sd'|')"
+    cp "$CD/CHANGELOG.md" "$CD/before"; CL release 1.0.0 2026-02-03 --root "$CD" >/dev/null
+    eq "changelog: release writes the section and keeps the older ones as they were" "# Changelog||## 1.0.0 (2026-02-03)||$want||$(sed -n '/^## 0.9.0/,$p' "$CD/before" | paste -sd'|')" "$(paste -sd'|' "$CD/CHANGELOG.md")"
+    eq "changelog: ...and removes the files; nothing left to release" "0|1" "$(ls "$CD/changelog.d" | wc -l)|$(CL release 1.0.1 --root "$CD" | grep -c 'nothing to release')"
+    printf '**Host**\n- Later.\n' >"$CD/changelog.d/c.md"
+    eq "changelog: a version that exists is refused, nothing changes" "1|1|c.md" "$(CL release 1.0.0 --root "$CD" | grep -c 'already has a section 1.0.0')|$(grep -c '^## 1.0.0' "$CD/CHANGELOG.md")|$(ls "$CD/changelog.d")"
+    CLB() { rm -f "$CD"/changelog.d/*; printf -- "$2" >"$CD/changelog.d/$1"; CL check --root "$CD" | sed 's/^changelog.d.//' | paste -sd'|'; }
+    eq "changelog: an entry without a group" "x.md: line 1: starts without a group (**Name**)" "$(CLB x.md '- a\n')"
+    eq "changelog: a blank line between entries" "x.md: line 4: no blank lines between entries" "$(CLB x.md '**G**\n- a\n\n- b\n')"
+    eq "changelog: a group without an entry; no newline at the end" "x.md: a group without an entry|x.md: must end with one newline" "$(CLB x.md '**G**\n')|$(CLB x.md '**G**\n- a')"
+    eq "changelog: plain text, a wrong file name" "x.md: line 2: neither a group|Big Name.md: name: only a-z" "$(CLB x.md '**G**\ntext\n' | cut -c1-36 | sed 's/ (.*//')|$(CLB 'Big Name.md' '**G**\n- a\n' | cut -d, -f1)"
+    eq "changelog: a line that is too long" "x.md: line 2: longer than 120 characters" "$(CLB x.md "**G**\n- $(printf 'a%.0s' {1..119})\n")"
+    eq "changelog: a malformed file stops the release" "1|0" "$(CLB x.md '- a\n' >/dev/null; CL release 2.0.0 --root "$CD" >/dev/null; echo $?)|$(grep -c '^## 2.0.0' "$CD/CHANGELOG.md")"
+    rm -rf "$CD"; unset -f CL CLB
+fi
+
+echo "== documentation: every setting and command is in it"
+if [ -r "$HERE/../docs/how-it-works.md" ] && [ -r "$HERE/../README.md" ]; then
+    # DOC is the settings reference only: a mention elsewhere in the file doesn't count
+    undocumented() { python3 -I -c 'import re, sys; sys.path.insert(0, sys.argv[1]); import ppconf
+doc = open(sys.argv[2]).read().split("## Config reference", 1)[1]
+print(" ".join(sorted(k for k in {**ppconf.GLOBAL, **ppconf.GUEST_ONLY} if not re.search(r"\b" + k + r"\b", doc))))' "$LIB" "$1"; }
+    eq "docs: every setting is in how-it-works.md's config reference" "" "$(undocumented "$HERE/../docs/how-it-works.md")"
+    DT=$(mktemp); sed 's/KERNEL_TRIAL/x/g' "$HERE/../docs/how-it-works.md" >"$DT"
+    eq "docs: a missing setting is found" "KERNEL_TRIAL" "$(undocumented "$DT")"; rm -f "$DT"
+    # commands: the names bin/pve-patchpilot accepts (init is the old name of discover)
+    cmds=$(sed -n '/^case \$cmd in/,/^esac/p' "$HERE/../bin/pve-patchpilot" | grep -oE '^    [a-z|-]+' | tr -d ' ' | tr '|' '\n' | grep -vE '^(-.*|init)$' | sort -u)
+    miss() { local c; for c in $cmds; do grep -qE "(pve-patchpilot|\|) $c( |\$)" <<<"$1" || echo "$c"; done | paste -sd' '; }
+    eq "docs: the command names were found" "yes" "$([ "$(wc -w <<<"$cmds")" -ge 20 ] && echo yes || echo "only: $cmds")"
+    eq "docs: every command is in the README" "" "$(miss "$(sed -n '/^## Commands/,/^## Configure/p' "$HERE/../README.md")")"
+    eq "docs: every command is in the built-in help" "" "$(miss "$(sed -n '2,/^[^#]/p' "$HERE/../bin/pve-patchpilot")")"
+fi
+
 echo; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
