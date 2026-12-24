@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-**Guest updates**
-- New: `PRE_UPDATE` and `POST_UPDATE` per guest, commands that run inside the guest before and after an update, for example
-  a database dump first. If the first one fails, nothing is updated; the second also runs after a failure or a rollback.
-
 **Apps**
 - Fixed: a failed Pi-hole update was reported as `updated`. `pihole -up` exits 0 whatever happened, so the versions are
   now read again afterwards: still behind, or no answer, is a failed update (and rolled back).
