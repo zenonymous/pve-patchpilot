@@ -2015,6 +2015,30 @@ eq "app_step: compose app on podman-compose -> skipped with a notice, rc 2" "2|c
    "$( (RUN_DIR=$(mktemp -d); log() { :; }; GL=CT; COMPOSE_ENGINE_ID=""; gsh() { echo 'podman podman-compose no-socket'; }; notify_due() { return 0; }
         APP_LOG=""; app_step 102 beta compose:/opt/app apply; r=$?; echo "$r|$APP_LOG|$(grep -c 'install docker-compose' "$RUN_DIR/notices")"; rm -rf "$RUN_DIR") )"
 
+echo "== nested tests: when the internet connection drops (tools/nested-net.sh, e2e.sh)"
+if [ -r "$HERE/../tools/nested-net.sh" ] && [ -r "$HERE/e2e.sh" ]; then
+    NN=$(mktemp -d)
+    # curl = the next letter of $NN/seq: G answers, anything else (or none left) doesn't; sleep only counts
+    nn() { ( NT_NET_PAUSE=0 NT_NET_URLS=$1; shift; . "$HERE/../tools/nested-net.sh"; : >"$NN/slept"
+             curl() { local c; c=$(head -c 1 "$NN/seq"); sed -i 's/^.//' "$NN/seq"; [ "$c" = G ]; }
+             sleep() { echo >>"$NN/slept"; [ "$(wc -l <"$NN/slept")" -lt "${NAPS:-99}" ] || exit 0; }; "$@" ) }
+    echo GBG >"$NN/seq"; eq "nested-net: how many servers answer" "2" "$(nn 'a b c' net_answers)"
+    echo GBGGGGG >"$NN/seq"; eq "nested-net: waits for three good checks in a row" "0|GG" "$(nn a net_wait; echo "$?|$(cat "$NN/seq")")"
+    echo GBGGGBGG >"$NN/seq"; eq "nested-net: a check is good only if every server answers" "1" "$(nn 'a b' net_wait 0; echo $?)"
+    rm -f "$NN/down"; echo BBGBBB >"$NN/seq"; NAPS=3 nn 'a b' net_watch "$NN/down"
+    eq "nested-net: down = no server answers; one server's own trouble is not" "2" "$(wc -l <"$NN/down")"
+    printf '100\n200\n300\n' >"$NN/down"
+    eq "nested-net: failed checks since a moment, no file" "2 0" "$(nn a net_down_since "$NN/down" 200) $(nn a net_down_since "$NN/none" 0)"
+    eq "nested-net: only suites that need the internet get a second try" "hostrun enc kuma byhand e2e:debian,vm" \
+       "$(for x in unit host hostrun enc kuma byhand e2e:debian,vm; do nn a net_suite "$x" && echo "$x"; done | paste -sd' ')"
+    rm -rf "$NN"; unset -f nn
+    again() { ( eval "$(sed -n '/^NOW="" RAN/,/^}/p' "$HERE/e2e.sh")"; ONLY=debian,vm,docker; pass=0; fail=0; eval "$1"; to_run_again ); }
+    eq "e2e: to run again: nothing after a clean run" "" "$(again 'want debian; want vm; want docker; FINISHED=1')"
+    eq "e2e: to run again: the scenario with a failed check" "vm" "$(again 'want debian; want vm; BAD+=" $NOW"; want docker; FINISHED=1')"
+    eq "e2e: to run again: broke off in the second one -> that one and the rest" "vm,docker" "$(again 'want debian; want vm')"
+    unset -f again
+fi
+
 echo "== documentation: every setting and command is in it"
 if [ -r "$HERE/../docs/how-it-works.md" ] && [ -r "$HERE/../README.md" ]; then
     # DOC is the settings reference only: a mention elsewhere in the file doesn't count
