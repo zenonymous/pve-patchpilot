@@ -192,10 +192,10 @@ process_guest() { # id
     # ---- plan / notify-only ----
     pending=0; sec=0
     if [ "$OS_UPDATE" != 0 ]; then
-        read -r pending sec < <(os_pending "$id" "$pm")
+        read -r pending sec a < <(os_pending "$id" "$pm"); [ -n "$a" ] && not_looked "$id" "$name" "$a"
         # vendor packages stay on their major version (majors.sh); apt: count again with the pin in place
         if vendor_majors "$id" "$pm" "$name"; then
-            if [ "$pm" = apt-get ] && [ "$DRY_RUN" != 1 ] && [ "$MODE" != notify ]; then read -r pending sec < <(os_pending "$id" "$pm" norefresh)
+            if [ "$pm" = apt-get ] && [ "$DRY_RUN" != 1 ] && [ "$MODE" != notify ]; then read -r pending sec _ < <(os_pending "$id" "$pm" norefresh)
             else   # dnf (and dry runs, notify-only guests: no pin): what stays is not pending; a same-major target still is
                 a=$(awk -F'\t' '$1=="hold" && $5=="-"' "$RUN_DIR/majors.$id" | grep -c .)
                 [[ $pending =~ ^[0-9]+$ ]] && { pending=$((pending - a)); [ "$pending" -lt 0 ] && pending=0; }
@@ -449,6 +449,7 @@ main() {
         [ -e "$RUN_DIR/histpending.$id" ] &&
             history_after "$id" "$(grep -E "^(ct|vm)=$id " "$RUN_DIR/results" | tail -n 1 | grep -oE 'status=[a-z-]+' | cut -d= -f2)"
     done
+    not_looked_notice
 
     # ---------- address watch: a guest whose address moved (DHCP after a reboot) breaks links and bookmarks ----------
     if [ "$DRY_RUN" != 1 ] && [ "$STOPPED_RUN" != 1 ] && [ -z "$SEL_GUEST" ] && [ "$IP_WATCH" = 1 ]; then

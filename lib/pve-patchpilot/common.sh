@@ -381,6 +381,13 @@ notify_due() {
     return 0
 }
 
+# short_error < an error message -> its first line, short enough for a notification: addresses without path and login, no
+# quotes or backslashes (it goes into result lines)   (pure, unit-tested)
+short_error() {
+    head -n 1 | sed -E 's#(https?://)([^/@ ]*@)?([^/ ]+)/[^ ]*#\1\3#g; s/["\\]//g; s/[[:space:]]+/ /g; s/ $//
+                       s/ \([0-9a-fA-F.]*[.:][0-9a-fA-F.:]+\)//g; s/(connect \([0-9]+: [^)]*\)).*/\1/' | cut -c1-200
+}
+
 # pct_level VALUE WARN MAX -> ok | warn | over   (pure, unit-tested; decimals allowed)
 pct_level() { awk -v v="$1" -v w="$2" -v m="$3" 'BEGIN{print (v>=m) ? "over" : (v>=w) ? "warn" : "ok"}'; }
 
