@@ -8,7 +8,7 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck python3 bc
       - name: Lint (shellcheck, python syntax)
@@ -31,7 +31,7 @@ jobs:
     steps:
       - name: Tools
         run: apt-get update -qq && apt-get install -y -qq shellcheck python3 bc make git procps curl apt-utils gpg >/dev/null
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Lint, unit tests, release tests
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"

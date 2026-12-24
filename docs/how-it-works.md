@@ -129,4 +129,33 @@ NOTIFY_FALLBACK_HOURS(12) NTFY_COMMAND_TOPIC NTFY_BUTTON_TOKEN NTFY_LISTEN_TOKEN
 Per guest (`guests.d/<id>.conf`): `MODE OS_UPDATE(1|security|0) KEEP_SNAPSHOTS AUTO_ROLLBACK APPS CHECKS DOCKER_HEALTH_IGNORE
 HEALTH_TIMEOUT HELPER_REPO HELPER_VERSION_FILE HELPER_ACK COMPOSE_PREFLIGHT_ACK CANARIES PKG_ALLOW_MAJOR ADVISORY_REPOS`, plus these globals per guest: `KEEP_SNAPSHOTS FSTRIM VZDUMP_STORAGE GUEST_CMD_TIMEOUT HEALTH_TIMEOUT RETRY_WAIT BOOT_TIMEOUT APP_MAJOR_GUARD VENDOR_MAJOR_GUARD RESTART_OUTDATED COMPOSE_REMOVE_OLD_IMAGES COMPOSE_PREFLIGHT CANARY_MAX_DROP_PCT LINK_IGNORE LINK_PATHS GUEST_DISK_WARN_PCT FAILED_UNITS_IGNORE HISTORY HELPER_SOURCE HELPER_COOLDOWN_DAYS PIN_MIN_AGE_DAYS IMMICH_ACK PIN_ACK_<VAR>`.
 
+Host updates, storage and what is kept (`*` = per guest too):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `HOST_ROOT_SNAPSHOT` | 1 | Snapshot of `/` before a host upgrade, dropped after a good boot |
+| `HOST_ROLLBACK` | 1 | Check after boot failed and that snapshot is valid: go back to it and hold further host updates |
+| `HOST_SNAP_MIN_GB` | 2 | No root snapshot if less than this is free (volume group, or ZFS pool) |
+| `HOST_SNAP_MAX_GB` | 16 | LVM: largest size of the root snapshot |
+| `KERNEL_TRIAL` | 1 | Boot a new kernel once before it becomes the default; only after `host --setup-kernel-trial` |
+| `STORAGE_MAX_PCT` | 92 | Storage other than LVM-thin and ZFS: no update above this use |
+| `STORAGE_WARN_PCT` | 85 | The same storage: warn above this use |
+| `REHEARSE` * | 0 | Try each apt/dnf update on an offline clone first (LVM-thin or ZFS) |
+| `HELPER_REVIEW` * | 1 | Review what changed in the community scripts before a helper app runs a newer commit |
+| `KEEP_FAILED_STATE` * | 1 | Failed update: snapshot the broken state before rolling back (LVM-thin only) |
+| `KEEP_FAILED` * | 1 | How many of those failed states are kept per guest |
+| `KEEP_EVIDENCE` * | 5 | Diagnostics bundles kept per guest |
+| `NOTES_STATUS` * | 1 | Status block in the guest's Notes; your own text stays |
+| `TAG_STATUS` * | 1 | Tag guests whose last update failed or was rolled back |
+| `FINGERPRINT` * | 1 | Ports, services, containers and web pages that worked before an update must work after it, or it counts as failed |
+| `FINGERPRINT_IGNORE` * | | What that comparison leaves out (`kind:name` patterns) |
+| `BISECT` * | 1 | After a rollback, find the package that broke the guest and install the rest |
+| `BISECT_MAX_ROUNDS` * | 20 | Limit of that search: rounds |
+| `BISECT_MAX_MINUTES` * | 60 | Limit: minutes |
+| `BISECT_MAX_CULPRITS` * | 2 | Limit: packages held back at most |
+| `QUARANTINE_DAYS` | 14 | How long a package version that broke a guest is held back |
+| `METRICS_FILE` | auto | Prometheus textfile; `auto` = in node-exporter's folder if that exists, empty = off |
+
+Older names that still work: `KUMA_PUSH_URL` (now `PING_URL`) and `IMMICH_MIN_AGE_DAYS` (now `PIN_MIN_AGE_DAYS`).
+
 Config syntax (`ppconf.py`): `KEY=value` (bare word), `KEY="..."` (no `$` `` ` `` `\\`), `KEY='...'`, `KEY=(item "item" ...)` over several lines, `#` comments. Unknown keys (with a "did you mean" hint), global keys in guest files and the reverse, and wrong types (whole numbers, 0/1, enums) are errors. A broken global config stops every command (exit 78, notification when run by systemd). `pve-patchpilot check-config` checks all files.

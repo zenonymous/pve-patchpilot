@@ -31,6 +31,18 @@ eq "no dev junk in the archive" "" "$(tar -tzf "$T/d1/pve-patchpilot-$V.tar.gz" 
 eq "a tag that does not exist is refused" "1" "$("$ROOT/tools/release.sh" 9.9.9 --out "$T/dx" >/dev/null 2>&1; echo $?)"
 eq "bad version string refused" "1" "$("$ROOT/tools/release.sh" banana --from-index --out "$T/dx" >/dev/null 2>&1; echo $?)"
 
+echo "== release.sh: a tag with changelog entries left behind"
+if git clone -q "$ROOT" "$T/tagged" 2>/dev/null; then
+    cp "$ROOT/tools/release.sh" "$ROOT/tools/changelog.py" "$T/tagged/tools/"; mkdir -p "$T/tagged/changelog.d"
+    printf '**Test**\n- An entry.\n' >"$T/tagged/changelog.d/zz-test.md"
+    tagged() { git -C "$T/tagged" add -A && git -C "$T/tagged" -c user.name=t -c user.email=t@example.invalid commit -qm t && git -C "$T/tagged" tag -f v9.9.9 >/dev/null; }
+    printf '\n## 9.9.9 (2026-01-01)\n\n- x\n' >>"$T/tagged/CHANGELOG.md"; tagged
+    eq "refused" "1|1" "$("$T/tagged/tools/release.sh" 9.9.9 --out "$T/dt" --skip-checks >"$T/left.log" 2>&1; echo $?)|$(grep -c 'changelog.d/ still has entries' "$T/left.log")"
+    git -C "$T/tagged" reset -q --hard HEAD~ && mkdir -p "$T/tagged/changelog.d" && printf '**Test**\n- An entry.\n' >"$T/tagged/changelog.d/zz-test.md"
+    cp "$ROOT/tools/release.sh" "$ROOT/tools/changelog.py" "$T/tagged/tools/"; "$T/tagged/tools/changelog.py" release 9.9.9 >/dev/null; tagged
+    eq "after tools/changelog.py release: built, with the entry in the section" "0|1" "$("$T/tagged/tools/release.sh" 9.9.9 --out "$T/dt" --skip-checks >/dev/null 2>&1; echo $?)|$(tar -xzOf "$T/dt/pve-patchpilot-9.9.9.tar.gz" pve-patchpilot-9.9.9/CHANGELOG.md | sed -n '/^## 9.9.9 /,/^## 0/p' | grep -c '^- An entry')"
+else echo "  skip (not a git checkout)"; fi
+
 echo "== get.sh: verified install"
 SUM=$(sha256sum "$T/d1/pve-patchpilot-$V.tar.gz" | cut -d' ' -f1)
 bash "$GET" "$V" --base-url "file://$T/d1" --sha256 "$SUM" -- --destdir "$T/root" >"$T/get.log" 2>&1; eq "install rc" 0 $?
