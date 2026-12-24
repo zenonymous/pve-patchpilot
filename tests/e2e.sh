@@ -204,6 +204,7 @@ run() { # ID ARGS... -> runs `pp guests --guest ID ARGS`, sets RES (the RESULT l
 }
 field() { grep -oE "(^| )$2=(\"[^\"]*\"|[^ ]*)" <<<"$1" | head -n 1 | sed -E "s/^ ?$2=//; s/^\"//; s/\"\$//"; }
 status_of() { pct status "$1" 2>/dev/null | awk '{print $2}'; }
+notes() { pvesh get "/nodes/$(hostname)/lxc/$1/config" --output-format json | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("description",""))'; }
 pkgsum() { pct exec "$1" -- sh -c 'if command -v dpkg-query >/dev/null; then dpkg-query -W -f "\${Package} \${Version}\n"
     elif command -v rpm >/dev/null; then rpm -qa; else apk info -v 2>/dev/null; fi | sort | md5sum' | cut -c1-12; }
 snaps() { pct listsnapshot "$1" 2>/dev/null | grep -oE 'patchpilot-[0-9]{8}-[0-9]{4}(-[0-9]+)?' | sort -u | wc -l; }
@@ -294,7 +295,6 @@ if want debian; then
         ok  "no failed state kept ($STYPE: rollback needs the newest snapshot)" "" "$(field "$RES" failstate)"
     fi
     ok  "tag patchpilot-failed set"               "1" "$(pct config "$D" | grep -c '^tags:.*patchpilot-failed')"
-    notes() { pvesh get "/nodes/$(hostname)/lxc/$1/config" --output-format json | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("description",""))'; }
     okm "Notes: own text kept, status block added" "^my own notes about this guest.*pve-patchpilot.*rolled back" "$(notes "$D" | tr '\n' ' ')"
     att=$(ntfy_att)
     okm "notification: high, ROLLED BACK, details.txt attached" '^high\|.*1 ROLLED BACK.*\|details\.txt$' "$([ -n "$att" ] && ntfy_meta "$att")"
@@ -467,7 +467,7 @@ touch /run/pp-e2e-same-boot'
     okm "failed download: said, with the reason"   "^updates may be missing: 1 package.s. could not be downloaded, nothing was installed: Failed to fetch file:" "$(field "$RES" os)"
     ok  "failed download: not rolled back, not restarted, no search for a culprit" "yes|0" "$(same_boot)|$(grep -cE 'bisect|ROLLBACK|rolling back' "$LOGF")"
     ok  "failed download: no failed tag"           "0" "$(pct config "$G" | grep -c '^tags:.*patchpilot-failed')"
-    okm "failed download: the Notes don't say up to date" "updates may be missing" "$(pct config "$G" | grep -i '^#' | sed 's/%3A/:/g')"
+    okm "failed download: the Notes don't say up to date" "updates may be missing" "$(notes "$G" | tr '\n' ' ')"
     pct exec "$G" -- mv /root/pp-e2e-good_3.0.deb /opt/pp-repo/
     run "$G"
     ok  "the next run installs it"                 "updated|3.0|" "$(field "$RES" status)|$(good)|$(field "$RES" os)"
