@@ -4,10 +4,10 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 LIB=${PP_LIB_DIR:-$(cd "$HERE/../lib/pve-patchpilot" && pwd)}
 export PP_TEST=1 PP_LIB_DIR=$LIB PP_FIXTURES=$HERE/fixtures PP_TEST_PATH=$HERE/stubs PP_RESOLV_CONF=$HERE/fixtures/resolv.conf
+TMPDIR=$(mktemp -d); export TMPDIR; trap 'rm -rf "$TMPDIR"' EXIT   # every temporary file of the tests is in here
 PP_CONF_DIR=$(mktemp -d); PP_STATE_DIR=$(mktemp -d); PP_LOCK=$(mktemp); export PP_CONF_DIR PP_STATE_DIR PP_LOCK
 PP_PVE_DIR=$(mktemp -d); mkdir -p "$PP_PVE_DIR/qemu-server"; export PP_PVE_DIR   # g_kind: VMs = fixtures/qm/*.conf
 for f in "$HERE"/fixtures/qm/*.conf; do : >"$PP_PVE_DIR/qemu-server/${f##*/}"; done
-trap 'rm -rf "$PP_CONF_DIR" "$PP_STATE_DIR" "$PP_LOCK" "$PP_PVE_DIR"' EXIT
 pass=0; fail=0
 eq() { # name expected actual
     if [ "$2" == "$3" ]; then pass=$((pass+1)); printf '  ok   %s\n' "$1"
