@@ -48,6 +48,9 @@ def write(path, rows):
 def num(s): return int(s) if s.isdigit() else 0
 
 
+def base(n): return n.split(":")[0]     # libc6:i386: apt keeps it on the same version as libc6
+
+
 class Test:
     """One test guest as it was after its last run."""
     def __init__(self, d, ident):
@@ -64,9 +67,10 @@ class Test:
         st = ((lines(os.path.join(d, ident + ".state")) or [""])[0] + "\t\t\t").split("\t")
         self.look, self.good, self.sick, self.well = num(st[0]), num(st[1]), num(st[2]) > 0, num(st[3])
 
-    def start(self, n, v): return max(self.pk[n][v], self.well)
+    def has(self, n): return self.pk.get(base(n), {})
+    def start(self, n, v): return max(self.has(n)[v], self.well)
     def lasted(self, n, v): return self.good - self.start(n, v)
-    def offered(self, n, v): return (n, v) in self.offer or (n, "*") in self.offer
+    def offered(self, n, v): return not {(n, v), (base(n), v), (base(n), "*")}.isdisjoint(self.offer)
 
 
 def record(d, ident, label, oskey, now, offerfile, raw):
@@ -79,7 +83,7 @@ def record(d, ident, label, oskey, now, offerfile, raw):
             vers.append((p[2], p[3], None))
             if p[1].startswith("h"): held.add((p[2], "*"))
         elif len(p) == 3 and p[0] == "T" and p[1].isdigit() and p[2].endswith(".list"):
-            n = p[2][:-5].split(":")[0]                              # libc6:amd64.list: written when it was unpacked
+            n = base(p[2][:-5])                                      # libc6:amd64.list: written when it was unpacked
             times[n] = max(times.get(n, 0), int(p[1]))
     if not vers: return 1
     rows = set()
@@ -99,11 +103,11 @@ def decide(pending, tests, free, old, days, now):
     """-> [(name, version, when, why, label, since, this version since, not coming since)] for what waits."""
     need, out = max(days * DAY - SLACK, 0), []
     for n, v in pending:
-        have = [t for t in tests if n in t.pk]
+        have = [t for t in tests if t.has(n)]
         if n in free or not have: continue
         first, ov, vfirst, mfirst = old.get(n, (now, v, now, 0))
         if ov != v: vfirst = now
-        same = [t for t in have if v in t.pk[n]]
+        same = [t for t in have if v in t.has(n)]
         seen = [t for t in same or have if now - t.look <= UNSEEN]
         sick = [t for t in same if t.sick and t.lasted(n, v) < need]
         if sick: when, why, t = 0, "sick", sick[0]

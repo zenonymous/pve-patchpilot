@@ -2248,6 +2248,7 @@ tfs() { { printf '#os debian 13\n#label CT105\n#looked %s\n' "$1"; shift; printf
 tfs "$TN" libq 2.0 "$((TN - D))" libold 1.0 "$((TN - 90 * D))"
 eq "installed on the test guest for a day -> waits two more"        "libq:age(2.0)" "$(echo "libq 2.0" | tfw "$TN")"
 eq "a package no test guest has doesn't wait"                       ""              "$(echo "nginx 1.27" | tfw "$TN")"
+eq "...and its other architecture with it"                             "libq:age(2.0) libq:i386:age(2.0)" "$(printf 'libq 2.0\nlibq:i386 2.0\n' | tfw "$TN")"
 eq "another OS release: nothing waits"                              ""              "$(echo "libq 2.0" | TFOS="debian 12" tfw "$TN")"
 eq "the third night (a run that starts earlier than the first did)" ""              "$(echo "libq 2.0" | tfw "$((TN + 2 * D - 3000))")"
 eq "the second night: not yet"                                      "libq:age(1.0)" "$(echo "libq 2.0" | tfw "$((TN + D))")"
