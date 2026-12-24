@@ -364,6 +364,24 @@ installed, what went wrong, what waits. `away status` shows it so far; `away off
   `NOTIFY_FALLBACK_HOURS` (12) and `NOTIFY_FALLBACK_URL` is set (e.g. `https://ntfy.sh/<long random topic>` you subscribe
   to), one alert without any details goes there: how many notifications wait since when. `doctor` shows the outbox.
 
+## Uptime Kuma: no alerts during updates
+With `KUMA_URL` and a login in `pve-patchpilot.conf`, monitors are in maintenance while their guest is updated:
+
+    KUMA_URL="http://192.0.2.10:3001"        # pve-patchpilot.conf
+    KUMA_USER="admin"
+    KUMA_PASSWORD='...'
+    KUMA_HOST_MONITORS=("Homelab")           # while the host reboots
+    KUMA_MONITORS=("Jellyfin" "Media")       # guests.d/<id>.conf
+
+- Names are the exact names of monitors or groups; a group covers everything in it.
+- It is a maintenance window, not a pause: the window is closed after the update and otherwise ends by itself after
+  `KUMA_WINDOW_MIN` (120) minutes, also if the host crashes. An app that is still down when it closes raises its alert.
+- If Kuma can't be reached, the update goes on and the log says so. `pve-patchpilot doctor` tests the login and the names.
+- With two-factor login, set `KUMA_TOKEN` instead: log in to Kuma in a browser with "Remember me", then copy `token` from
+  the site's local storage (developer tools). It gives full access to Kuma, like the password, until that changes.
+- Guests that were stopped get no window. Tested with Uptime Kuma 1.23 and 2.x; Kuma has no official API for this, so a
+  later version may need a change here.
+
 ## Held items and approvals
 Some updates wait for you on purpose: a vendor package's new major version, community-scripts changes held for review,
 a helper app's new major, a pinned app whose release notes need a look or whose new release is beyond its pin policy, a

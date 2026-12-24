@@ -32,6 +32,7 @@ PP_LIB_DIR=${PP_LIB_DIR:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")}
 . "$PP_LIB_DIR/away.sh"
 . "$PP_LIB_DIR/checks.sh"
 . "$PP_LIB_DIR/hostchecks.sh"
+. "$PP_LIB_DIR/kuma.sh"
 . "$PP_LIB_DIR/digest.sh"
 
 POST_BOOT=0 ACTION="" TEST_MODE="" YES=0
@@ -666,7 +667,7 @@ if [ "$POST_BOOT" = 1 ]; then
     # cluster: the check is done when this exits (unless it rolls back and reboots again): free the reboot lock
     is_cluster_node && trap '[ "${KEEP_CLUSTER_LOCK:-0}" = 1 ] || cluster_lock_release' EXIT
     if [ -r "$MARKER" ]; then
-        EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" DOWN_BEFORE="" CHECKS_DOWN="" TEST=""
+        EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" DOWN_BEFORE="" CHECKS_DOWN="" KUMA_WIN="" TEST=""
         TRIAL_KERNEL="" OLD_KERNEL=""
         conf_load marker "$MARKER" || log "WARN: unreadable $MARKER: $CONF_ERR"
         rm -f "$MARKER"
@@ -758,6 +759,8 @@ if [ "$POST_BOOT" = 1 ]; then
         fi
         [ "$TEST" = fail ] && { bad=1; why+="test: simulated failed check; "; }
         why=${why%; }
+        # about to roll back = another reboot: the window stays, and ends by itself
+        [ $bad = 1 ] && [ "$HOST_ROLLBACK" = 1 ] && [ "$(snap_now)" = snapshot ] || kuma_stop "$KUMA_WIN" 180
         if [ $bad = 0 ]; then
             if [ -n "${KT_PROMOTE:-}" ] && kt_set_default "$KT_PROMOTE"; then
                 rm -f "$KT_HELD"; log "kernel $KT_PROMOTE passed its trial boot: now the default"
@@ -1036,8 +1039,9 @@ if [ "$do_reboot" = 1 ]; then
         if kt_set_default "$target_k"; then log "kernel trial not armed: booting $target_k directly (made the default)"
         else log "WARN: could not make $target_k the default; expecting $running_k after the reboot"; target_k=$running_k; fi
     fi
+    kuma_start "reboot of $(hostname)" "${KUMA_HOST_MONITORS[@]}"
     kv "$MARKER" "EXPECTED_KERNEL=$target_k" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-        "FAILED_BEFORE=${FAILED_PRE:-}" "DOWN_BEFORE=${DOWN_PRE:-}" "CHECKS_DOWN=${CHECKS_PRE:-}" "TRIAL_KERNEL=$trial" "OLD_KERNEL=$running_k"
+        "FAILED_BEFORE=${FAILED_PRE:-}" "DOWN_BEFORE=${DOWN_PRE:-}" "CHECKS_DOWN=${CHECKS_PRE:-}" "KUMA_WIN=$KUMA_WIN" "TRIAL_KERNEL=$trial" "OLD_KERNEL=$running_k"
     log "rebooting host: $why"
     sleep 5
     systemctl reboot

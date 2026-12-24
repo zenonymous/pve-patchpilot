@@ -19,6 +19,10 @@
 - New: `PRE_UPDATE` and `POST_UPDATE` per guest, commands that run inside the guest before and after an update, for example
   a database dump first. If the first one fails, nothing is updated; the second also runs after a failure or a rollback.
 
+**Notifications**
+- New: Uptime Kuma maintenance windows while a guest is updated (`KUMA_MONITORS`) and while the host reboots
+  (`KUMA_HOST_MONITORS`), so planned restarts raise no alerts. They end by themselves if something goes wrong.
+
 **Apps**
 - Fixed: a failed Pi-hole update was reported as `updated`. `pihole -up` exits 0 whatever happened, so the versions are
   now read again afterwards: still behind, or no answer, is a failed update (and rolled back).
