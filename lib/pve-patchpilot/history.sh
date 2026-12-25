@@ -13,7 +13,19 @@
 #   --diff [N]      the full change of the newest commit (or the N-th newest: 1 = newest)
 # Repository: $PP_STATE_DIR/history (0700, local only, never pushed); HISTORY=0 turns it off.
 
-HISTORY_LIST_SH='cfgdirs() {
+# pack LIST -> the files named in LIST, as a .tar.gz on stdout. AlmaLinux and Rocky containers come without tar; python3
+# is always there, because dnf needs it.
+HISTORY_PACK_SH='pack() {
+    if command -v tar >/dev/null 2>&1; then tar -czf - -T "$1" 2>/dev/null; return; fi
+    command -v python3 >/dev/null 2>&1 || { echo "config history: neither tar nor python3 in this guest" >&2; return 1; }
+    python3 -I -c "
+import os, sys, tarfile
+with tarfile.open(fileobj=sys.stdout.buffer, mode=\"w|gz\") as t:
+    for f in open(sys.argv[1], \"rb\").read().split(b\"\n\"):
+        if f: t.add(os.fsdecode(f), recursive=False)" "$1" 2>/dev/null
+}
+'
+HISTORY_LIST_SH=$HISTORY_PACK_SH'cfgdirs() {
     if command -v docker >/dev/null 2>&1; then
         docker compose ls -a --format json 2>/dev/null | grep -o "\"ConfigFiles\":\"[^\"]*\"" | cut -d\" -f4 | tr , "\n" |
             while read -r f; do [ -n "$f" ] && dirname "$f"; done
@@ -31,7 +43,7 @@ l=$(mktemp) || exit 1
   done
 } | grep -vE "^/etc/(\.gitignore|\.etckeeper|g?shadow-?|ld\.so\.cache|\.pwd\.lock|mtab|adjtime|machine-id|\.updated)$|/ssh_host_[a-z0-9]+_key$|\.(key|p12|pfx|db|sqlite3?|db-wal|db-shm|pem\.key)$|/id_(rsa|ed25519|ecdsa|dsa)$|/private/" |
   head -n 20000 >"$l"
-{ tar -czf - -T "$l" 2>/dev/null; echo $? >"$l.rc"; } | base64; rc=$?
+{ pack "$l"; echo $? >"$l.rc"; } | base64; rc=$?
 [ "$(cat "$l.rc" 2>/dev/null)" = 0 ] || rc=1   # a file that vanished mid-copy: no copy this time
 rm -f "$l" "$l.rc"; exit $rc'
 

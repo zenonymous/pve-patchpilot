@@ -2037,6 +2037,20 @@ printf 'DB_PASSWORD=hunter3secret\n' >"$HD/g/app/.env"; python3 -I "$LIB/history
 eq "history mask: changed secret -> different tag" "1" "$([ "$m1" != "$(cat "$HD/g/app/.env")" ] && echo 1)"
 rm -rf "$HD"
 
+echo "== config history: packing the files in the guest, with and without tar"
+PK=$(mktemp -d); mkdir -p "$PK/etc/a b" "$PK/only-py" "$PK/none"; echo one >"$PK/etc/a b/x.conf"; echo zwei >"$PK/etc/größe.conf"; echo no >"$PK/etc/not-listed"
+printf '%s\n' "$PK/etc/a b/x.conf" "$PK/etc/größe.conf" >"$PK/list"; ln -s "$(readlink -f "$(command -v python3)")" "$PK/only-py/python3"
+pk() { ( cd /; env PATH="$1" /bin/sh -c "$HISTORY_PACK_SH"'pack "$1"' _ "$2" >"$PK/out" 2>"$PK/err"; r=$?   # PATH LIST -> rc|files|contents
+         rm -rf "$PK/x"; mkdir "$PK/x"; [ -s "$PK/out" ] && tar -xzf "$PK/out" -C "$PK/x" 2>/dev/null
+         printf '%s|%s|%s' "$r" "$(cd "$PK/x$PK" 2>/dev/null && find etc -type f | LC_ALL=C sort | paste -sd,)" "$(cat "$PK/x$PK/etc/a b/x.conf" "$PK/x$PK/etc/größe.conf" 2>/dev/null | paste -sd,)" ); }
+eq "pack: with tar"                             "0|etc/a b/x.conf,etc/größe.conf|one,zwei" "$(pk "$PATH" "$PK/list")"
+eq "pack: no tar (AlmaLinux): the same files with python3" "0|etc/a b/x.conf,etc/größe.conf|one,zwei" "$(pk "$PK/only-py" "$PK/list")"
+echo "$PK/etc/gone.conf" >>"$PK/list"
+eq "pack: no tar, a file vanished: fails, as with tar" "1 1" "$(for d in "$PATH" "$PK/only-py"; do r=$(pk "$d" "$PK/list"); [ "${r%%|*}" != 0 ] && echo 1; done | paste -sd' ')"
+eq "pack: neither tar nor python3: fails and says so"  "1|1" "$(r=$(pk "$PK/none" "$PK/list"); echo "${r%%|*}|$(grep -c 'neither tar nor python3' "$PK/err")")"
+eq "pack: the script the guest runs uses it"    "1" "$(grep -c '^{ pack "$l"; echo $? >"$l.rc"; } | base64' <<<"$HISTORY_LIST_SH")"
+rm -rf "$PK"
+
 echo "== podman-auto (podauto.py)"
 PA="python3 -I $LIB/podauto.py"
 paj() { printf '[{"Unit":"%s.service","Container":"abc (%s)","ContainerName":"%s","ContainerID":"abc","Image":"docker.io/library/%s:latest","Policy":"registry","Updated":"%s"}]' "$1" "$1" "$1" "$2" "$3"; }
