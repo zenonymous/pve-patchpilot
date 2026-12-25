@@ -108,8 +108,10 @@ nameserver in /etc/resolv.conf).
 ## Host pipeline
 1. Waits on the shared lock (up to `LOCK_WAIT_HOST`).
 2. `apt-get update`, then simulate `full-upgrade`. Abort if it would remove any `PROTECTED_HOST_PKGS`.
-3. Root snapshot (LVM: `lvcreate -s`; ZFS root: `zfs snapshot` of the root dataset; see the [safety model](safety-model.md#the-host)),
-   then the real `full-upgrade` + `autoremove` (confdef/confold).
+3. Download the packages (`-d full-upgrade`, up to three tries a minute apart). If that fails nothing has changed: no
+   snapshot, no hold, a notification; the next run tries again. Then the root snapshot (LVM: `lvcreate -s`; ZFS root:
+   `zfs snapshot` of the root dataset; see the [safety model](safety-model.md#the-host)) and the real `full-upgrade` +
+   `autoremove` (confdef/confold).
 4. Reboot needed if the newest `/boot/vmlinuz-*-pve` (or the pinned kernel) differs from `uname -r`, or `/run/reboot-required` exists.
 5. Major detection: HTTP 200 on `download.proxmox.com/debian/pve/dists/$NEXT_DEBIAN_CODENAME/Release` -> notify once per `NOTIFY_REPEAT_DAYS`, including the `pveXtoY --full` summary if that checker is installed. **Never upgrades.**
    The host run also pings `PING_URL_HOST` (start, success|fail), counts security updates, and writes `last-run-host.json`.
@@ -117,7 +119,8 @@ nameserver in /etc/resolv.conf).
    - writes `/var/lib/pve-patchpilot/host-reboot.pending` (expected kernel, running CTs), notifies, then `systemctl reboot`;
    - with the kernel trial set up, the new kernel boots once (UEFI `BootNext` + GRUB, or systemd-boot's one-shot entry with
      `proxmox-boot-tool`) while the old one stays the default;
-   - after boot, `pve-patchpilot-postboot.service` (60 s delay) checks the kernel, starts missing CTs, lists failed units, notifies;
+   - after boot, `pve-patchpilot-postboot.service` (60 s delay) checks the kernel and the product's services (waits up to 3
+     minutes for one that is still starting), starts missing guests (tried again for 5 minutes), lists failed units, notifies;
      a failed check rolls the root back (LVM: merge at the next boot; ZFS: a one-shot boot whose initramfs runs `zfs rollback`).
 
 ## Config reference (`/etc/pve-patchpilot/pve-patchpilot.conf`)

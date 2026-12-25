@@ -4,10 +4,10 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 LIB=${PP_LIB_DIR:-$(cd "$HERE/../lib/pve-patchpilot" && pwd)}
 export PP_TEST=1 PP_LIB_DIR=$LIB PP_FIXTURES=$HERE/fixtures PP_TEST_PATH=$HERE/stubs PP_RESOLV_CONF=$HERE/fixtures/resolv.conf
+TMPDIR=$(mktemp -d); export TMPDIR; trap 'rm -rf "$TMPDIR"' EXIT   # every temporary file of the tests is in here
 PP_CONF_DIR=$(mktemp -d); PP_STATE_DIR=$(mktemp -d); PP_LOCK=$(mktemp); export PP_CONF_DIR PP_STATE_DIR PP_LOCK
 PP_PVE_DIR=$(mktemp -d); mkdir -p "$PP_PVE_DIR/qemu-server"; export PP_PVE_DIR   # g_kind: VMs = fixtures/qm/*.conf
 for f in "$HERE"/fixtures/qm/*.conf; do : >"$PP_PVE_DIR/qemu-server/${f##*/}"; done
-trap 'rm -rf "$PP_CONF_DIR" "$PP_STATE_DIR" "$PP_LOCK" "$PP_PVE_DIR"' EXIT
 pass=0; fail=0
 eq() { # name expected actual
     if [ "$2" == "$3" ]; then pass=$((pass+1)); printf '  ok   %s\n' "$1"
@@ -405,6 +405,25 @@ eq "services_down: only the ones that are not active" "pmgpolicy postfix" \
    "$(PRODUCT=pmg; systemctl() { case ${*: -1} in postfix|pmgpolicy) return 3 ;; esac; }; services_down | paste -sd' ')"
 eq "services_lost: down before the reboot too -> not counted; newly down -> counted" "|postfix|pmgproxy postfix" \
    "$(services_lost "pmgpolicy" "pmgpolicy" | paste -sd' ')|$(services_lost "pmgpolicy" "pmgpolicy postfix" | paste -sd' ')|$(services_lost "" "pmgproxy postfix" | paste -sd' ')"
+settle() { # DOWN-BEFORE N: pveproxy is still down at the first N looks -> what is left|number of looks
+    ( SERVICES_PAUSE=0; looks=$(mktemp); down_for=$2; services_down() { echo x >>"$looks"; [ "$(wc -l <"$looks")" -gt "$down_for" ] || echo pveproxy; }
+      echo "$(services_settle "$1")|$(wc -l <"$looks")"; rm -f "$looks" ); }
+eq "services_settle: all running: one look" "|1" "$(settle "" 0)"
+eq "services_settle: still starting: looks again until it runs" "|4" "$(settle "" 3)"
+eq "services_settle: down for good: reported after 3 minutes" "pveproxy|19" "$(settle "" 99)"
+eq "services_settle: it was down before: no waiting" "pveproxy|1" "$(settle "pveproxy" 99)"
+eq "boot_failures: only what failed in the first 15 minutes, once each" "mnt-nas.mount smartd.service" \
+   "$(printf '%s\n' '{"UNIT":"smartd.service","__MONOTONIC_TIMESTAMP":"41000000"}' '{"UNIT":"mnt-nas.mount","__MONOTONIC_TIMESTAMP":"95000000"}' '{"UNIT":"mnt-nas.mount","__MONOTONIC_TIMESTAMP":"99000000"}' \
+      '{"UNIT":"lxcfs.service","__MONOTONIC_TIMESTAMP":"603944000000"}' '{"USER_UNIT":"x","__MONOTONIC_TIMESTAMP":"1"}' 'not json' | boot_failures | paste -sd' ')"
+eval "$(sed -n '/^guests_start() {/,/^}/p' "$LIB/host.sh")"
+gst() { ( W=$(mktemp -d); g_cli() { echo fake; }; log() { echo "LOG $*"; }; GUESTS_PAUSE=0; r=$1; shift
+          fake() { case $1 in status) [ -e "$W/$2" ] && echo "status: running" || echo "status: stopped" ;; start) echo x >>"$W/n$2"; [ "$(wc -l <"$W/n$2")" -ge "${r#*:}" ] || [ "$2" != "${r%:*}" ] || return 1; : >"$W/$2" ;; esac; }
+          guests_start "$@"; echo "bad=$GS_BAD tries=$(cat "$W"/n* 2>/dev/null | wc -l)"; rm -rf "$W" ) | paste -sd'|'; }
+eq "guests_start: nothing to start" "bad= tries=0" "$(gst 0:0)"
+eq "guests_start: both start at once" "bad= tries=2" "$(gst 0:0 100 101)"
+eq "guests_start: one whose storage comes later is tried again, the other is not" "LOG could not start 101 yet; trying again in a minute|LOG could not start 101 yet; trying again in a minute|bad= tries=4" "$(gst 101:3 100 101)"
+eq "guests_start: one that never starts: named after 6 tries" "bad=101 tries=6" "$(gst 101:99 101 | grep -o 'bad=.*')"
+unset -f settle gst guests_start
 eq "every key host.sh writes into the reboot marker can be read back" "ok a b" \
    "$(f=$(mktemp); grep -A2 'kv "$MARKER"' "$LIB/host.sh" | grep -oE '"[A-Z_]+=' | tr -d '"=' | sort -u | sed "s/\$/='a b'/" >"$f"
       DOWN_BEFORE=""; conf_load marker "$f" && echo "ok $DOWN_BEFORE" || echo "$CONF_ERR"; rm -f "$f")"
@@ -921,6 +940,10 @@ DS=$( DIGEST_LOG=$(mktemp); PP_STATE_DIR=$(mktemp -d); DRY_RUN=0; log() { :; }; 
 eq "digest: record, send on DIGEST_DAY once (not twice the same day), archive, new period" \
    "result -,notice k1|SENT pve weekly: 1 guest(s) updated|default
 archived=1 last=yes left=0" "$DS"
+eq "digest style: a normal message waits for the digest, an important one goes out" "SENT b high" \
+   "$( (DIGEST_LOG=$(mktemp); NOTIFY_STYLE=digest PRODUCT=pve DRY_RUN=0; notify() { echo "SENT $1 $2"; }; notify_or_digest a default x y; notify_or_digest b high x y; rm -f "$DIGEST_LOG") )"
+eq "digest style on a Backup Server or Mail Gateway host: sent at once (no guest run that would send the digest)" "SENT a default|SENT a default|0" \
+   "$( (DIGEST_LOG=$(mktemp); NOTIFY_STYLE=digest DRY_RUN=0; notify() { echo "SENT $1 $2"; }; for PRODUCT in pbs pmg; do notify_or_digest a default x y; done; grep -c . "$DIGEST_LOG"; rm -f "$DIGEST_LOG") | paste -sd'|')"
 eq "digest: not due on another day" "1" "$( DIGEST_DAY=Xyz; digest_due; echo $?)"
 NU=$( RUN_DIR=$(mktemp -d); notify_due() { return 0; }; log() { :; }; notice k1 "plain"; notice k2 "now!" urgent
       printf '%s|%s|%s' "$(grep -c . "$RUN_DIR/notices")" "$(cat "$RUN_DIR/urgent")" "$(cut -f1 "$RUN_DIR/notices.kv" | paste -sd,)"; rm -rf "$RUN_DIR" )
@@ -1186,6 +1209,8 @@ eq "root_unlock_prompt: LVM root on LUKS, crypttab key none -> held" "held: the 
    "$(RU_MNT='/dev/mapper/pve-root ext4' RU_LS=$'pve-root lvm\n└─cryptroot crypt\n  └─sda3 part\n    └─sda disk' ru)"
 eq "root_unlock_prompt: LUKS with a key file, plain LVM -> free" "free free" \
    "$(RU_MNT='/dev/mapper/pve-root ext4' RU_LS=$'pve-root lvm\n└─cryptdata crypt' ru) $(RU_MNT='/dev/mapper/pve-root ext4' RU_LS=$'pve-root lvm\n└─sda3 part' ru)"
+eq "root_unlock_prompt: btrfs subvolume on LUKS -> held" "1" \
+   "$( ( lsblk() { [ "${*: -1}" = /dev/mapper/cryptroot ] && echo "cryptroot crypt"; }; findmnt() { echo '/dev/mapper/cryptroot[/@rootfs] btrfs'; }; PP_CRYPTTAB=$RU_CT; root_unlock_prompt && echo "$UNLOCK_WHY" ) | grep -c 'encrypted device cryptroot')"
 rm -f "$RU_CT"; unset -f ru
 eq "guest_locked_keys: only volumes whose key is unavailable, with their encryption root" \
    "tank/enc/vm-100-disk-0 (key of tank/enc not loaded)|tank/enc|tank/enc/vm-100-disk-0 (key of tank/enc not loaded),rpool/data/vm-100-disk-1 (key of rpool/data not loaded)" \
@@ -1225,11 +1250,13 @@ eq "marker profile accepts the ZFS + sdboot keys" "0" "$(f=$(mktemp); printf "SN
 echo "== host root snapshot: ZFS + LVM dispatch (host.sh functions, stubs)"
 hfn() { awk -v n="$1" 'index($0, n "() {") == 1 { p = 1; if ($0 ~ /}$/ && gsub(/{/, "{") == gsub(/}/, "}")) { print; exit } }
                       p { print } p && /^}/ { exit }' "$LIB/host.sh"; }
-for f in snap_kind snap_label snap_vg snap_now host_snap_create host_snap_drop zfs_snap_create zfs_snap_drop kt_get kt_bootnum kt_backend; do eval "$(hfn "$f")"; done
+for f in pbt_host snap_kind snap_label snap_vg snap_now host_snap_create host_snap_drop zfs_snap_create zfs_snap_drop kt_get kt_bootnum kt_backend root_whole; do eval "$(hfn "$f")"; done
+ROOT_PARTS=/   # (this state dir may be on another file system)
 SNAPINFO=$PP_STATE_DIR/host-snapshot.info ZFS_RB_ARMED=$PP_STATE_DIR/host-rollback.armed HOST_ROOT_SNAPSHOT=1 HOST_SNAP_MIN_GB=2
+RB_AGAIN=$PP_STATE_DIR/host-rollback.again PBT_UUIDS=$PP_STATE_DIR/no-pbt-uuids
 zt() { # run host-snapshot code with a ZFS root; rollback readiness + ESP room stubbed as OK
     ( export STUB_FINDMNT='rpool/ROOT/pve-1 zfs'; : >"$PP_STATE_DIR/stub.log"
-      log() { echo "LOG $*"; }; zfs_rollback_ready() { [ -z "${ZT_NOTREADY:-}" ] || { log "not ready"; return 1; }; }; esp_each() { return 0; }; running_guest_ids() { echo 100; }; host_failed_units() { :; }
+      log() { echo "LOG $*"; }; zfs_rollback_ready() { [ -z "${ZT_NOTREADY:-}" ] || { log "not ready"; return 1; }; }; esp_each() { return 0; }; running_guest_ids() { echo 100; }; host_failed_known() { :; }
       "$@"; echo "rc=$?"; cat "$PP_STATE_DIR/stub.log"; [ -r "$SNAPINFO" ] && grep -E '^(SNAP_DS|ESP_BACKUP)=' "$SNAPINFO" ) | paste -sd'|'; }
 zr() { ( eval "$(hfn zfs_rollback_ready)"; log() { echo "$*"; }; mountpoint() { return 1; }; PBT_MODE=grub PP_CMDLINE=$(mktemp); echo "$1" >"$PP_CMDLINE"
          zfs() { case $1 in get) echo off ;; list) echo rpool/ROOT/pve-1 ;; esac; }; zfs_rollback_ready rpool/ROOT/pve-1; echo "rc=$?"; rm -f "$PP_CMDLINE" ) | paste -sd'|'; }
@@ -1237,6 +1264,8 @@ HOST_ZFS_SNAP=${HOST_ZFS_SNAP:-pve-patchpilot-pre-update}
 eq "zfs_rollback_ready, GRUB: normal boot" "rc=0" "$(zr 'BOOT_IMAGE=/vmlinuz-x root=ZFS=rpool/ROOT/pve-1 ro quiet')"
 eq "zfs_rollback_ready, GRUB: still ready in the boot that rolled back (root=...@snapshot)" "rc=0|rc=0" \
    "$(zr "BOOT_IMAGE=/EFI/pp-rollback/vmlinuz root=ZFS=rpool/ROOT/pve-1@$HOST_ZFS_SNAP ro rollback=on")|$(zr "ro root=ZFS=rpool/ROOT/pve-1@$HOST_ZFS_SNAP")"
+eq "zfs_rollback_ready: apt's database on another file system -> not ready" "/proc is not on the file system of / (a rollback of / would leave the new package versions there)|rc=1" \
+   "$(ROOT_PARTS="/ /proc" zr 'root=ZFS=rpool/ROOT/pve-1 ro' | sed 's/^no host root snapshot: //')"
 eq "zfs_rollback_ready, GRUB: another root or snapshot -> not ready" "1 1" \
    "$(zr 'root=ZFS=rpool/ROOT/pve-2 ro' | grep -c 'rc=1') $(zr 'root=ZFS=rpool/ROOT/pve-1@other ro' | grep -c 'rc=1')"
 unset -f zr
@@ -1268,6 +1297,26 @@ eq "ZFS drop: no snapshot -> no destroy" "rc=0" "$(zt host_snap_drop)"
 eq "LVM root: the LVM path runs, not the ZFS one" "LOG no host root snapshot: only 0.5 GB free in VG pve (HOST_SNAP_MIN_GB=2)|LVM" \
    "$( ( STUB_LVS_ROOT='pve root linear'; export STUB_LVS_ROOT; : >"$PP_STATE_DIR/stub.log"; log() { echo "LOG $*"; }; zfs_snap_create() { echo ZFS; }
      vgs() { echo 0.5; }; mountpoint() { return 1; }; host_snap_create; [ -s "$PP_STATE_DIR/stub.log" ] || echo LVM ) | paste -sd'|')"
+eq "LVM root with the kernels under proxmox-boot-tool: refused (a rollback would leave the new kernel there)" "1|rc=1" \
+   "$( ( STUB_LVS_ROOT='pve root linear'; export STUB_LVS_ROOT; PBT_UUIDS=$(mktemp); echo AB12-CD34 >"$PBT_UUIDS"; log() { echo "LOG $*"; }; mountpoint() { return 1; }; vgs() { echo 50; }
+     lvcreate() { echo CREATED; }; host_snap_create | grep -c 'managed by proxmox-boot-tool'; host_snap_create >/dev/null; echo "rc=$?"; rm -f "$PBT_UUIDS" ) | paste -sd'|')"
+eq "LVM root, a part of the system on another file system: refused, nothing created" "LOG no host root snapshot: /proc is not on the file system of / (a rollback of / would leave the new package versions there)|rc=1" \
+   "$( ( STUB_LVS_ROOT='pve root linear'; export STUB_LVS_ROOT; ROOT_PARTS="/ /proc"; log() { echo "LOG $*"; }; mountpoint() { return 1; }; vgs() { echo 50; }
+     lvcreate() { echo CREATED; }; host_snap_create; echo "rc=$?" ) | paste -sd'|')"
+eq "root_whole: all on one; a folder that does not exist doesn't count; its real default list is readable" "0|0|yes" \
+   "$(ROOT_PARTS="/ /no/such/folder" root_whole; echo $?)|$(ROOT_PARTS=/ root_whole; echo $?)|$( (unset ROOT_PARTS; root_whole; [[ -z $ROOT_APART || $ROOT_APART == /* ]] && echo yes) )"
+lrb() { # the LVM rollback up to its reboot; KERNEL_BEFORE from SNAPINFO; $1 = rc of grub_next_boot, $2 = rc of lvconvert
+    ( eval "$(hfn rb_why)"; eval "$(hfn host_snap_rollback)"; HOST_SNAP_NAME=pp-root-snap; log() { echo "LOG ${*%%,*}"; }; snap_vg() { echo pve; }; snap_now() { echo snapshot; }; notify() { :; }; sleep() { :; }
+      conf_load() { KERNEL_BEFORE=7.0.14-30-pve; }; : >"$SNAPINFO"; esp_dir() { :; }; gr=$1 lr=${2:-0}
+      PP_GRUB_DIR=$(mktemp -d); : >"$PP_GRUB_DIR/grub.cfg"; exec 3>&1; lvconvert() { echo "MERGE" >&3; return "$lr"; }; grub_next_boot() { echo "NEXT $1"; return "$gr"; }; systemctl() { echo "$*"; }
+      trap 'rm -rf "$PP_GRUB_DIR"' EXIT; host_snap_rollback why; echo "rc=$?" ) | paste -sd'|'; }
+eq "LVM rollback: merge, then the kernel from before the update for the next boot, then the reboot" \
+   "MERGE|NEXT 7.0.14-30-pve|LOG the next boot runs the kernel from before the update|LOG ROLLBACK host root: merging pve/pp-root-snap at the next boot (why)|reboot" "$(lrb 0)"
+eq "LVM rollback: kernel can't be chosen -> said so, still rolled back" "1|reboot" "$(lrb 1 | grep -c 'WARN: could not choose kernel 7.0.14-30-pve')|$(lrb 1 | grep -o 'reboot$')"
+eq "LVM rollback: merge refused -> nothing changed, no reboot" "MERGE|LOG ERROR: lvconvert --merge failed; nothing changed|rc=1" "$(lrb 0 5)"
+unset -f lrb; rm -f "$SNAPINFO"
+eq "rollback message: a failed check, or by hand (no check failed)" "The check after the update failed: pveproxy not running|Rolled back by hand (--rollback-root).|1" \
+   "$( ( eval "$(hfn rb_why)"; eval "$(grep '^RB_BY_HAND=' "$LIB/host.sh")"; rb_why "pveproxy not running"; rb_why "$RB_BY_HAND"; grep -c 'host_snap_rollback "$RB_BY_HAND"' "$LIB/host.sh" ) | paste -sd'|')"
 eq "no LVM, no ZFS: refused" "LOG no host root snapshot: / is not on a linear LVM volume or a ZFS dataset|rc=1" "$( (STUB_FINDMNT='/dev/sda2 ext4'; export STUB_FINDMNT; log() { echo "LOG $*"; }; host_snap_create; echo "rc=$?") | paste -sd'|')"
 
 echo "== kernel trial state"
@@ -1301,7 +1350,16 @@ G
 eq "grub entry id: submenu>entry"       "gnulinux-advanced-5b49>gnulinux-7.0.14-31-pve-advanced-5b49" "$(grub_entry_id 7.0.14-31-pve <"$GC")"
 eq "grub entry id: no prefix confusion" "gnulinux-advanced-5b49>gnulinux-7.0.14-3-pve-advanced-5b49" "$(grub_entry_id 7.0.14-3-pve <"$GC")"
 eq "grub entry id: unknown kernel"      "" "$(grub_entry_id 9.9.9-pve <"$GC")"
-rm -f "$GC"
+GD=$(mktemp -d); mv "$GC" "$GD/grub.cfg"
+gnb() { # KERNEL [no]: grub-reboot and grub-editenv keep the choice in $GD/grubenv; "no": grub-reboot says ok, but nothing sticks
+    ( : >"$GD/grubenv"; no=${2:-}; export PP_GRUB_DIR=$GD
+      grub-reboot() { [ -n "$no" ] || echo "next_entry=$1" >"$GD/grubenv"; }; grub-editenv() { cat "$1"; }
+      grub_next_boot "$1"; echo "$?|$(cat "$GD/grubenv")" ); }
+eq "grub next boot: that kernel's entry, checked" "0|next_entry=gnulinux-advanced-5b49>gnulinux-7.0.14-3-pve-advanced-5b49" "$(gnb 7.0.14-3-pve)"
+eq "grub next boot: unknown kernel -> rc 1, nothing chosen" "1|" "$(gnb 9.9.9-pve)"
+eq "grub next boot: not taken over -> rc 1" "1|" "$(gnb 7.0.14-3-pve no)"
+eq "grub next boot: no grub.cfg -> rc 1" "1" "$(PP_GRUB_DIR=$GD/none grub_next_boot 7.0.14-3-pve 2>&1; echo $?)"
+rm -rf "$GD"; unset -f gnb
 eq "trial cmdline" 'root=/dev/mapper/pve-root ro quiet panic=30 initrd=\EFI\pp-trial\initrd.img' "$(echo 'BOOT_IMAGE=/boot/vmlinuz-7.0.14-31-pve root=/dev/mapper/pve-root ro quiet' | trial_cmdline)"
 eq "trial cmdline keeps an existing panic=" 'root=/dev/x ro panic=10 initrd=\EFI\pp-trial\initrd.img' "$(echo 'BOOT_IMAGE=/x root=/dev/x ro panic=10 initrd=/old' | trial_cmdline)"
 
@@ -1676,7 +1734,21 @@ echo "E: The repository 'https://enterprise.example.org/debian trixie InRelease'
 exit 100
 STUB
 eq "host lists: apt-get fails" "2|The repository 'https://enterprise.example.org trixie InRelease' is not signed.|2" "$(al fail)"
-rm -rf "$SG"; unset -f gu pend nl nl1 nl8 al apt_lists
+eval "$(sed -n '/^apt_fetch() {/,/^}/p' "$LIB/host.sh")"
+af() { ( local g=$1; log() { :; }; sleep() { echo x >>"$SG/slept"; }; : >"$SG/slept"; APT_OPTS=(-y); apt-get() { "$SG/$g/apt-get" "$@"; }
+         FETCH_WHY=""; apt_fetch >/dev/null; echo "$?|$FETCH_WHY|$(wc -l <"$SG/slept")" ); }
+gu fetched apt-get <<'STUB'
+[ "$*" = "-y -d full-upgrade" ] || exit 9
+STUB
+eq "host download: only downloads, once" "0||0" "$(af fetched)"
+gu f404 apt-get <<'STUB'
+case "$*" in *update) exit 0 ;; esac
+echo "Get:1 http://download.example.org x"; echo "E: Failed to fetch http://download.example.org/debian/pve/x.deb  404  Not Found" >&2; echo "E: Unable to fetch some archives" >&2; exit 100
+STUB
+eq "host download: three tries, then the reason" "1|Failed to fetch http://download.example.org 404 Not Found|2" "$(af f404)"
+eq "host run: the download comes before the root snapshot, and a failed one puts nothing on hold" "apt_fetch host_snap_create full-upgrade HOLD HOLD" \
+   "$(sed -n '/^elif \[ "\$npk" -gt 0 \]; then/,/^fi/p' "$LIB/host.sh" | grep -oE 'elif ! apt_fetch|host_snap_create|\]\}" full-upgrade|>"\$HOLD"' | sed 's/.*apt_fetch/apt_fetch/; s/.*full-upgrade/full-upgrade/; s/.*HOLD.*/HOLD/' | paste -sd' ')"
+rm -rf "$SG"; unset -f gu pend nl nl1 nl8 al apt_lists af apt_fetch
 
 echo "== guests it can't update: Windows VMs, no supported package manager"
 eq "is_windows: win11, w2k8, wxp, wvista yes; l26, other, none no" "0 0 0 0 1 1 1" \
@@ -2177,8 +2249,8 @@ if [ -r "$HERE/../tools/nested-net.sh" ] && [ -r "$HERE/e2e.sh" ]; then
     eq "nested-net: down = no server answers; one server's own trouble is not" "2" "$(wc -l <"$NN/down")"
     printf '100\n200\n300\n' >"$NN/down"
     eq "nested-net: failed checks since a moment, no file" "2 0" "$(nn a net_down_since "$NN/down" 200) $(nn a net_down_since "$NN/none" 0)"
-    eq "nested-net: only suites that need the internet get a second try" "hostrun enc kuma byhand e2e:debian,vm" \
-       "$(for x in unit host hostrun enc kuma byhand e2e:debian,vm; do nn a net_suite "$x" && echo "$x"; done | paste -sd' ')"
+    eq "nested-net: only suites that need the internet get a second try" "hostrun hostupdate hostupdate:good enc kuma byhand e2e:debian,vm" \
+       "$(for x in unit host hostrun hostupdate hostupdate:good enc kuma byhand e2e:debian,vm; do nn a net_suite "$x" && echo "$x"; done | paste -sd' ')"
     rm -rf "$NN"; unset -f nn
     again() { ( eval "$(sed -n '/^NOW="" RAN/,/^}/p' "$HERE/e2e.sh")"; ONLY=debian,vm,docker; pass=0; fail=0; eval "$1"; to_run_again ); }
     eq "e2e: to run again: nothing after a clean run" "" "$(again 'want debian; want vm; want docker; FINISHED=1')"

@@ -132,20 +132,28 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
 
 ## The host
 - Weekly `apt-get full-upgrade`. Aborted if it would remove any of `PROTECTED_HOST_PKGS` (proxmox-ve, pve-manager, ...).
+- The packages are downloaded first. If that fails (three tries), nothing has changed: no snapshot, no hold, you're told,
+  and the next run tries again.
 - Reboot only when a newer kernel was installed (or `/run/reboot-required`), `HOST_REBOOT=1`, and no vzdump is running
   (a running backup is waited for up to an hour; after that the reboot is deferred to the next run, without the root
   snapshot).
   After the reboot a one-shot service checks the running kernel, starts the guests that were running, lists failed units
-  and notifies you.
+  and notifies you. It gives a slow start time: up to 3 minutes for the Proxmox services, and 5 for a guest whose storage
+  comes from another guest that is still booting. A unit that was failed before the update, or that failed at the previous
+  boot too (a network drive whose server starts later, say), is listed but is no reason to roll back.
 - **Host root snapshot** (`HOST_ROOT_SNAPSHOT=1`, root on a linear LVM volume, as on a default PVE install, with free
-  space in its volume group, `/boot` not a separate partition: a rollback of `/` would leave the new kernel there
-  without its modules): before the upgrade, `/` is snapshotted (`pve/pp-root-snap`, min(16 GB, free - 1 GB)) and the
-  EFI partition is backed up. No reboot needed: the snapshot is dropped right after the upgrade. Reboot: the check after
+  space in its volume group; `/boot` not a separate partition, and no EFI partitions managed by `proxmox-boot-tool`: a
+  rollback of `/` would leave the new kernel there without its modules; for the same reason `/usr`, `/etc` and `/var` not
+  on file systems of their own: the new programs or apt's list of installed versions would stay behind there): before the
+  upgrade, `/` is snapshotted (`pve/pp-root-snap`, min(16 GB, free - 1 GB)) and the EFI partition is backed up. No reboot needed: the snapshot is dropped right after the upgrade. Reboot: the check after
   boot (kernel, PVE services, guests started, *new* failed units) decides:
   - fine: the snapshot is dropped;
   - failed (`HOST_ROLLBACK=1`): the EFI partition is restored, the failed boot's journal is saved to the EFI partition,
     the snapshot is merged back and the host reboots into its pre-update state. Then host updates are **on hold**
     until `pve-patchpilot host --release-hold`; the failed boot's log is kept in `/var/lib/pve-patchpilot/evidence/`.
+    That reboot starts the kernel from before the update (`grub-reboot`). GRUB runs before the merge and still sees the
+    updated `/boot`; by itself it would start the new kernel, whose modules the merge then takes away. Should another
+    kernel start anyway, the check after boot finds its modules missing and reboots once more, by then from the old `/boot`.
   - a crash or power loss during the upgrade (snapshot, but no reboot check): hold + notification, you decide
     (`--rollback-root` or `--drop-root-snapshot`).
   **What a host rollback loses:** everything written to `/` after the snapshot, which includes `/etc/pve` changes (guest
@@ -180,7 +188,7 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
     nested PVE 9.3.1 VM (SeaBIOS, ZFS RAID0, 2026-12-22): `--test-root-snapshot all` ALL PASSED.
   - Not done (no snapshot, logged; the upgrade still runs with the post-boot check): Secure Boot on (GRUB under
     `proxmox-boot-tool` with UEFI), an encrypted root dataset, child datasets under the root dataset, a separate
-    `/boot`, EFI partitions without room for one more kernel + initrd.
+    `/boot`, `/usr`, `/etc` or `/var`, EFI partitions without room for one more kernel + initrd.
   - Verified on a real host (nested PVE 9.3.1 VM, ZFS RAID0, systemd-boot 257 via `proxmox-boot-tool`, one EFI
     partition, 2026-12-20): `--check-root-snapshot`, `--test-root-snapshot all` (ALL PASSED), a real upgrade with a
     new kernel (snapshot dropped after the good boot), a real upgrade whose check failed (rolled back to the
