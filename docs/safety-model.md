@@ -132,14 +132,17 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   After the reboot a one-shot service checks the running kernel, starts the guests that were running, lists failed units
   and notifies you.
 - **Host root snapshot** (`HOST_ROOT_SNAPSHOT=1`, root on a linear LVM volume, as on a default PVE install, with free
-  space in its volume group, `/boot` not a separate partition: a rollback of `/` would leave the new kernel there
-  without its modules): before the upgrade, `/` is snapshotted (`pve/pp-root-snap`, min(16 GB, free - 1 GB)) and the
+  space in its volume group; `/boot` not a separate partition, and no EFI partitions managed by `proxmox-boot-tool`: a
+  rollback of `/` would leave the new kernel there without its modules): before the upgrade, `/` is snapshotted (`pve/pp-root-snap`, min(16 GB, free - 1 GB)) and the
   EFI partition is backed up. No reboot needed: the snapshot is dropped right after the upgrade. Reboot: the check after
   boot (kernel, PVE services, guests started, *new* failed units) decides:
   - fine: the snapshot is dropped;
   - failed (`HOST_ROLLBACK=1`): the EFI partition is restored, the failed boot's journal is saved to the EFI partition,
     the snapshot is merged back and the host reboots into its pre-update state. Then host updates are **on hold**
     until `pve-patchpilot host --release-hold`; the failed boot's log is kept in `/var/lib/pve-patchpilot/evidence/`.
+    That reboot starts the kernel from before the update (`grub-reboot`). GRUB runs before the merge and still sees the
+    updated `/boot`; by itself it would start the new kernel, whose modules the merge then takes away. Should another
+    kernel start anyway, the check after boot finds its modules missing and reboots once more, by then from the old `/boot`.
   - a crash or power loss during the upgrade (snapshot, but no reboot check): hold + notification, you decide
     (`--rollback-root` or `--drop-root-snapshot`).
   **What a host rollback loses:** everything written to `/` after the snapshot, which includes `/etc/pve` changes (guest

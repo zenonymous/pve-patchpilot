@@ -1225,8 +1225,9 @@ eq "marker profile accepts the ZFS + sdboot keys" "0" "$(f=$(mktemp); printf "SN
 echo "== host root snapshot: ZFS + LVM dispatch (host.sh functions, stubs)"
 hfn() { awk -v n="$1" 'index($0, n "() {") == 1 { p = 1; if ($0 ~ /}$/ && gsub(/{/, "{") == gsub(/}/, "}")) { print; exit } }
                       p { print } p && /^}/ { exit }' "$LIB/host.sh"; }
-for f in snap_kind snap_label snap_vg snap_now host_snap_create host_snap_drop zfs_snap_create zfs_snap_drop kt_get kt_bootnum kt_backend; do eval "$(hfn "$f")"; done
+for f in pbt_host snap_kind snap_label snap_vg snap_now host_snap_create host_snap_drop zfs_snap_create zfs_snap_drop kt_get kt_bootnum kt_backend; do eval "$(hfn "$f")"; done
 SNAPINFO=$PP_STATE_DIR/host-snapshot.info ZFS_RB_ARMED=$PP_STATE_DIR/host-rollback.armed HOST_ROOT_SNAPSHOT=1 HOST_SNAP_MIN_GB=2
+RB_AGAIN=$PP_STATE_DIR/host-rollback.again PBT_UUIDS=$PP_STATE_DIR/no-pbt-uuids
 zt() { # run host-snapshot code with a ZFS root; rollback readiness + ESP room stubbed as OK
     ( export STUB_FINDMNT='rpool/ROOT/pve-1 zfs'; : >"$PP_STATE_DIR/stub.log"
       log() { echo "LOG $*"; }; zfs_rollback_ready() { [ -z "${ZT_NOTREADY:-}" ] || { log "not ready"; return 1; }; }; esp_each() { return 0; }; running_guest_ids() { echo 100; }; host_failed_units() { :; }
@@ -1268,6 +1269,19 @@ eq "ZFS drop: no snapshot -> no destroy" "rc=0" "$(zt host_snap_drop)"
 eq "LVM root: the LVM path runs, not the ZFS one" "LOG no host root snapshot: only 0.5 GB free in VG pve (HOST_SNAP_MIN_GB=2)|LVM" \
    "$( ( STUB_LVS_ROOT='pve root linear'; export STUB_LVS_ROOT; : >"$PP_STATE_DIR/stub.log"; log() { echo "LOG $*"; }; zfs_snap_create() { echo ZFS; }
      vgs() { echo 0.5; }; mountpoint() { return 1; }; host_snap_create; [ -s "$PP_STATE_DIR/stub.log" ] || echo LVM ) | paste -sd'|')"
+eq "LVM root with the kernels under proxmox-boot-tool: refused (a rollback would leave the new kernel there)" "1|rc=1" \
+   "$( ( STUB_LVS_ROOT='pve root linear'; export STUB_LVS_ROOT; PBT_UUIDS=$(mktemp); echo AB12-CD34 >"$PBT_UUIDS"; log() { echo "LOG $*"; }; mountpoint() { return 1; }; vgs() { echo 50; }
+     lvcreate() { echo CREATED; }; host_snap_create | grep -c 'managed by proxmox-boot-tool'; host_snap_create >/dev/null; echo "rc=$?"; rm -f "$PBT_UUIDS" ) | paste -sd'|')"
+lrb() { # the LVM rollback up to its reboot; KERNEL_BEFORE from SNAPINFO; $1 = rc of grub_next_boot, $2 = rc of lvconvert
+    ( eval "$(hfn host_snap_rollback)"; HOST_SNAP_NAME=pp-root-snap; log() { echo "LOG ${*%%,*}"; }; snap_vg() { echo pve; }; snap_now() { echo snapshot; }; notify() { :; }; sleep() { :; }
+      conf_load() { KERNEL_BEFORE=7.0.14-30-pve; }; : >"$SNAPINFO"; esp_dir() { :; }; gr=$1 lr=${2:-0}
+      PP_GRUB_DIR=$(mktemp -d); : >"$PP_GRUB_DIR/grub.cfg"; exec 3>&1; lvconvert() { echo "MERGE" >&3; return "$lr"; }; grub_next_boot() { echo "NEXT $1"; return "$gr"; }; systemctl() { echo "$*"; }
+      trap 'rm -rf "$PP_GRUB_DIR"' EXIT; host_snap_rollback why; echo "rc=$?" ) | paste -sd'|'; }
+eq "LVM rollback: merge, then the kernel from before the update for the next boot, then the reboot" \
+   "MERGE|NEXT 7.0.14-30-pve|LOG the next boot runs the kernel from before the update|LOG ROLLBACK host root: merging pve/pp-root-snap at the next boot (why)|reboot" "$(lrb 0)"
+eq "LVM rollback: kernel can't be chosen -> said so, still rolled back" "1|reboot" "$(lrb 1 | grep -c 'WARN: could not choose kernel 7.0.14-30-pve')|$(lrb 1 | grep -o 'reboot$')"
+eq "LVM rollback: merge refused -> nothing changed, no reboot" "MERGE|LOG ERROR: lvconvert --merge failed; nothing changed|rc=1" "$(lrb 0 5)"
+unset -f lrb; rm -f "$SNAPINFO"
 eq "no LVM, no ZFS: refused" "LOG no host root snapshot: / is not on a linear LVM volume or a ZFS dataset|rc=1" "$( (STUB_FINDMNT='/dev/sda2 ext4'; export STUB_FINDMNT; log() { echo "LOG $*"; }; host_snap_create; echo "rc=$?") | paste -sd'|')"
 
 echo "== kernel trial state"
@@ -1301,7 +1315,16 @@ G
 eq "grub entry id: submenu>entry"       "gnulinux-advanced-5b49>gnulinux-7.0.14-31-pve-advanced-5b49" "$(grub_entry_id 7.0.14-31-pve <"$GC")"
 eq "grub entry id: no prefix confusion" "gnulinux-advanced-5b49>gnulinux-7.0.14-3-pve-advanced-5b49" "$(grub_entry_id 7.0.14-3-pve <"$GC")"
 eq "grub entry id: unknown kernel"      "" "$(grub_entry_id 9.9.9-pve <"$GC")"
-rm -f "$GC"
+GD=$(mktemp -d); mv "$GC" "$GD/grub.cfg"
+gnb() { # KERNEL [no]: grub-reboot and grub-editenv keep the choice in $GD/grubenv; "no": grub-reboot says ok, but nothing sticks
+    ( : >"$GD/grubenv"; no=${2:-}; export PP_GRUB_DIR=$GD
+      grub-reboot() { [ -n "$no" ] || echo "next_entry=$1" >"$GD/grubenv"; }; grub-editenv() { cat "$1"; }
+      grub_next_boot "$1"; echo "$?|$(cat "$GD/grubenv")" ); }
+eq "grub next boot: that kernel's entry, checked" "0|next_entry=gnulinux-advanced-5b49>gnulinux-7.0.14-3-pve-advanced-5b49" "$(gnb 7.0.14-3-pve)"
+eq "grub next boot: unknown kernel -> rc 1, nothing chosen" "1|" "$(gnb 9.9.9-pve)"
+eq "grub next boot: not taken over -> rc 1" "1|" "$(gnb 7.0.14-3-pve no)"
+eq "grub next boot: no grub.cfg -> rc 1" "1" "$(PP_GRUB_DIR=$GD/none grub_next_boot 7.0.14-3-pve 2>&1; echo $?)"
+rm -rf "$GD"; unset -f gnb
 eq "trial cmdline" 'root=/dev/mapper/pve-root ro quiet panic=30 initrd=\EFI\pp-trial\initrd.img' "$(echo 'BOOT_IMAGE=/boot/vmlinuz-7.0.14-31-pve root=/dev/mapper/pve-root ro quiet' | trial_cmdline)"
 eq "trial cmdline keeps an existing panic=" 'root=/dev/x ro panic=10 initrd=\EFI\pp-trial\initrd.img' "$(echo 'BOOT_IMAGE=/x root=/dev/x ro panic=10 initrd=/old' | trial_cmdline)"
 
@@ -2176,8 +2199,8 @@ if [ -r "$HERE/../tools/nested-net.sh" ] && [ -r "$HERE/e2e.sh" ]; then
     eq "nested-net: down = no server answers; one server's own trouble is not" "2" "$(wc -l <"$NN/down")"
     printf '100\n200\n300\n' >"$NN/down"
     eq "nested-net: failed checks since a moment, no file" "2 0" "$(nn a net_down_since "$NN/down" 200) $(nn a net_down_since "$NN/none" 0)"
-    eq "nested-net: only suites that need the internet get a second try" "hostrun enc kuma byhand e2e:debian,vm" \
-       "$(for x in unit host hostrun enc kuma byhand e2e:debian,vm; do nn a net_suite "$x" && echo "$x"; done | paste -sd' ')"
+    eq "nested-net: only suites that need the internet get a second try" "hostrun hostupdate hostupdate:good enc kuma byhand e2e:debian,vm" \
+       "$(for x in unit host hostrun hostupdate hostupdate:good enc kuma byhand e2e:debian,vm; do nn a net_suite "$x" && echo "$x"; done | paste -sd' ')"
     rm -rf "$NN"; unset -f nn
     again() { ( eval "$(sed -n '/^NOW="" RAN/,/^}/p' "$HERE/e2e.sh")"; ONLY=debian,vm,docker; pass=0; fail=0; eval "$1"; to_run_again ); }
     eq "e2e: to run again: nothing after a clean run" "" "$(again 'want debian; want vm; want docker; FINISHED=1')"

@@ -55,6 +55,7 @@ done
 MARKER=$PP_STATE_DIR/host-reboot.pending      # written after the snapshot: gone again after a rollback
 SNAPINFO=$PP_STATE_DIR/host-snapshot.info     # written before the snapshot: still there after a rollback
 HOLD=$PP_STATE_DIR/host-hold                  # host updates paused (after a rollback or an interrupted update)
+RB_AGAIN=$PP_STATE_DIR/host-rollback.again    # after a rollback (LVM): one more reboot was needed, and is done only once
 ESP_NOTE=pve-patchpilot-rollback.txt          # on the EFI partition, which a root rollback does not touch
 ESP_LOG=pve-patchpilot-rollback.log           # the failed boot's journal etc.: the rollback erases it from /
 [ "$POST_BOOT" = 1 ] || cluster_guard || exit 3
@@ -202,6 +203,8 @@ host_snap_create() {
     # /boot on its own partition would keep the new kernels after a rollback of / (whose /lib/modules goes back):
     # the next boot would start a kernel without its modules
     if mountpoint -q /boot 2>/dev/null; then log "no host root snapshot: /boot is a separate partition (a rollback of / would leave the new kernel without its modules)"; return 1; fi
+    # the same when the kernels are on EFI partitions that proxmox-boot-tool fills (its usual place is a ZFS root)
+    if pbt_host; then log "no host root snapshot: / is on LVM, but the kernels are on EFI partitions managed by proxmox-boot-tool (a rollback of / would leave the new kernel there, without its modules)"; return 1; fi
     case $(snap_now) in
         snapshot|invalid) log "removing a leftover $vg/$HOST_SNAP_NAME"; lvremove -y "$vg/$HOST_SNAP_NAME" >/dev/null 2>&1 ;;
         merging) log "a root rollback is still merging; no new snapshot"; return 1 ;;
@@ -211,7 +214,7 @@ host_snap_create() {
     [ -n "$size" ] || { log "no host root snapshot: only ${free:-?} GB free in VG $vg (HOST_SNAP_MIN_GB=$HOST_SNAP_MIN_GB)"; return 1; }
     esp=$(esp_dir)
     if [ -n "$esp" ]; then espb=$PP_STATE_DIR/esp-backup.tar; tar -C "$esp" -cf "$espb" . 2>/dev/null || { log "WARN: EFI partition backup failed"; espb=""; }; fi
-    mkdir -p "$PP_STATE_DIR"
+    mkdir -p "$PP_STATE_DIR"; rm -f "$RB_AGAIN"
     kv "$SNAPINFO" "SNAP_VG=$vg" "SNAP_CREATED=$(date -Is)" "KERNEL_BEFORE=$(uname -r)" \
         "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "ESP_BACKUP=$espb"
     sync
@@ -230,13 +233,20 @@ host_snap_drop() { # [reason]
 }
 # host_snap_rollback REASON -> merge the snapshot back (takes effect at the next boot) and reboot. Does not return on success.
 host_snap_rollback() {
-    local reason=$1 vg esp ESP_BACKUP=""
+    local reason=$1 vg esp ESP_BACKUP="" KERNEL_BEFORE=""
     vg=$(snap_vg)
     [ "$(snap_now)" = snapshot ] || { log "ERROR: no valid root snapshot to roll back to ($(snap_now))"; return 1; }
     if [ -z "$vg" ] && [ -n "$(root_zfs)" ]; then zfs_snap_rollback "$reason"; return; fi
     [ -r "$SNAPINFO" ] && conf_load marker "$SNAPINFO"
     # schedule the merge first: if it fails, the EFI partition must stay as it is (it matches the running root)
     lvconvert --merge "$vg/$HOST_SNAP_NAME" -y >/dev/null 2>&1 || { log "ERROR: lvconvert --merge failed; nothing changed"; return 1; }
+    # The merge starts when / is activated during the next boot. GRUB runs before that and still reads the updated /boot:
+    # left alone it starts a new kernel, whose modules the merge then takes away (no network bridge, no guests). So that
+    # boot gets the kernel from before the update. GRUB can't clear next_entry on LVM; the merge does, with the old grubenv.
+    if [ -r "${PP_GRUB_DIR:-/boot/grub}/grub.cfg" ]; then
+        if grub_next_boot "${KERNEL_BEFORE:-$(uname -r)}"; then log "the next boot runs the kernel from before the update, ${KERNEL_BEFORE:-$(uname -r)}"
+        else log "WARN: could not choose kernel ${KERNEL_BEFORE:-$(uname -r)} for the next boot; if GRUB starts another one, a second reboot follows"; fi
+    fi
     esp=$(esp_dir)
     if [ -n "$esp" ]; then
         if [ -n "$ESP_BACKUP" ] && [ -s "$ESP_BACKUP" ]; then
@@ -803,10 +813,6 @@ if [ "$POST_BOOT" = 1 ]; then
                 merged="rolled back by zfs-initramfs at boot ($(grep -qw 'rollback=on' /proc/cmdline && echo 'rollback=on' || echo 'rollback=on NOT on the command line'), kernel $(uname -r)); EFI partitions refreshed; snapshot state: $st"
                 log "$merged"
             fi
-            [ -n "$esp" ] && [ -r "$esp/$ESP_NOTE" ] && { conf_load marker "$esp/$ESP_NOTE" || true; rm -f "$esp/$ESP_NOTE"; }
-            if [ -n "$esp" ] && [ -s "$esp/$ESP_LOG" ]; then
-                evd="$PP_STATE_DIR/evidence/host-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$evd" && mv "$esp/$ESP_LOG" "$evd/failed-boot.log" || evd=""
-            fi
             # the merge started when root was activated at boot, but nothing polls it to the end: do that here
             if [ "$st" = merging ]; then
                 read -r rvg rlv < <(root_lv)
@@ -815,6 +821,17 @@ if [ "$POST_BOOT" = 1 ]; then
                 vgcfgbackup "${rvg:-$SNAP_VG}" >/dev/null 2>&1
                 merged="merge finished: $st"; [ "$st" = none ] || merged="merge NOT finished after 5 min (state: $st): lvchange --poll y ${rvg:-$SNAP_VG}/${rlv:-root}"
                 log "$merged"
+            fi
+            # a kernel the rollback has removed (GRUB took no orders, see host_snap_rollback): without its modules there is no
+            # network bridge. /boot is the old one by now, so one more reboot starts a kernel that fits; never a third
+            if [ "$rb" != rolled ] && [ "$st" = none ] && [ ! -d "/lib/modules/$(uname -r)/kernel" ] && [ ! -e "$RB_AGAIN" ]; then
+                date -Is >"$RB_AGAIN"; log "rolled back, but running $(uname -r), which has no modules any more: rebooting once more"
+                KEEP_CLUSTER_LOCK=1; sleep 5; systemctl reboot; exit 0
+            fi
+            rm -f "$RB_AGAIN"
+            [ -n "$esp" ] && [ -r "$esp/$ESP_NOTE" ] && { conf_load marker "$esp/$ESP_NOTE" || true; rm -f "$esp/$ESP_NOTE"; }
+            if [ -n "$esp" ] && [ -s "$esp/$ESP_LOG" ]; then
+                evd="$PP_STATE_DIR/evidence/host-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$evd" && mv "$esp/$ESP_LOG" "$evd/failed-boot.log" || evd=""
             fi
             for id in $RUNNING_BEFORE; do
                 [ "$("$(g_cli "$id")" status "$id" 2>/dev/null | awk '{print $2}')" = running ] || "$(g_cli "$id")" start "$id" 9>&- || true

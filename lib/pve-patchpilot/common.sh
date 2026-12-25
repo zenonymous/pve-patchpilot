@@ -735,6 +735,13 @@ grub_entry_id() {
         /^[ \t]*menuentry / && index($0, "with Linux " k "'"'"'") && $0 !~ /recovery mode/ {
             if (match($0, /\$menuentry_id_option '"'"'[^'"'"']+'"'"'/)) { id = substr($0, RSTART + 22, RLENGTH - 23); print (sub_id != "" ? sub_id ">" : "") id; exit } }'
 }
+# grub_next_boot KERNEL -> rc 0 if GRUB's next boot runs KERNEL (grub-reboot: next_entry in grubenv)   (unit-tested)
+grub_next_boot() {
+    local id d=${PP_GRUB_DIR:-/boot/grub}
+    id=$(grub_entry_id "$1" 2>/dev/null <"$d/grub.cfg") && [ -n "$id" ] || return 1
+    grub-reboot "$id" >/dev/null 2>&1 || return 1
+    [ "$(grub-editenv "$d/grubenv" list 2>/dev/null | sed -n 's/^next_entry=//p')" = "$id" ]
+}
 # trial_cmdline < /proc/cmdline -> load options for the trial entry: same kernel arguments without BOOT_IMAGE,
 # plus panic=30 (a kernel that panics reboots, and the firmware then boots normally) and the ESP initrd   (pure, unit-tested)
 trial_cmdline() {
