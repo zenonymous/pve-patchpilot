@@ -1,9 +1,11 @@
 #!/bin/bash
 # tools/nested-test.sh -- real-host tests in a throwaway nested Proxmox VE VM.
 #
-#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | zfs-mirror | zfs-bios | ext4), a Proxmox Backup Server
+#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | zfs-mirror | zfs-bios | zfs-sb |
+#                                    ext4 | ext4-sb), a Proxmox Backup Server
 #                                    (pbs: ext4, pbs-zfs) or a Mail Gateway (pmg: ext4) into a new test VM from an
-#                                    auto-install ISO (zfs-bios: legacy BIOS, so GRUB managed by proxmox-boot-tool),
+#                                    auto-install ISO (zfs-bios: legacy BIOS, so GRUB managed by proxmox-boot-tool; -sb: Secure
+#                                    Boot on, Microsoft's keys enrolled: shim + GRUB; the build fails if it isn't on),
 #                                    switch it to the no-subscription repo, upgrade, snapshot `clean-install`
 #   nested-test.sh prepare           copy THIS checkout into it, install, add test guests, snapshot `prepared`
 #   nested-test.sh run SUITE...      unit | host | hostrun | hostupdate | enc | byhand | e2e:SCENARIOS (e.g. e2e:debian,rehearse);
@@ -170,7 +172,7 @@ trap 'serial_stop; [ -z "$NET_PID" ] || kill "$NET_PID" 2>/dev/null' EXIT
 
 # ---------- build ----------
 lay_product() { case $1 in pbs*) echo pbs ;; pmg*) echo pmg ;; *) echo pve ;; esac; }   # LAYOUT -> pve | pbs | pmg
-lay_fs() { case $1 in ext4|pbs|pmg) echo ext4 ;; *) echo zfs ;; esac; }                # LAYOUT -> ext4 | zfs
+lay_fs() { case $1 in ext4|ext4-sb|pbs|pmg) echo ext4 ;; *) echo zfs ;; esac; }                # LAYOUT -> ext4 | zfs
 answer() { # LAYOUT PASSWORD PUBKEY -> answer.toml for the automated installer
     local fs disks='"sda"'; fs=$(lay_fs "$1"); [ "$1" = zfs-mirror ] && disks='"sda", "sdb"' 
     cat <<EOF
@@ -213,12 +215,13 @@ iso_present() { api get "/nodes/$NODE/storage/$NT_ISO_STORAGE/content" content=i
 
 build() {
     local layout=$1 disk2=() fw prod url
-    [[ $layout =~ ^(zfs|zfs-mirror|zfs-bios|ext4|pbs|pbs-zfs|pmg)$ ]] || die "LAYOUT is zfs, zfs-mirror, zfs-bios, ext4, pbs, pbs-zfs or pmg"
+    [[ $layout =~ ^(zfs|zfs-mirror|zfs-bios|zfs-sb|ext4|ext4-sb|pbs|pbs-zfs|pmg)$ ]] || die "LAYOUT is zfs, zfs-mirror, zfs-bios, zfs-sb, ext4, ext4-sb, pbs, pbs-zfs or pmg"
     prod=$(lay_product "$layout"); case $prod in pbs) url=$NT_PBS_ISO_URL ;; pmg) url=$NT_PMG_ISO_URL ;; *) url=$NT_ISO_URL ;; esac
     # ext4: the guests get only what root, swap and the free VG space leave (a thin pool that all e2e scenarios fill)
-    [ -n "$NT_DISK_GB" ] || { NT_DISK_GB=64; [ "$layout" != ext4 ] || NT_DISK_GB=96; }
+    [ -n "$NT_DISK_GB" ] || { NT_DISK_GB=64; [[ $layout != ext4* ]] || NT_DISK_GB=96; }
     [ "$layout" = zfs-mirror ] && disk2=(scsi1="$NT_STORAGE:$NT_DISK_GB,discard=on")
     fw=(bios=ovmf efidisk0="$NT_STORAGE:1,efitype=4m,pre-enrolled-keys=0")
+    [[ $layout == *-sb ]] && fw=(bios=ovmf efidisk0="$NT_STORAGE:1,efitype=4m,pre-enrolled-keys=1")   # Secure Boot on
     [ "$layout" = zfs-bios ] && fw=(bios=seabios)   # legacy BIOS: the installer puts GRUB under proxmox-boot-tool
     need proxmox-auto-install-assistant curl ssh python3
     [ -n "${NT_IP:-}" ] && [ -n "${NT_GW:-}" ] && [ -n "${NT_DNS:-}" ] || die "NT_IP, NT_GW and NT_DNS must be set (see $CONF)"
@@ -283,7 +286,7 @@ for _ in $(seq 1 120); do pgrep -x 'apt-get|apt|unattended-upgr' >/dev/null || b
 echo 'DPkg::Lock::Timeout "600";' >/etc/apt/apt.conf.d/90pp-lock-wait
 pp-again apt-get -q -o APT::Update::Error-Mode=any update >/dev/null   # (without it: rc 0 when a list can't be fetched)
 pp-again apt-get -q -y -o Dpkg::Options::=--force-confold full-upgrade >/dev/null
-pp-again apt-get -q -y install git make shellcheck python3 bc curl efibootmgr jq rsync socat >/dev/null
+pp-again apt-get -q -y install git make shellcheck python3 bc curl efibootmgr jq rsync socat mokutil >/dev/null
 if [ "$PRODUCT" = pve ]; then   # (a Backup Server / Mail Gateway has no guests)
 # the test guests' own network: vmbr1 with DHCP (dnsmasq, on vmbr1 only) and NAT out through vmbr0. On vmbr0 every
 # throwaway guest took a lease from the outer network's DHCP server, and a busy day of runs ran its pool dry.
@@ -310,7 +313,7 @@ rm -f /usr/sbin/policy-rc.d
 systemctl enable dnsmasq >/dev/null 2>&1
 systemctl restart dnsmasq || { echo "dnsmasq did not start:" >&2; journalctl -u dnsmasq -n 15 --no-pager >&2; ip -br addr >&2; exit 1; }
 fi
-if [ "$LAYOUT" = zfs-bios ]; then   # GRUB under proxmox-boot-tool: options from /etc/default/grub, written to every ESP
+if [ "$LAYOUT" = zfs-bios ] || [ "$LAYOUT" = zfs-sb ]; then   # GRUB under proxmox-boot-tool: options from /etc/default/grub, written to every ESP
     sed -i 's/^GRUB_CMDLINE_LINUX="\(.*\)"/GRUB_CMDLINE_LINUX="\1 console=ttyS0,115200 console=tty0"/' /etc/default/grub
     proxmox-boot-tool refresh >/dev/null 2>&1
 elif [ "$FS" = zfs ]; then
@@ -323,6 +326,10 @@ fi
 echo "kernels: $(ls /boot/vmlinuz-* | sed 's|/boot/vmlinuz-||' | paste -sd' ')"
 EOS
     on systemctl reboot || true; sleep 20; wait_ssh 600 || die "no ssh after the first reboot"
+    if [[ $layout == *-sb ]]; then   # (asked after the upgrade and a reboot: that is the state the tests run in)
+        on 'mokutil --sb-state' 2>/dev/null | grep -qx 'SecureBoot enabled' || die "Secure Boot is not on in the test VM"
+        log "Secure Boot is on"
+    fi
     snap clean-install "$prod $layout, upgraded, tools installed"
     log "built: VM $VMID, $(on 'dpkg-query -W -f "\${Package} \${Version}\n" pve-manager proxmox-backup-server pmg-api 2>/dev/null; uname -r' | paste -sd' ')"
 }

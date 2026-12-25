@@ -169,7 +169,7 @@ RESTORE_DRILL=0             # 1: the monthly stopped-guest run restores each gue
 RESTORE_DRILL_MAX_GB=50     # ...for backups up to this size
 IP_WATCH=1                  # nightly run: notice when a running guest's address changed (DHCP after a reboot breaks links)
 REHEARSE=0                  # 1 (best per guest): rehearse each update on an offline thin clone first (LVM-thin or ZFS, apt/dnf)
-KERNEL_TRIAL=1              # after `pve-patchpilot host --setup-kernel-trial`: a new kernel is booted once (UEFI BootNext, or systemd-boot one-shot)
+KERNEL_TRIAL=1              # after `pve-patchpilot host --setup-kernel-trial`: a new kernel is booted once (UEFI BootNext, systemd-boot one-shot, or GRUB)
                             # and only becomes the default (GRUB, or the proxmox-boot-tool pin) if the check after boot passes
 PROTECTED_HOST_PKGS="proxmox-ve pve-manager qemu-server pve-container pve-cluster pve-qemu-kvm"
 
@@ -721,7 +721,7 @@ zfs_rollback_cmdline() {
 }
 # sdboot_entry TITLE VERSION OPTIONS LINUX INITRD -> a systemd-boot (Boot Loader Specification type #1) entry   (pure)
 sdboot_entry() { printf 'title    %s\nversion  %s\noptions  %s\nlinux    %s\ninitrd   %s\n' "$@"; }
-# ---- GRUB managed by proxmox-boot-tool (legacy BIOS): grub.cfg, grubenv and custom.cfg live on every ESP. Our one-time
+# ---- GRUB managed by proxmox-boot-tool (legacy BIOS, Secure Boot): grub.cfg, grubenv and custom.cfg live on every ESP. Our one-time
 # entries go into custom.cfg (sourced by grub.cfg's 41_custom, untouched by proxmox-boot-tool refresh), between markers;
 # GRUB boots next_entry from grubenv once and clears it (save_env) before starting the kernel. ----
 # grub_linux_opts KERNEL < grub.cfg -> the options of KERNEL's normal (not recovery) entry; rc 1 if none   (pure, unit-tested)
@@ -742,6 +742,17 @@ grub_custom_entry() {
 }
 # grub_custom_strip ID < custom.cfg -> the same without our block for ID (everything else kept)   (pure, unit-tested)
 grub_custom_strip() { awk -v b="# pve-patchpilot:$1 begin" -v e="# pve-patchpilot:$1 end" 'index($0, b) == 1 { skip = 1 } !skip { print } index($0, e) == 1 { skip = 0 }'; }
+# grub_once_select ID ESP-UUID -> the custom.cfg block that makes entry ID the default for one boot: the flag pp_next in
+# \EFI\pp-trial\grubenv is on the EFI partition because GRUB can't write to LVM. The flag is cleared first; if that
+# fails, the normal default boots, so a trial can never repeat.   (pure)
+grub_once_select() {
+    printf '# pve-patchpilot:%s-once begin (written and removed by pve-patchpilot)\n' "$1"
+    printf 'insmod part_gpt\ninsmod fat\nsearch --no-floppy --fs-uuid --set=pp_esp %s\n' "$2"
+    printf 'if [ -n "${pp_esp}" ]; then\n\tset pp_next=\n\tload_env --file (${pp_esp})/EFI/pp-trial/grubenv pp_next\n'
+    printf '\tif [ "${pp_next}" = "1" ]; then\n\t\tset pp_next=\n'
+    printf '\t\tif save_env --file (${pp_esp})/EFI/pp-trial/grubenv pp_next; then set default=%s; fi\n\tfi\nfi\n' "$1"
+    printf '# pve-patchpilot:%s-once end\n' "$1"
+}
 # cmdline_panic < cmdline -> the arguments with panic=30 added unless a panic= is there (a panicking kernel reboots
 # instead of hanging, so systemd-boot's one-shot entry falls back to the default)   (pure, unit-tested)
 cmdline_panic() { awk 'NR == 1 { out = ""; p = 0; for (i = 1; i <= NF; i++) { if ($i ~ /^panic=/) p = 1; out = out (out == "" ? "" : " ") $i }; print out (p ? "" : " panic=30") }'; }

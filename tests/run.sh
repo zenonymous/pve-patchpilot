@@ -1269,6 +1269,28 @@ eq "zfs_rollback_ready: apt's database on another file system -> not ready" "/pr
 eq "zfs_rollback_ready, GRUB: another root or snapshot -> not ready" "1 1" \
    "$(zr 'root=ZFS=rpool/ROOT/pve-2 ro' | grep -c 'rc=1') $(zr 'root=ZFS=rpool/ROOT/pve-1@other ro' | grep -c 'rc=1')"
 unset -f zr
+BM=$(mktemp -d); echo 7CE3-6347 >"$BM/uuids"
+bm() { ( eval "$(hfn pbt_host; hfn pbt_grub; awk '/^pbt_sdboot\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$LIB/host.sh")"; PBT_UUIDS=$BM/uuids SDB_VARS=$BM SDB_GUID=g
+         proxmox-boot-tool() { echo "$BT"; }; BT="7CE3-6347 is configured with: $1 (versions: x)"
+         bootctl() { :; }; grub-editenv() { :; }; pbt_sdboot && echo sdboot; pbt_grub && echo grub; echo end ) 2>&1 | paste -sd'|'; }
+eq "boot mode: GRUB under proxmox-boot-tool (Secure Boot has no LoaderInfo) -> grub, and no error text" "grub|end" "$(bm grub)"
+eq "boot mode: systemd-boot is not taken for GRUB" "end" "$(bm uefi)"
+sbv() { printf "\\x06\\x00\\x00\\x00\\x0$1" >"$BM/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"; ( eval "$(awk '/^sb_on\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$LIB/host.sh")"; SDB_VARS=$BM; sb_on && echo on || echo off ); }
+eq "Secure Boot state from the EFI variable: on, off, no variable" "on off off" "$(sbv 1) $(sbv 0) $(rm -f "$BM"/SecureBoot-*; (eval "$(awk '/^sb_on\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$LIB/host.sh")"; SDB_VARS=$BM; sb_on && echo on || echo off))"
+eb() { ( for f in kt_efi_flag kt_efi_strip kt_backend kt_get kt_bootnum; do eval "$(hfn $f)"; done
+         eval "$(awk '/^kt_efi_(write|clean)\(\) \{/{p=1} p{print} p&&/^}/{p=0}' "$LIB/host.sh" | sed "s#/boot/grub/grub.cfg#$BM/grub.cfg#; s#/proc/cmdline#$BM/cmdline#")"
+         KT_ID=pve-patchpilot-trial KT_CUSTOM=$BM/custom.cfg; kt_efi_uuid() { echo C5AA-5B1C; }; esp_dir() { echo "$BM/esp"; }; log() { echo "$*"; }; grub-script-check() { return "${SC:-0}"; }; "$@" ); }
+echo 'source custom.cfg' >"$BM/grub.cfg"; echo 'BOOT_IMAGE=/boot/vmlinuz-1 root=/dev/mapper/pve-root ro quiet' >"$BM/cmdline"; echo '# mine' >"$BM/custom.cfg"
+eb kt_efi_write; eb kt_efi_write
+eq "Secure Boot trial entry: written once, right options, my own line stays" "1 1 1|	linux	/EFI/pp-trial/vmlinuz.efi root=/dev/mapper/pve-root ro quiet panic=30" \
+   "$(grep -c '^# mine' "$BM/custom.cfg") $(grep -c '^menuentry' "$BM/custom.cfg") $(grep -c 'set default=pve-patchpilot-trial' "$BM/custom.cfg")|$(grep 'vmlinuz' "$BM/custom.cfg")"
+eq "Secure Boot trial entry: the flag is cleared before the entry is chosen" "1" "$(grep -c 'if save_env --file (${pp_esp})/EFI/pp-trial/grubenv pp_next; then set default=' "$BM/custom.cfg")"
+eq "Secure Boot trial entry: GRUB finds a syntax error -> nothing changes" "same" "$(cp "$BM/custom.cfg" "$BM/was"; SC=1 eb kt_efi_write >/dev/null; cmp -s "$BM/was" "$BM/custom.cfg" && [ ! -e "$BM/custom.cfg.pp-new" ] && echo same)"
+mkdir -p "$BM/esp/EFI/pp-trial" "$BM/esp/EFI/proxmox"; eb kt_efi_clean
+eq "Secure Boot trial cleaned up: my own line and Proxmox's files stay" "# mine|proxmox" "$(cat "$BM/custom.cfg")|$(ls "$BM/esp/EFI")"
+eb kt_efi_write; sed -i '/^# mine/d' "$BM/custom.cfg"; eb kt_efi_clean
+eq "Secure Boot trial cleaned up: a custom.cfg that was only ours goes" "gone" "$([ -e "$BM/custom.cfg" ] || echo gone)"
+unset -f bm sbv eb; rm -rf "$BM"
 eq "snap kind: LVM root"  "lvm" "$(STUB_LVS_ROOT='pve root linear' snap_kind)"
 eq "snap kind: ZFS root"  "zfs" "$(STUB_FINDMNT='rpool/ROOT/pve-1 zfs' snap_kind)"
 eq "snap kind: neither"   ""    "$(STUB_FINDMNT='/dev/sda2 ext4' snap_kind)"
