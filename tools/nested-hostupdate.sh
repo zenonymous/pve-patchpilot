@@ -168,7 +168,7 @@ EOS
         [[ $line == *"POSTBOOT ok"*"kernel $new passed its trial boot and is now the default"* ]] || bad+=("check after boot: $line")
         grep -q "SUMMARY .*: $n package(s) upgraded, rebooting" "$f-journal.txt" || bad+=("the summary does not say $n packages")
         for w in "kernel $new, modules there" "service $svc active" "failed units: pp-late.service"; do grep -qxF "$w" "$f-after.txt" || bad+=("not found: $w"); done
-        grep '^CT' "$f-before.txt" | diff - <(grep '^CT' "$f-after.txt") >/dev/null || bad+=("not the same guests running")
+        diff <(grep '^CT' "$f-before.txt") <(grep '^CT' "$f-after.txt") >/dev/null || bad+=("not the same guests running")   # (none on pbs/pmg)
         w=$(on "apt-get -s full-upgrade | grep -c '^Inst '") || true; [ "$w" = 0 ] || bad+=("$w packages still waiting")
         [ -z "$hold" ] || bad+=("on hold: $hold")
         [[ $line == *"failed, as before the update or after the previous boot: pp-late.service"* ]] || bad+=("pp-late.service, which fails at every boot, is not mentioned")
