@@ -21,7 +21,10 @@ version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for 
 5. Pending count `TOTAL SECURITY` (refreshes indexes). apt: an Inst line counts as security when its candidate origin (text
    after the first `(`) contains `-security` followed by space, comma or `]`; dnf: `check-update --security`. If `--dry-run` or `MODE=notify`: run app *plan*, run the health check once, report, stop here.
 6. **Running guest**: `pct fstrim` (`trim_guest`, FSTRIM=1, LXC only: hands freed blocks back to the pool before the snapshot can pin them; the host's fstrim.timer never reaches CT volumes; a failure is only logged; VMs rely on their own fstrim.timer + `discard=on`), then pool guard (`pools_guard` -> `guest_pools_ok`: every storage backing rootfs/mpN; lvmthin data/meta %, zfspool capacity %, bind mounts and dir storages unguarded; `THIN_POOL` set = legacy single pool; at/over THIN_WARN_DATA_PCT/THIN_WARN_META_PCT/ZFS_WARN_CAP_PCT but below the MAX: a `pool-warn:<pool>` notice, repeated at most every NOTIFY_REPEAT_DAYS), then `pct snapshot <id> patchpilot-YYYYMMDD-HHMM[-n]` (vzdump fallback = backup only).
-7. OS update (`OS_UPDATE=security`: apt `install --only-upgrade <security pkgs>` / `dnf upgrade --security`): apt `update && full-upgrade && autoremove` with `--force-confdef/--force-confold`, `Dpkg::Lock::Timeout=600`, env `DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a LC_ALL=C.UTF-8 TERM=dumb`, stdin `/dev/null`, `timeout GUEST_CMD_TIMEOUT`.
+7. OS update. First only the download (`apt-get update`, then `full-upgrade -d`; `dnf upgrade --downloadonly`), tried
+   twice, 30 s apart. If it fails, nothing has been installed (`os_update` returns 75): noted as `updates may be missing`,
+   no rollback, no bisect. A package source that can't be refreshed doesn't stop the others.
+   Then the install (`OS_UPDATE=security`: apt `install --only-upgrade <security pkgs>` / `dnf upgrade --security`): apt `full-upgrade && autoremove` with `--force-confdef/--force-confold`, `Dpkg::Lock::Timeout=600`, env `DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a LC_ALL=C.UTF-8 TERM=dumb`, stdin `/dev/null`, `timeout GUEST_CMD_TIMEOUT`.
 8. Apps, in order:
    - `pin:<dir>:<VAR>:<owner/repo>[:patch|minor|major]`: GitHub releases -> `pinplan.py` (policy, `PIN_MIN_AGE_DAYS`,
      release-note keyword scan, `PIN_ACK_<VAR>`), `sed` VAR in `<dir>/.env` (v-prefix style preserved), then compose update.
@@ -102,8 +105,10 @@ nameserver in /etc/resolv.conf).
 ## Host pipeline
 1. Waits on the shared lock (up to `LOCK_WAIT_HOST`).
 2. `apt-get update`, then simulate `full-upgrade`. Abort if it would remove any `PROTECTED_HOST_PKGS`.
-3. Root snapshot (LVM: `lvcreate -s`; ZFS root: `zfs snapshot` of the root dataset; see the [safety model](safety-model.md#the-host)),
-   then the real `full-upgrade` + `autoremove` (confdef/confold).
+3. Download the packages (`-d full-upgrade`, up to three tries a minute apart). If that fails nothing has changed: no
+   snapshot, no hold, a notification; the next run tries again. Then the root snapshot (LVM: `lvcreate -s`; ZFS root:
+   `zfs snapshot` of the root dataset; see the [safety model](safety-model.md#the-host)) and the real `full-upgrade` +
+   `autoremove` (confdef/confold).
 4. Reboot needed if the newest `/boot/vmlinuz-*-pve` (or the pinned kernel) differs from `uname -r`, or `/run/reboot-required` exists.
 5. Major detection: HTTP 200 on `download.proxmox.com/debian/pve/dists/$NEXT_DEBIAN_CODENAME/Release` -> notify once per `NOTIFY_REPEAT_DAYS`, including the `pveXtoY --full` summary if that checker is installed. **Never upgrades.**
    The host run also pings `PING_URL_HOST` (start, success|fail), counts security updates, and writes `last-run-host.json`.
@@ -111,7 +116,8 @@ nameserver in /etc/resolv.conf).
    - writes `/var/lib/pve-patchpilot/host-reboot.pending` (expected kernel, running CTs), notifies, then `systemctl reboot`;
    - with the kernel trial set up, the new kernel boots once (UEFI `BootNext` + GRUB, or systemd-boot's one-shot entry with
      `proxmox-boot-tool`) while the old one stays the default;
-   - after boot, `pve-patchpilot-postboot.service` (60 s delay) checks the kernel, starts missing CTs, lists failed units, notifies;
+   - after boot, `pve-patchpilot-postboot.service` (60 s delay) checks the kernel and the product's services (waits up to 3
+     minutes for one that is still starting), starts missing guests (tried again for 5 minutes), lists failed units, notifies;
      a failed check rolls the root back (LVM: merge at the next boot; ZFS: a one-shot boot whose initramfs runs `zfs rollback`).
 
 ## Config reference (`/etc/pve-patchpilot/pve-patchpilot.conf`)

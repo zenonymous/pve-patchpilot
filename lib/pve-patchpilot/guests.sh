@@ -303,6 +303,10 @@ process_guest() { # id
         printf '%s\n' "$out" >"$RUN_DIR/osupdate.$id"
         if [ "$a" -eq 0 ]; then
             log "  OS: $(os_update_summary "$pm" <<<"$out")"
+        elif [ "$a" -eq 75 ]; then   # nothing was installed: nothing to roll back, and nothing one package could have caused
+            not_looked "$id" "$name" "$pending package(s) could not be downloaded, nothing was installed: $(download_why <<<"$out")"
+            [ "$sec" -gt 0 ] && SEC_HELD=$((${SEC_HELD:-0} + sec))   # they still wait (patch debt)
+            pending=0; sec=0
         else rc=1; log "  OS update FAILED:"; printf '%s\n' "$out" | tail -n 15 | sed 's/^/    /'; fi
     fi
     for a in "${APPS[@]}"; do
