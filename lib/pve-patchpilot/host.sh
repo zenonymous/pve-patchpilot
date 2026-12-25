@@ -56,6 +56,7 @@ done
 MARKER=$PP_STATE_DIR/host-reboot.pending      # written after the snapshot: gone again after a rollback
 SNAPINFO=$PP_STATE_DIR/host-snapshot.info     # written before the snapshot: still there after a rollback
 HOLD=$PP_STATE_DIR/host-hold                  # host updates paused (after a rollback or an interrupted update)
+RB_AGAIN=$PP_STATE_DIR/host-rollback.again    # after a rollback (LVM): one more reboot was needed, and is done only once
 ESP_NOTE=pve-patchpilot-rollback.txt          # on the EFI partition, which a root rollback does not touch
 ESP_LOG=pve-patchpilot-rollback.log           # the failed boot's journal etc.: the rollback erases it from /
 [ "$POST_BOOT" = 1 ] || cluster_guard || exit 3
@@ -204,9 +205,12 @@ host_snap_create() {
     read -r vg lv < <(root_lv)
     if [ -z "${lv:-}" ] && [ -n "$(root_zfs)" ]; then zfs_snap_create; return; fi
     [ -n "${lv:-}" ] || { log "no host root snapshot: / is not on a linear LVM volume or a ZFS dataset"; return 1; }
+    root_whole || { log "no host root snapshot: $ROOT_APART is not on the file system of / (a rollback of / would leave the new package versions there)"; return 1; }
     # /boot on its own partition would keep the new kernels after a rollback of / (whose /lib/modules goes back):
     # the next boot would start a kernel without its modules
     if mountpoint -q /boot 2>/dev/null; then log "no host root snapshot: /boot is a separate partition (a rollback of / would leave the new kernel without its modules)"; return 1; fi
+    # the same when the kernels are on EFI partitions that proxmox-boot-tool fills (its usual place is a ZFS root)
+    if pbt_host; then log "no host root snapshot: / is on LVM, but the kernels are on EFI partitions managed by proxmox-boot-tool (a rollback of / would leave the new kernel there, without its modules)"; return 1; fi
     case $(snap_now) in
         snapshot|invalid) log "removing a leftover $vg/$HOST_SNAP_NAME"; lvremove -y "$vg/$HOST_SNAP_NAME" >/dev/null 2>&1 ;;
         merging) log "a root rollback is still merging; no new snapshot"; return 1 ;;
@@ -216,9 +220,9 @@ host_snap_create() {
     [ -n "$size" ] || { log "no host root snapshot: only ${free:-?} GB free in VG $vg (HOST_SNAP_MIN_GB=$HOST_SNAP_MIN_GB)"; return 1; }
     esp=$(esp_dir)
     if [ -n "$esp" ]; then espb=$PP_STATE_DIR/esp-backup.tar; tar -C "$esp" -cf "$espb" . 2>/dev/null || { log "WARN: EFI partition backup failed"; espb=""; }; fi
-    mkdir -p "$PP_STATE_DIR"
+    mkdir -p "$PP_STATE_DIR"; rm -f "$RB_AGAIN"
     kv "$SNAPINFO" "SNAP_VG=$vg" "SNAP_CREATED=$(date -Is)" "KERNEL_BEFORE=$(uname -r)" \
-        "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "ESP_BACKUP=$espb"
+        "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "FAILED_BEFORE=$(host_failed_known | paste -sd' ')" "ESP_BACKUP=$espb"
     sync
     if ! lvcreate -s -n "$HOST_SNAP_NAME" -L "${size}G" "$vg/$lv" -y >/dev/null 2>&1; then
         log "WARN: lvcreate of the root snapshot failed; continuing without one"; rm -f "$SNAPINFO" "$espb"; return 1
@@ -234,14 +238,25 @@ host_snap_drop() { # [reason]
     rm -f "$SNAPINFO" "$PP_STATE_DIR/esp-backup.tar"
 }
 # host_snap_rollback REASON -> merge the snapshot back (takes effect at the next boot) and reboot. Does not return on success.
+RB_BY_HAND="rolled back by hand"
+rb_why() { # REASON -> the first line of the messages about a rollback
+    if [ "$1" = "$RB_BY_HAND" ]; then echo "Rolled back by hand (--rollback-root)."; else echo "The check after the update failed: $1"; fi
+}
 host_snap_rollback() {
-    local reason=$1 vg esp ESP_BACKUP=""
+    local reason=$1 vg esp ESP_BACKUP="" KERNEL_BEFORE=""
     vg=$(snap_vg)
     [ "$(snap_now)" = snapshot ] || { log "ERROR: no valid root snapshot to roll back to ($(snap_now))"; return 1; }
     if [ -z "$vg" ] && [ -n "$(root_zfs)" ]; then zfs_snap_rollback "$reason"; return; fi
     [ -r "$SNAPINFO" ] && conf_load marker "$SNAPINFO"
     # schedule the merge first: if it fails, the EFI partition must stay as it is (it matches the running root)
     lvconvert --merge "$vg/$HOST_SNAP_NAME" -y >/dev/null 2>&1 || { log "ERROR: lvconvert --merge failed; nothing changed"; return 1; }
+    # The merge starts when / is activated during the next boot. GRUB runs before that and still reads the updated /boot:
+    # left alone it starts a new kernel, whose modules the merge then takes away (no network bridge, no guests). So that
+    # boot gets the kernel from before the update. GRUB can't clear next_entry on LVM; the merge does, with the old grubenv.
+    if [ -r "${PP_GRUB_DIR:-/boot/grub}/grub.cfg" ]; then
+        if grub_next_boot "${KERNEL_BEFORE:-$(uname -r)}"; then log "the next boot runs the kernel from before the update, ${KERNEL_BEFORE:-$(uname -r)}"
+        else log "WARN: could not choose kernel ${KERNEL_BEFORE:-$(uname -r)} for the next boot; if GRUB starts another one, a second reboot follows"; fi
+    fi
     esp=$(esp_dir)
     if [ -n "$esp" ]; then
         if [ -n "$ESP_BACKUP" ] && [ -s "$ESP_BACKUP" ]; then
@@ -251,7 +266,7 @@ host_snap_rollback() {
     fi
     log "ROLLBACK host root: merging $vg/$HOST_SNAP_NAME at the next boot ($reason)"
     notify "$PT host: ROLLING BACK ($(hostname))" high rotating_light \
-        "The check after the update failed: $reason"$'\n'"The root filesystem is merged back to its pre-update state; rebooting now. Host updates will be on hold afterwards."
+        "$(rb_why "$reason")"$'\n'"The root filesystem is merged back to its pre-update state; rebooting now. Host updates will be on hold afterwards."
     sleep 5
     KEEP_CLUSTER_LOCK=1   # cluster: the reboot lock stays ours until the post-boot check after the rollback
     systemctl reboot
@@ -301,6 +316,7 @@ zfs_rollback_ready() {
     elif [ "$PBT_MODE" = grub ] && ! sed -E "s#@$HOST_ZFS_SNAP([[:space:]]|\$)#\\1#" "${PP_CMDLINE:-/proc/cmdline}" | zfs_rollback_cmdline "$ds" "$HOST_ZFS_SNAP" >/dev/null 2>&1; then
         why="the kernel was not booted with root=ZFS=$ds"   # (a boot that rolled back has root=ZFS=DATASET@SNAPSHOT: fine too)
     elif mountpoint -q /boot 2>/dev/null; then why="/boot is a separate file system (a rollback of / would leave the new kernel without its modules)"
+    elif ! root_whole; then why="$ROOT_APART is not on the file system of / (a rollback of / would leave the new package versions there)"
     fi
     [ -z "$why" ] && return 0
     log "no host root snapshot: $why"; return 1
@@ -321,7 +337,7 @@ zfs_snap_create() {
     [ -n "$g" ] || { log "no host root snapshot: pool $pool has $(( ${free:-0} / 1073741824 )) of $(( ${size:-0} / 1073741824 )) GB free (needs HOST_SNAP_MIN_GB=$HOST_SNAP_MIN_GB and < 90 % used)"; return 1; }
     mkdir -p "$PP_STATE_DIR"; rm -f "$ZFS_RB_ARMED"
     kv "$SNAPINFO" "SNAP_DS=$ds" "SNAP_CREATED=$(date -Is)" "KERNEL_BEFORE=$k" \
-        "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "ESP_BACKUP="
+        "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "FAILED_BEFORE=$(host_failed_known | paste -sd' ')" "ESP_BACKUP="
     sync
     if ! zfs snapshot "$ds@$HOST_ZFS_SNAP" >/dev/null 2>&1; then
         log "WARN: zfs snapshot of the root failed; continuing without one"; rm -f "$SNAPINFO"; return 1
@@ -363,7 +379,7 @@ zfs_snap_rollback() { # REASON -> arm the one-shot rollback boot and reboot. Doe
     fi
     log "ROLLBACK host root: the next boot (only) rolls $ds back to @$HOST_ZFS_SNAP, kernel $KERNEL_BEFORE ($reason)"
     notify "$PT host: ROLLING BACK ($(hostname))" high rotating_light \
-        "The check after the update failed: $reason"$'\n'"The root filesystem is rolled back to its pre-update snapshot during the next boot; rebooting now. Host updates will be on hold afterwards."
+        "$(rb_why "$reason")"$'\n'"The root filesystem is rolled back to its pre-update snapshot during the next boot; rebooting now. Host updates will be on hold afterwards."
     sleep 5
     systemctl reboot
     exit 0
@@ -382,6 +398,36 @@ zfs_snap_drop() { # [reason]
     rm -f "$SNAPINFO" "$PP_STATE_DIR/esp-backup.tar" "$ZFS_RB_ARMED"
 }
 host_failed_units() { systemctl --failed --plain --no-legend 2>/dev/null | awk '{print $1}' | sort; }
+# host_failed_known -> units whose failure after a reboot says nothing about the update: they are failed now, or they
+# failed right after the last boot too (a network drive whose server starts later, say) and were fixed since
+host_failed_known() {
+    {   host_failed_units
+        journalctl -b 0 -o json --output-fields=UNIT MESSAGE_ID=d9b373ed55a64feb8242e02dbe79a49c --no-pager 2>/dev/null | boot_failures
+    } | sort -u
+}
+# guests_start ID... -> starts them. One that can't start is tried again for 5 minutes: its storage may come from another
+# guest that is still booting. GS_BAD: the ones that still don't run
+guests_start() {
+    local id n still left=("$@"); GS_BAD=""
+    for ((n = 0; ; n++)); do
+        still=()
+        for id in "${left[@]}"; do
+            [ "$("$(g_cli "$id")" status "$id" 2>/dev/null | awk '{print $2}')" = running ] || "$(g_cli "$id")" start "$id" 9>&- || still+=("$id")
+        done
+        left=("${still[@]}")
+        { [ ${#left[@]} = 0 ] || [ "$n" -ge 5 ]; } && break
+        log "could not start ${left[*]} yet; trying again in a minute"; sleep "${GUESTS_PAUSE:-60}"
+    done
+    GS_BAD="${left[*]}"
+}
+# root_whole -> rc 0 if everything a package update writes is on the file system of /; else rc 1 and ROOT_APART names a
+# folder that is not: a rollback of / would leave the new versions there (apt's database, say) and take the old ones back here
+root_whole() {
+    local d r; ROOT_APART=""; r=$(stat -L -c %d "${PP_ROOT:-/}" 2>/dev/null)
+    for d in ${ROOT_PARTS:-/usr /etc /var /var/lib /var/lib/dpkg "$PP_STATE_DIR"}; do
+        [ ! -e "$d" ] || [ "$(stat -L -c %d "$d")" = "$r" ] || { ROOT_APART=$d; return 1; }
+    done
+}
 
 # ---------- kernel trial (UEFI BootNext boots the new kernel's EFI stub once; GRUB keeps the last good kernel) ----------
 KT_STATE=$PP_STATE_DIR/kernel-trial.conf      # BOOTNUM of our UEFI entry (setup done)
@@ -533,7 +579,7 @@ test_start() {
     host_snap_create || { log "TEST: could not take a root snapshot"; return 1; }
     [ "$1" = fail ] && echo "written after the snapshot; must be gone after the rollback" >/root/pve-patchpilot-rollback-test
     kv "$MARKER" "EXPECTED_KERNEL=$(uname -r)" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-        "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "TEST=$1"
+        "FAILED_BEFORE=$(host_failed_known | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "TEST=$1"
     notify "$PT host: root snapshot test ($1), rebooting" default test_tube "Snapshot taken; rebooting now to check the path after boot."
     log "TEST root snapshot ($1): rebooting"
     sleep 5; systemctl reboot; exit 0
@@ -669,7 +715,7 @@ EOF
         kt_arm "$other" || die "could not arm the trial"
         kv "$KT_PLAN" "STEP=one-shot" "TRIAL_KERNEL=$other" "OLD_KERNEL=$(uname -r)"
         kv "$MARKER" "EXPECTED_KERNEL=$other" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-            "FAILED_BEFORE=$(host_failed_units | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "TEST=kernel" "TRIAL_KERNEL=$other" "OLD_KERNEL=$(uname -r)"
+            "FAILED_BEFORE=$(host_failed_known | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "TEST=kernel" "TRIAL_KERNEL=$other" "OLD_KERNEL=$(uname -r)"
         notify "$PT host: kernel trial test, rebooting" default test_tube "Step 1/3: one-time boot of $other."
         sleep 5; systemctl reboot; exit 0 ;;
     check)
@@ -701,7 +747,7 @@ EOF
         [ "$(snap_now)" = snapshot ] || die "no valid root snapshot ($(snap_now))"
         echo "Roll the host's root filesystem back to $(snap_label) and reboot now? Everything written to / since then is lost."
         confirm "" || { echo "aborted"; exit 1; }
-        take_lock 0; host_snap_rollback "rolled back by hand" ;;
+        take_lock 0; host_snap_rollback "$RB_BY_HAND" ;;
     test)
         case $TEST_MODE in good|fail|all) ;; *) die "usage: pve-patchpilot host --test-root-snapshot good|fail|all [--yes]" ;; esac
         echo "Test of the host root snapshot ($TEST_MODE): snapshot /, reboot now, check after boot."
@@ -791,9 +837,10 @@ if [ "$POST_BOOT" = 1 ]; then
         bad=0; why=""
         [ "$(uname -r)" = "$EXPECTED_KERNEL" ] || { bad=1; why+="kernel $(uname -r) instead of $EXPECTED_KERNEL; "; }
         # a service that was already down before (switched off by the admin, say): reported, but no reason to roll back
-        down=$(services_down | paste -sd' ')
+        down=$(services_settle "$DOWN_BEFORE")
         for s in $(services_lost "$DOWN_BEFORE" "$down"); do bad=1; why+="$s not running; "; done
         for s in $down; do [[ " $DOWN_BEFORE " == *" $s "* ]] && body+="$s: not running, as before the reboot"$'\n'; done
+        todo=()
         for id in $RUNNING_BEFORE; do
             L=$(g_label "$id")
             st=$("$(g_cli "$id")" status "$id" 2>/dev/null | awk '{print $2}')
@@ -803,14 +850,17 @@ if [ "$POST_BOOT" = 1 ]; then
                 body+="$L$id: not started, its storage is encrypted and the key is not loaded yet: zfs load-key $(key_roots <<<"$lk"), then start it"$'\n'
                 continue
             fi
-            if [ "$st" != running ]; then
-                log "$L$id was running before reboot, now '$st'; starting it"
-                if "$(g_cli "$id")" start "$id" 9>&-; then body+="$L$id: was not auto-started (no onboot?), started it"$'\n'
-                else bad=1; why+="$L$id failed to start; "; fi
-            fi
+            if [ "$st" != running ]; then log "$L$id was running before reboot, now '$st'; starting it"; todo+=("$id"); fi
         done
-        new=$(comm -13 <(tr ' ' '\n' <<<"$FAILED_BEFORE" | sed '/^$/d' | sort) <(host_failed_units) | paste -sd' ')
+        guests_start "${todo[@]}"
+        for id in "${todo[@]}"; do
+            if [[ " $GS_BAD " == *" $id "* ]]; then bad=1; why+="$(g_label "$id")$id failed to start; "
+            else body+="$(g_label "$id")$id: was not auto-started (no onboot?), started it"$'\n'; fi
+        done
+        now=$(host_failed_units); known=$(tr ' ' '\n' <<<"$FAILED_BEFORE" | sed '/^$/d' | sort -u)
+        new=$(comm -13 <(echo "$known") <(echo "$now") | paste -sd' '); old=$(comm -12 <(echo "$known") <(echo "$now") | sed '/^$/d' | paste -sd' ')
         [ -n "$new" ] && { bad=1; why+="new failed units: $new; "; }
+        [ -n "$old" ] && body+="failed, as before the update or after the previous boot: $old"$'\n'
         [ "$TEST" = fail ] && { bad=1; why+="test: simulated failed check; "; }
         why=${why%; }
         if [ $bad = 0 ]; then
@@ -866,10 +916,6 @@ if [ "$POST_BOOT" = 1 ]; then
                 merged="rolled back by zfs-initramfs at boot ($(grep -qw 'rollback=on' /proc/cmdline && echo 'rollback=on' || echo 'rollback=on NOT on the command line'), kernel $(uname -r)); EFI partitions refreshed; snapshot state: $st"
                 log "$merged"
             fi
-            [ -n "$esp" ] && [ -r "$esp/$ESP_NOTE" ] && { conf_load marker "$esp/$ESP_NOTE" || true; rm -f "$esp/$ESP_NOTE"; }
-            if [ -n "$esp" ] && [ -s "$esp/$ESP_LOG" ]; then
-                evd="$PP_STATE_DIR/evidence/host-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$evd" && mv "$esp/$ESP_LOG" "$evd/failed-boot.log" || evd=""
-            fi
             # the merge started when root was activated at boot, but nothing polls it to the end: do that here
             if [ "$st" = merging ]; then
                 read -r rvg rlv < <(root_lv)
@@ -879,9 +925,20 @@ if [ "$POST_BOOT" = 1 ]; then
                 merged="merge finished: $st"; [ "$st" = none ] || merged="merge NOT finished after 5 min (state: $st): lvchange --poll y ${rvg:-$SNAP_VG}/${rlv:-root}"
                 log "$merged"
             fi
-            for id in $RUNNING_BEFORE; do
-                [ "$("$(g_cli "$id")" status "$id" 2>/dev/null | awk '{print $2}')" = running ] || "$(g_cli "$id")" start "$id" 9>&- || true
-            done
+            # a kernel the rollback has removed (GRUB took no orders, see host_snap_rollback): without its modules there is no
+            # network bridge. /boot is the old one by now, so one more reboot starts a kernel that fits; never a third
+            if [ "$rb" != rolled ] && [ "$st" = none ] && [ ! -d "/lib/modules/$(uname -r)/kernel" ] && [ ! -e "$RB_AGAIN" ]; then
+                date -Is >"$RB_AGAIN"; log "rolled back, but running $(uname -r), which has no modules any more: rebooting once more"
+                KEEP_CLUSTER_LOCK=1; sleep 5; systemctl reboot; exit 0
+            fi
+            rm -f "$RB_AGAIN"
+            [ -n "$esp" ] && [ -r "$esp/$ESP_NOTE" ] && { conf_load marker "$esp/$ESP_NOTE" || true; rm -f "$esp/$ESP_NOTE"; }
+            if [ -n "$esp" ] && [ -s "$esp/$ESP_LOG" ]; then
+                evd="$PP_STATE_DIR/evidence/host-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$evd" && mv "$esp/$ESP_LOG" "$evd/failed-boot.log" || evd=""
+            fi
+            # shellcheck disable=SC2086  # a list of IDs
+            guests_start $RUNNING_BEFORE
+            [ -z "$GS_BAD" ] || merged+="${merged:+$'\n'}Guests that ran before the update and don't start now: $GS_BAD"
             date -Is | tr -d '\n' >"$HOLD"; printf ' rolled back: %s\n' "$REASON" >>"$HOLD"
             rm -f "$SNAPINFO" "$PP_STATE_DIR/esp-backup.tar"
             log "POSTBOOT rolled back ($REASON); host updates on hold"
@@ -907,7 +964,7 @@ if [ "$POST_BOOT" = 1 ]; then
                 exit 0
             fi
             notify "$PT host: rolled back to the pre-update state" high rotating_light \
-                "The check after the update failed: $REASON"$'\n'"The root filesystem is back to $SNAP_CREATED; running kernel $(uname -r). ${merged:-}"$'\n'"${evd:+Log of the failed boot: $evd/failed-boot.log}"$'\n'"Host updates are ON HOLD until you look at it: pve-patchpilot host --release-hold"
+                "$(rb_why "$REASON")"$'\n'"The root filesystem is back to $SNAP_CREATED; running kernel $(uname -r). ${merged:-}"$'\n'"${evd:+Log of the failed boot: $evd/failed-boot.log}"$'\n'"Host updates are ON HOLD until you look at it: pve-patchpilot host --release-hold"
             exit 0
         fi
         if [ -e "$HOLD" ]; then   # e.g. a failed full-upgrade already kept the snapshot and said why
@@ -945,7 +1002,7 @@ export DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none
 
 started=$(date +%FT%T%z)
 log "pve-patchpilot host start: dry_run=$DRY_RUN $(product_version)"
-FAILED_PRE=$(host_failed_units | paste -sd' ')
+FAILED_PRE=$(host_failed_known | paste -sd' ')
 DOWN_PRE=$(services_down | paste -sd' ')
 ping_send "$PING_URL_HOST" start "pve-patchpilot host started"
 # apt_lists -> apt-get update, up to 3 times a minute apart (the next host run is a week away). rc 0: every list is fresh;
@@ -960,6 +1017,17 @@ apt_lists() {
         [ "$try" = 3 ] || { log "package lists not refreshed: ${LISTS_WHY:-apt-get exited $rc}; trying again in a minute"; sleep "${APT_LISTS_PAUSE:-60}"; }
     done
     [ "$rc" = 0 ] && return 1; return 2
+}
+# apt_fetch -> the updates downloaded, nothing installed yet; up to 3 times a minute apart; rc 1: FETCH_WHY. A step of its
+# own: when it fails nothing has changed, so there is no root snapshot to keep and no reason to put host updates on hold
+apt_fetch() {
+    local try out
+    for try in 1 2 3; do
+        out=$(apt-get "${APT_OPTS[@]}" -d full-upgrade 2>&1 >/dev/null) && return 0
+        FETCH_WHY=$(grep '^E: ' <<<"$out" | cut -c4- | short_error)
+        [ "$try" = 3 ] || { log "updates not downloaded: ${FETCH_WHY:-apt-get failed}; trying again in a minute"; sleep "${APT_LISTS_PAUSE:-60}"; apt-get -qq update >/dev/null 2>&1; }
+    done
+    return 1
 }
 apt_lists; case $? in
     1) stale=1; body+="Updates may be missing: the package lists could not all be refreshed (3 tries): $LISTS_WHY"$'\n'"Look again by hand: pve-patchpilot host --dry-run"$'\n' ;;
@@ -985,6 +1053,9 @@ if [ -n "$guard" ]; then
 elif [ "$npk" -gt 0 ]; then
     if [ "$DRY_RUN" = 1 ]; then
         body+="would full-upgrade $npk package(s) ($nsec security): $(tr '\n' ' ' <<<"$pkgs")"$'\n'
+    elif ! apt_fetch; then
+        unfetched=1; log "updates not downloaded: ${FETCH_WHY:-apt-get failed}; nothing was installed"
+        body+="$npk package(s) ($nsec security) NOT installed: they could not be downloaded (3 tries): ${FETCH_WHY:-see the log}"$'\n'"Nothing was changed. The next run tries again; by hand: pve-patchpilot host"$'\n'
     else
         snapped=0; host_snap_create && snapped=1
         if out=$(apt-get "${APT_OPTS[@]}" full-upgrade 2>&1); then
@@ -1044,25 +1115,26 @@ fi
 
 # ---------- summary + reboot ----------
 if [ $rc -ne 0 ]; then title="$PT host: update FAILED"; prio=high; tags=rotating_light
+elif [ "${unfetched:-0}" = 1 ]; then title="$PT host: $npk package(s) could not be downloaded"; prio=default; tags=warning
 elif [ "$npk" -gt 0 ]; then title="$PT host: $npk package(s) $([ "$DRY_RUN" = 1 ] && echo pending || echo upgraded)"; prio=default; tags=package; fi
 if [ "$stale" = 1 ] && [ "$rc" = 0 ]; then   # nothing found is not the same as nothing there
     prio=default; tags=warning
     if [ "$npk" -gt 0 ]; then title+=", more may be missing"; else title="$PT host: could not look for updates"; fi
 fi
 
-do_reboot=0
+do_reboot=0; later=""   # later: goes into the title, which is all the weekly digest keeps
 if [ "$need_reboot" = 1 ]; then
     if [ "$rc" -ne 0 ]; then body+="reboot needed ($why) but SKIPPED because the update failed"$'\n'
-    elif [ "$HOST_REBOOT" != 1 ]; then body+="reboot needed ($why); HOST_REBOOT=0, reboot manually"$'\n'; by_hand=1
+    elif [ "$HOST_REBOOT" != 1 ]; then body+="reboot needed ($why); HOST_REBOOT=0, reboot manually"$'\n'; by_hand=1; later=", reboot needed (by hand)"
     elif root_unlock_prompt; then
         body+="reboot needed ($why), NOT done: $UNLOCK_WHY, so an automatic reboot would wait there. Reboot by hand when you can type it (ROOT_UNLOCK_UNATTENDED=1 if it unlocks by itself)"$'\n'
         [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback"$'\n'
-        [ "$prio" = low ] && prio=default; by_hand=1
+        [ "$prio" = low ] && prio=default; by_hand=1; later=", reboot needed (by hand)"
     elif ! busy_wait; then
-        body+="reboot needed ($why) but $(host_busy | sed 's/^$/something/') was still running after ${REBOOT_BUSY_WAIT_MIN:-60} min; deferred to next run"$'\n'
+        body+="reboot needed ($why) but $(host_busy | sed 's/^$/something/') was still running after ${REBOOT_BUSY_WAIT_MIN:-60} min; deferred to next run"$'\n'; later=", reboot postponed"
         [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback (the kernel trial still applies)"$'\n'
     elif is_cluster_node && ! cluster_reboot_check; then
-        body+="reboot needed ($why) but deferred to the next run: $CLUSTER_WHY"$'\n'
+        body+="reboot needed ($why) but deferred to the next run: $CLUSTER_WHY"$'\n'; later=", reboot postponed"
         [ "${snapped:-0}" = 1 ] && body+="the root snapshot is dropped: that reboot will have no root rollback (the kernel trial still applies)"$'\n'
         [ "$prio" = low ] && prio=default
     else
@@ -1074,13 +1146,14 @@ if [ "$need_reboot" = 1 ]; then
         [ -n "$noboot" ] && body+="running without onboot (post-boot will start them): $noboot"$'\n'
     fi
 fi
-[ "$do_reboot" = 1 ] && title+=", rebooting"
+[ "$do_reboot" = 1 ] && later=", rebooting"
+title+=$later
 [ "$DRY_RUN" = 1 ] && title="[dry-run] $title"
 log "SUMMARY $title"
 if [ "$prio" != low ] || [ "$NOTIFY_ON_NOOP" = 1 ] || [ "$do_reboot" = 1 ]; then notify_or_digest "$title" "$prio" "$tags" "${body:-nothing to do}"; fi
 if [ "$DRY_RUN" != 1 ]; then
     res=$(mktemp); printf 'host=%s status=%s pkgs=%s sec=%s reboot=%s kernel_running=%s kernel_newest=%s\n' \
-        "$NODE" "$([ $rc -eq 0 ] && echo ok || echo failed)" "$npk" "$nsec" "$do_reboot" "$running_k" "$target_k" >"$res"
+        "$NODE" "$([ $rc -eq 0 ] && echo ok || echo failed)" "$npk" "$nsec" "$do_reboot" "$running_k" "${pinned:-$newest_k}" >"$res"
     status_json "$PP_STATE_DIR/last-run-host.json" host "$started" "$res" /dev/null || log "WARN: could not write status json"
     metrics_write host "$res"
     rm -f "$res"
