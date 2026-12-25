@@ -43,6 +43,25 @@ services_down() { local s; for s in $(product_info services); do systemctl is-ac
 services_lost() {
     local s; for s in ${2-$(services_down)}; do [[ " $1 " == *" $s "* ]] || echo "$s"; done
 }
+# services_settle DOWN-BEFORE -> services_down (one line) once every service that ran before the reboot runs again; waits
+# up to 3 minutes for that: on a slow machine some are still starting when the check after boot looks
+services_settle() {
+    local n down
+    for ((n = 0; ; n++)); do
+        down=$(services_down | paste -sd' ')
+        { [ -z "$(services_lost "$1" "$down")" ] || [ "$n" -ge 18 ]; } && break
+        sleep "${SERVICES_PAUSE:-10}"
+    done
+    printf '%s' "$down"
+}
+# boot_failures < journal lines in JSON -> the units that ended up failed within 15 minutes after the boot   (pure, unit-tested)
+boot_failures() {
+    python3 -I -c 'import json, sys
+for l in sys.stdin:
+    try: d = json.loads(l); u, t = d["UNIT"], int(d["__MONOTONIC_TIMESTAMP"])
+    except (ValueError, KeyError, TypeError): continue
+    if t < 900 * 10**6: print(u)' | sort -u
+}
 # product_version -> "pve-manager 9.3.1" (the product's main package and its installed version)
 product_version() { local p; p=$(product_info pkg); [ -n "$p" ] && printf '%s %s' "$p" "$(dpkg-query -W -f '${Version}' "$p" 2>/dev/null)"; }
 # product_major -> the installed major version (9 for PVE 9.x, 4 for PBS 4.x)
@@ -462,6 +481,7 @@ root_unlock_prompt() {
     UNLOCK_WHY=""
     [ "${ROOT_UNLOCK_UNATTENDED:-0}" = 1 ] && return 1
     read -r src fs < <(findmnt -n -o SOURCE,FSTYPE / 2>/dev/null)
+    src=${src%%\[*}   # btrfs: /dev/mapper/NAME[/@SUBVOLUME]
     if [ "$fs" = zfs ]; then
         er=$(zfs get -H -o value encryptionroot "$src" 2>/dev/null)
         [ -n "$er" ] && [ "$er" != - ] || return 1
@@ -590,7 +610,7 @@ fams = [("last_run_timestamp_seconds", "End of the last run."),
         ("guest_status", "1 for the guest's last result."),
         ("guest_pending_updates", "Package updates found (pending, or installed by this run)."),
         ("guest_security_updates", "Security updates among them."),
-        ("guest_last_success_timestamp_seconds", "When the guest last ended updated or ok (alert on its age)."),
+        ("guest_last_success_timestamp_seconds", "When the guest last ended updated or ok, with no updates missing (alert on its age)."),
         ("host_status", "1 for the host run's last result."),
         ("host_pending_updates", "Host package updates found by the last host run."),
         ("host_security_updates", "Security updates among them."),
@@ -603,18 +623,19 @@ lines["run_guests"] += [f'{P}run_guests{{run="{esc(run)}",status="{esc(s)}"}} {n
 lines["guest_status"] += [f'{P}guest_status{{id="{g}",kind="{k}",name="{esc(kv.get("name", ""))}",status="{esc(kv.get("status", "?"))}"}} 1' for g, k, kv in rows]
 for fam, key in (("guest_pending_updates", "pkgs"), ("guest_security_updates", "sec")):
     lines[fam] += [f'{P}{fam}{{id="{g}",name="{esc(kv.get("name", ""))}"}} {kv[key]}' for g, _, kv in rows if kv.get(key, "").isdigit()]
-OK = ("updated", "ok")
+# a guest that could not look for its updates (or download them) ends "ok" too, but that is no success
+good = lambda kv: kv.get("status") in ("updated", "ok") and not kv.get("os", "").startswith("updates may be missing")
 lines["guest_last_success_timestamp_seconds"] += [f'{P}guest_last_success_timestamp_seconds{{id="{g}",name="{esc(kv.get("name", ""))}"}} {now}'
-                                                  for g, _, kv in rows if kv.get("status") in OK]
+                                                  for g, _, kv in rows if good(kv)]
 for kv in hosts:
     h = esc(kv["host"])
     lines["host_status"].append(f'{P}host_status{{host="{h}",status="{esc(kv.get("status", "?"))}"}} 1')
     for fam, key in (("host_pending_updates", "pkgs"), ("host_security_updates", "sec")):
         if kv.get(key, "").isdigit(): lines[fam].append(f'{P}{fam}{{host="{h}"}} {kv[key]}')
-    if kv.get("kernel_running") and kv.get("kernel_newest"):
+    if kv.get("kernel_running") and kv.get("kernel_newest"):   # (kernel_newest: the newest installed, or the pinned one)
         lines["host_kernel_outdated"].append(f'{P}host_kernel_outdated{{host="{h}"}} {int(kv["kernel_running"] != kv["kernel_newest"])}')
 ids = {g for g, _, _ in rows}
-succeeded = {g for g, _, kv in rows if kv.get("status") in OK}
+succeeded = {g for g, _, kv in rows if good(kv)}
 if prev and os.path.exists(prev):
     for l in open(prev):
         m = re.match(r"^" + P + r"([a-z_]+)\{(.*)\} (\S+)$", l.strip())
@@ -733,6 +754,13 @@ grub_entry_id() {
         /^submenu / { if (match($0, /\$menuentry_id_option '"'"'[^'"'"']+'"'"'/)) { sub_id = substr($0, RSTART + 22, RLENGTH - 23) } }
         /^[ \t]*menuentry / && index($0, "with Linux " k "'"'"'") && $0 !~ /recovery mode/ {
             if (match($0, /\$menuentry_id_option '"'"'[^'"'"']+'"'"'/)) { id = substr($0, RSTART + 22, RLENGTH - 23); print (sub_id != "" ? sub_id ">" : "") id; exit } }'
+}
+# grub_next_boot KERNEL -> rc 0 if GRUB's next boot runs KERNEL (grub-reboot: next_entry in grubenv)   (unit-tested)
+grub_next_boot() {
+    local id d=${PP_GRUB_DIR:-/boot/grub}
+    id=$(grub_entry_id "$1" 2>/dev/null <"$d/grub.cfg") && [ -n "$id" ] || return 1
+    grub-reboot "$id" >/dev/null 2>&1 || return 1
+    [ "$(grub-editenv "$d/grubenv" list 2>/dev/null | sed -n 's/^next_entry=//p')" = "$id" ]
 }
 # trial_cmdline < /proc/cmdline -> load options for the trial entry: same kernel arguments without BOOT_IMAGE,
 # plus panic=30 (a kernel that panics reboots, and the firmware then boots normally) and the ESP initrd   (pure, unit-tested)

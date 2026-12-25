@@ -13,6 +13,8 @@
 #            `rollback` command, retention, `status`
 #   bisect : a local package whose new version quietly stops a service, among ~96 real Debian updates: the search
 #            must find exactly it, hold it, apply all the others, quarantine it, and hold it on the next run too
+#   sources: a package source that is gone doesn't stop the updates of the others; a package that can't be downloaded is
+#            reported: nothing installed, no rollback, no restart, no search for a culprit; the next run installs it
 #   rehearse: REHEARSE=1: an update whose package hook quietly stops a service must fail on the offline clone and
 #            leave the real guest untouched; without the hook the rehearsal passes and the real guest is updated
 #   release: Debian 12 -> 13 via `release-upgrade`: a rehearsal that breaks a service leaves the guest on 12; a
@@ -73,7 +75,7 @@ IMGDIR=${E2E_IMAGE_DIR:-/var/lib/vz/pp-e2e-img}
 IMGURL=${E2E_VM_IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/latest}
 IMGNAME=debian-13-genericcloud-amd64.qcow2
 NOTES="pve-patchpilot "
-KEEP=0 KEEP_TMPL=0 ONLY="debian,hooks,bisect,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman,quadlet,pbs"
+KEEP=0 KEEP_TMPL=0 ONLY="debian,hooks,bisect,sources,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman,quadlet,pbs"
 PBSTORE=${E2E_PBS_STORAGE:-}
 while [ $# -gt 0 ]; do
     case $1 in
@@ -204,6 +206,7 @@ run() { # ID ARGS... -> runs `pp guests --guest ID ARGS`, sets RES (the RESULT l
 }
 field() { grep -oE "(^| )$2=(\"[^\"]*\"|[^ ]*)" <<<"$1" | head -n 1 | sed -E "s/^ ?$2=//; s/^\"//; s/\"\$//"; }
 status_of() { pct status "$1" 2>/dev/null | awk '{print $2}'; }
+notes() { pvesh get "/nodes/$(hostname)/lxc/$1/config" --output-format json | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("description",""))'; }
 pkgsum() { pct exec "$1" -- sh -c 'if command -v dpkg-query >/dev/null; then dpkg-query -W -f "\${Package} \${Version}\n"
     elif command -v rpm >/dev/null; then rpm -qa; else apk info -v 2>/dev/null; fi | sort | md5sum' | cut -c1-12; }
 snaps() { pct listsnapshot "$1" 2>/dev/null | grep -oE 'patchpilot-[0-9]{8}-[0-9]{4}(-[0-9]+)?' | sort -u | wc -l; }
@@ -294,7 +297,6 @@ if want debian; then
         ok  "no failed state kept ($STYPE: rollback needs the newest snapshot)" "" "$(field "$RES" failstate)"
     fi
     ok  "tag patchpilot-failed set"               "1" "$(pct config "$D" | grep -c '^tags:.*patchpilot-failed')"
-    notes() { pvesh get "/nodes/$(hostname)/lxc/$1/config" --output-format json | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("description",""))'; }
     okm "Notes: own text kept, status block added" "^my own notes about this guest.*pve-patchpilot.*rolled back" "$(notes "$D" | tr '\n' ' ')"
     att=$(ntfy_att)
     okm "notification: high, ROLLED BACK, details.txt attached" '^high\|.*1 ROLLED BACK.*\|details\.txt$' "$([ -n "$att" ] && ntfy_meta "$att")"
@@ -465,6 +467,49 @@ echo "deb [trusted=yes] file:/opt/pp-repo ./" >/etc/apt/sources.list.d/pp-e2e.li
     ok  "next run: bad package still 1.0"          "1.0" "$(pct exec "$B" -- dpkg-query -W -f '${Version}' pp-e2e-bad)"
     pp quarantine release pp-e2e-bad >/dev/null
     ok  "quarantine release"                       "1" "$(pp quarantine | grep -c 'nothing quarantined')"
+fi
+
+if want sources; then
+    G=$((BASE + 18))
+    say "sources: CT $G (a package source that is gone; a package that can't be downloaded)"
+    mkct "$G" 'debian-13-standard' pp-e2e-sources
+    # only our own two sources, so that exactly one update is pending: /opt/pp-repo (good) and /opt/pp-gone (does not exist)
+    pct exec "$G" -- bash -c '
+set -e
+mk() { # name version
+    d=$(mktemp -d); mkdir -p "$d/DEBIAN"
+    printf "Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: e2e <e2e@localhost>\nDescription: pve-patchpilot e2e test package\n" "$1" "$2" >"$d/DEBIAN/control"
+    dpkg-deb --build --root-owner-group "$d" "/root/$1_$2.deb" >/dev/null; rm -rf "$d"
+}
+mk pp-e2e-good 1.0; mk pp-e2e-good 2.0; mk pp-e2e-good 3.0
+dpkg -i /root/pp-e2e-good_1.0.deb >/dev/null
+mkdir -p /opt/pp-repo /root/apt-off; mv /root/pp-e2e-good_2.0.deb /opt/pp-repo/
+cat >/root/idx <<"X"
+cd /opt/pp-repo; for f in *.deb; do dpkg-deb -f "$f"; echo "Filename: ./$f"; echo "Size: $(stat -c %s "$f")"; echo "SHA256: $(sha256sum "$f" | cut -d" " -f1)"; echo; done >Packages
+X
+sh /root/idx
+for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do [ -e "$f" ] && mv "$f" /root/apt-off/; done
+echo "deb [trusted=yes] file:/opt/pp-repo ./" >/etc/apt/sources.list.d/pp-e2e.list
+echo "deb [trusted=yes] file:/opt/pp-gone ./" >/etc/apt/sources.list.d/pp-gone.list
+touch /run/pp-e2e-same-boot'
+    good() { pct exec "$G" -- dpkg-query -W -f '${Version}' pp-e2e-good; }
+    same_boot() { pct exec "$G" -- sh -c '[ -e /run/pp-e2e-same-boot ] && echo yes || echo no'; }   # /run is empty after a restart
+    ok  "apt-get update fails for the source that is gone" "100" "$(pct exec "$G" -- sh -c 'apt-get -qq update >/dev/null 2>&1; echo $?')"
+    run "$G"
+    ok  "gone source: the update from the other one is installed" "updated|2.0" "$(field "$RES" status)|$(good)"
+    okm "gone source: said that updates may be missing"  "^updates may be missing: its package lists could not all be refreshed: " "$(field "$RES" os)"
+    ok  "gone source: not rolled back, not restarted, no search for a culprit" "yes|0" "$(same_boot)|$(grep -cE 'bisect|ROLLBACK|rolling back' "$LOGF")"
+    # the list has version 3.0, its file can't be fetched (a mirror in the middle of its update, a connection that broke off)
+    pct exec "$G" -- sh -c 'rm /etc/apt/sources.list.d/pp-gone.list; mv /root/pp-e2e-good_3.0.deb /opt/pp-repo/; sh /root/idx; mv /opt/pp-repo/pp-e2e-good_3.0.deb /root/'
+    run "$G"
+    ok  "failed download: nothing installed, no failure" "ok|0|2.0" "$(field "$RES" status)|$(field "$RES" pkgs)|$(good)"
+    okm "failed download: said, with the reason"   "^updates may be missing: 1 package.s. could not be downloaded, nothing was installed: Failed to fetch file:" "$(field "$RES" os)"
+    ok  "failed download: not rolled back, not restarted, no search for a culprit" "yes|0" "$(same_boot)|$(grep -cE 'bisect|ROLLBACK|rolling back' "$LOGF")"
+    ok  "failed download: no failed tag"           "0" "$(pct config "$G" | grep -c '^tags:.*patchpilot-failed')"
+    okm "failed download: the Notes don't say up to date" "updates may be missing" "$(notes "$G" | tr '\n' ' ')"
+    pct exec "$G" -- mv /root/pp-e2e-good_3.0.deb /opt/pp-repo/
+    run "$G"
+    ok  "the next run installs it"                 "updated|3.0|" "$(field "$RES" status)|$(good)|$(field "$RES" os)"
 fi
 
 if want rehearse; then
