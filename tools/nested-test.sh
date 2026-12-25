@@ -11,8 +11,8 @@
 #                                    hostrun: a real `pve-patchpilot host` (no reboot), doctor without ✗, a test mail on
 #                                    Backup Server / Mail Gateway hosts. Guest suites are skipped on those.
 #                                    hostupdate[:PARTS]: host runs with real packages and a new kernel to install: one that
-#                                    fails halfway, one that breaks a service (rolled back), a good one. Parts and
-#                                    details: tools/nested-hostupdate.sh
+#                                    fails halfway, ones that break a service or the network (rolled back), a good
+#                                    one. Parts and details: tools/nested-hostupdate.sh
 #                                    enc: (ZFS hosts) a running container on an encrypted dataset whose key is not
 #                                    loaded after a reboot: the root snapshot self-test must still pass (not roll back),
 #                                    the guest run skips it, doctor names the dataset

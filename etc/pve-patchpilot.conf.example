@@ -104,6 +104,8 @@ HOST_SNAP_MAX_GB=16         # size: min(this, VG free - 1 GB); it only holds the
 #  'cmd:systemctl is-active --quiet smbd'   # runs on the host as root; exit code 0 = fine
 #)
 HOST_CHECK_WAIT=180         # seconds a failing one gets to recover after the reboot
+HOST_NET_WAIT=600           # a router that answered before a host update must answer again within so many seconds after its
+                            # reboot, or the host is rolled back; 0 = no network check
 HOST_ROLLBACK=1             # failed check after the reboot: merge the snapshot back, reboot, hold host updates
 KERNEL_TRIAL=1              # UEFI, after `pve-patchpilot host --setup-kernel-trial`: boot a new kernel once first (GRUB or systemd-boot)
 

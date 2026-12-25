@@ -135,13 +135,18 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   and notifies you. It gives a slow start time: up to 3 minutes for the Proxmox services, and 5 for a guest whose storage
   comes from another guest that is still booting. A unit that was failed before the update, or that failed at the previous
   boot too (a network drive whose server starts later, say), is listed but is no reason to roll back.
+- **The network after a host update.** A new kernel can give the network card another name, or its driver can fail. The
+  host and its guests start all the same, but nobody can reach the host any more. So before an update the default router is
+  asked for an answer (its hardware address: one that ignores pings counts too). If it gave one, it must do so again after
+  the reboot, within 10 minutes (`HOST_NET_WAIT`); otherwise the check after boot has failed. After the rollback it is
+  asked once more, and the message says whether the network is back or the update was not the cause.
 - **Host root snapshot** (`HOST_ROOT_SNAPSHOT=1`, root on a linear LVM volume, as on a default PVE install, with free
   space in its volume group; `/boot` not a separate partition, and no EFI partitions managed by `proxmox-boot-tool`: a
   rollback of `/` would leave the new kernel there without its modules; for the same reason `/usr`, `/etc` and `/var` not
   on file systems of their own: the new programs or apt's list of installed versions would stay behind there): before the
   upgrade, `/` is snapshotted (`pve/pp-root-snap`, min(16 GB, free - 1 GB)) and the EFI partition is backed up. No reboot
   needed: the snapshot is dropped right after the upgrade. Reboot: the check after boot (kernel, PVE services, guests
-  started, *new* failed units, your own `HOST_CHECKS`) decides:
+  started, *new* failed units, the network, your own `HOST_CHECKS`) decides:
   - fine: the snapshot is dropped;
   - failed (`HOST_ROLLBACK=1`): the EFI partition is restored, the failed boot's journal is saved to the EFI partition,
     the snapshot is merged back and the host reboots into its pre-update state. Then host updates are **on hold**

@@ -417,6 +417,54 @@ eq "hc_one cmd: exit code; refused when others can write the config, or it isn't
    "$(hcp 600 0 'cmd:true')|$(hcp 644 0 'cmd:exit 3')|$(hcp 664 0 'cmd:true')|$(hcp 600 1000 'cmd:true')"
 eq "hc_one mount: a mount, a plain folder, nothing there; unknown kind" "pass|fail|fail|fail (unknown kind (mount)" \
    "$(hcp 600 0 mount:/proc)|$(hcp 600 0 mount:/etc)|$(hcp 600 0 mount:/nonexistent)|$(hcp 600 0 guest:x)"
+. "$LIB/hostnet.sh"
+NF=$(mktemp -d); mkdir -p "$NF"/{enp1s0,enp2s0}/device "$NF"/{vmbr0,vmbr1,vmbr0.10,bond0,veth100i0}   # a fake /sys/class/net
+echo 1 >"$NF/enp1s0/carrier"; echo 0 >"$NF/enp2s0/carrier"; echo 1 >"$NF/veth100i0/carrier"
+ln -s ../enp1s0 "$NF/vmbr0/lower_enp1s0"; ln -s ../veth100i0 "$NF/vmbr0/lower_veth100i0"; ln -s ../vmbr0 "$NF/vmbr0.10/lower_vmbr0"
+ln -s ../enp1s0 "$NF/bond0/lower_enp1s0"; ln -s ../enp2s0 "$NF/bond0/lower_enp2s0"; ln -s ../veth100i0 "$NF/vmbr1/lower_veth100i0"
+R="default via 192.0.2.1 dev vmbr0 proto kernel onlink "
+# net_t COMMAND...: with the default routes R4 and R6, and UP = the routers that answer (from the LATE-th question on)
+net_t() { ( NET_SYS=${SYS:-$NF} NET_PAUSE=0 asked=0; ping() { return 1; }
+    ip() { case "$*" in "-4 -o route show default") printf '%s' "${R4:-}" ;; "-6 -o route show default") printf '%s' "${R6:-}" ;;
+        "neigh replace "*) asked=$((asked + 1)); echo "$asked" >"$NF/.asked" ;;
+        "neigh show to "*) if [[ " ${UP:-} " == *" $4 "* ]] && [ "$(cat "$NF/.asked" 2>/dev/null || echo 0)" -ge "${LATE:-1}" ]; then echo "$4 dev $6 lladdr 02:00:00:00:00:01 ${NUD:-REACHABLE}"; else echo "$4 dev $6 FAILED"; fi ;; esac; }
+    rm -f "$NF/.asked"; "$@" ); }
+net_b() { net_before && echo "$NET_BEFORE" || echo "no: $NET_WHY"; }
+net_a() { net_after "$1" && echo fine || echo "lost: $NET_WHY"; }
+eq "net_routers: a plain route, one with two routers, the preferred of two, over IPv6, without a router, none" \
+   "192.0.2.1 vmbr0|192.0.2.1 vmbr0,192.0.2.2 vmbr1|192.0.2.1 vmbr0|fe80::1 vmbr0||" \
+   "$(R4=$R net_t net_routers 4)|$(R4=$'default proto static metric 100 \\\tnexthop via 192.0.2.1 dev vmbr0 weight 1 \\\tnexthop via 192.0.2.2 dev vmbr1 weight 1 ' net_t net_routers 4 | paste -sd,)|$(
+      R4=$R$'\n''default via 192.0.2.9 dev vmbr1 metric 50 ' net_t net_routers 4)|$(R4='default via inet6 fe80::1 dev vmbr0 ' net_t net_routers 4)|$(R4='default dev ppp0 scope link ' net_t net_routers 4)|$(net_t net_routers 4)"
+eq "net_cards: of a bridge (not its guests' ports), a VLAN, a bond with one dead link, itself, a bridge without a card" "enp1s0|enp1s0|enp1s0|enp1s0|" \
+   "$(net_t net_cards vmbr0)|$(net_t net_cards vmbr0.10)|$(net_t net_cards bond0 | paste -sd,)|$(net_t net_cards enp1s0)|$(net_t net_cards vmbr1)"
+eq "net_before: the router and the cards; IPv6 without an IPv4 route" "4 192.0.2.1 vmbr0 enp1s0 / enp1s0 enp2s0|6 fe80::1 vmbr0 enp1s0 / enp1s0 enp2s0" \
+   "$(R4=$R UP=192.0.2.1 net_t net_b)|$(R6="default via fe80::1 dev vmbr0 proto ra metric 1024 " UP=fe80::1 net_t net_b)"
+eq "net_before: nothing to compare with: no answer, no route, switched off" "no: no answer from the router 192.0.2.1 (vmbr0)|no: no default route|no: switched off (HOST_NET_WAIT=0)" \
+   "$(R4=$R net_t net_b)|$(net_t net_b)|$(HOST_NET_WAIT=0 R4=$R UP=192.0.2.1 net_t net_b)"
+eq "net_answers: an address set by hand is pinged, not believed" "no: no answer from the router 192.0.2.1 (vmbr0)" "$(R4=$R UP=192.0.2.1 NUD=PERMANENT net_t net_b)"
+B="4 192.0.2.1 vmbr0 enp1s0 / enp1s0 enp2s0"
+eq "net_after: the router answers; only later; it has another address now" "fine|fine|fine" \
+   "$(HOST_NET_WAIT=0 R4=$R UP=192.0.2.1 net_t net_a "$B")|$(HOST_NET_WAIT=60 LATE=35 R4=$R UP=192.0.2.1 net_t net_a "$B")|$(HOST_NET_WAIT=0 R4="default via 192.0.2.7 dev vmbr0 " UP=192.0.2.7 net_t net_a "$B")"
+eq "net_after: no answer; no route any more" "lost: no answer from the router 192.0.2.1 (vmbr0)|lost: no default route" "$(HOST_NET_WAIT=0 R4=$R net_t net_a "$B")|$(HOST_NET_WAIT=0 net_t net_a "$B")"
+G=$(mktemp -d); mkdir -p "$G"/enp1s0/device "$G/vmbr0"; echo 0 >"$G/enp1s0/carrier"; ln -s ../enp1s0 "$G/vmbr0/lower_enp1s0"
+eq "net_after: the router is a guest and answers, but the cable side is dead" "lost: no network card with a link under vmbr0, network card enp1s0 has no link" \
+   "$(SYS=$G HOST_NET_WAIT=0 R4=$R UP=192.0.2.1 net_t net_a "$B")"
+eq "net_after: no card had a link before: not asked for" "fine" "$(SYS=$G HOST_NET_WAIT=0 R4=$R UP=192.0.2.1 net_t net_a "4 192.0.2.1 vmbr0  / enp1s0")"
+rm -r "$G/enp1s0" "$G/vmbr0/lower_enp1s0"; mkdir -p "$G/enp9s0/device"
+W=$(SYS=$G HOST_NET_WAIT=0 R4=$R net_t net_a "$B"); W=${W#lost: }
+eq "net_after: the card has another name" "no answer from the router 192.0.2.1 (vmbr0), network card enp1s0 is gone, new network card: enp9s0" "$W"
+eq "the reason of a lost network survives the note on the EFI partition" "no network: $W" \
+   "$( ( eval "$(sed -n '/^kv() {/,/^}/p' "$LIB/host.sh")"; f=$(mktemp); kv "$f" "REASON=no network: $W"; conf_load marker "$f"; rm -f "$f"; printf %s "$REASON" ) )"
+net_v() { ( command() { [ "$2" = "$TOOL" ]; }; net_verdict "$1" "$B" ) | paste -sd'|'; }
+eq "net_verdict: works again after the rollback; the names can be pinned" \
+   "The router answers again: the update had broken the network.|The network card had another name after it. Pin the names before the next update: proxmox-network-interface-pinning generate" \
+   "$(TOOL=proxmox-network-interface-pinning HOST_NET_WAIT=0 R4=$R UP=192.0.2.1 net_t net_v "no network: $W")"
+eq "net_verdict: no other name: no advice about names; still no network: not the update" \
+   "The router answers again: the update had broken the network.|Still no network (no answer from the router 192.0.2.1 (vmbr0)), so the update may not be the cause: look at the router, the switch and the cable." \
+   "$(TOOL=pve-network-interface-pinning HOST_NET_WAIT=0 R4=$R UP=192.0.2.1 net_t net_v "no network: no default route")|$(TOOL="" HOST_NET_WAIT=0 R4=$R net_t net_v "no network: $W")"
+eq "check after a reboot: the network after the guests (the router can be one), before the admin's own checks" "guests_start net_after hc_after" \
+   "$(sed -n '/^        guests_start "/,/POSTBOOT bad/p' "$LIB/host.sh" | grep -oE 'guests_start "|net_after "|hc_after "' | tr -d ' "' | paste -sd' ')"
+rm -rf "$NF" "$G"; unset -f net_t net_b net_a net_v; unset R B W G
 eq "services_lost: down before the reboot too -> not counted; newly down -> counted" "|postfix|pmgproxy postfix" \
    "$(services_lost "pmgpolicy" "pmgpolicy" | paste -sd' ')|$(services_lost "pmgpolicy" "pmgpolicy postfix" | paste -sd' ')|$(services_lost "" "pmgproxy postfix" | paste -sd' ')"
 settle() { # DOWN-BEFORE N: pveproxy is still down at the first N looks -> what is left|number of looks
