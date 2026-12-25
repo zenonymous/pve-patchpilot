@@ -10,6 +10,7 @@
 #   - OS packages (CVE_LOOKUP=osv): which CVEs tonight's pending updates fix (OSV.dev, queried with source package names
 #     and versions only; nothing else about the host is sent), with the distribution's or the CVSS severity, and
 #     whether CISA lists them as actively exploited (KEV) -> high-priority notice.
+# Security repository check (SECURITY_REPO_CHECK=1): Debian/Ubuntu without their release's security repository.
 # End-of-life radar (EOL_RADAR=1): the guest's OS release and the runtimes found in it (Node.js, PostgreSQL also in
 #   containers, MariaDB, Redis, PHP, Docker Engine), and the host's Proxmox VE, against endoflife.date: end of life
 #   -> a notice (monthly), ending within 90 days -> a notice. `doctor` shows both.
@@ -210,5 +211,63 @@ radar_eol() {
                   notice "eolsoon:$GL$id:$prod:$cyc:$(date +%Y-%m)" "$GL$id $name: $what reaches end of life on $d ($left days): plan the move to a supported version (endoflife.date/$prod)" ;;
         esac
     done <<<"$lines"
+    return 0
+}
+
+# Security repository (SECURITY_REPO_CHECK=1): a Debian/Ubuntu guest without its release's security repository looks up to
+# date while it gets no security fixes. Printed: @@os ID CODENAME, @@conf SUITE (apt's configured package sources; asks
+# apt, so .list, deb822 and disabled entries are all read as apt reads them), @@have SUITE|CODENAME (package lists apt
+# holds). Neither command takes a lock, writes, or uses the network. No VERSION_ID (testing/sid): no @@os line.
+SECREPO_SH='. /etc/os-release 2>/dev/null
+case ${ID:-} in debian|ubuntu) ;; *) exit 0 ;; esac
+[ -n "${VERSION_ID:-}" ] && [ -n "${VERSION_CODENAME:-}" ] || exit 0
+u=$(apt-get --print-uris update 2>/dev/null) || exit 0
+echo "@@os $ID $VERSION_CODENAME"
+printf "%s\n" "$u" | sed -n "s|.*/dists/\(.*\)/[^/]*/binary-.*|@@conf \1|p" | sort -u
+apt-get indextargets --format "@@have \$(RELEASE)|\$(CODENAME)" "Created-By: Packages" 2>/dev/null | sort -u
+exit 0'
+# secrepo_state < SECREPO_SH output -> ok | unknown | missing ID CODENAME | other ID CODENAME SUITES | nolist ID CODENAME
+# (tab-separated)   (pure, unit-tested)
+secrepo_state() {
+    awk '
+        $1 == "@@os" { id = $2; cn = $3 }
+        $1 == "@@conf" { conf[$2] = 1; nc++ }
+        $1 == "@@have" { split($2, h, "|"); have[h[1]] = h[2]; nh++ }
+        function alias(s) { return s ~ /^(old)*stable(-security|\/updates)$/ }
+        END {
+            if (cn == "") { print "unknown"; exit }
+            for (s in conf) {
+                if (s !~ /(-security|\/updates)$/) continue
+                # "stable-security": which release that is, only the downloaded list tells
+                if (s == cn "-security" || s == cn "/updates" ||
+                    (alias(s) && (!(s in have) || have[s] == "" || have[s] == cn || have[s] == cn "-security"))) {
+                    if (nh > 0 && !(s in have)) nolist = 1; else good = 1
+                } else other = other (other == "" ? "" : " ") s
+            }
+            if (good) print "ok"
+            else if (nolist) printf "nolist\t%s\t%s\n", id, cn
+            else if (other != "") printf "other\t%s\t%s\t%s\n", id, cn, other
+            else printf "missing\t%s\t%s\n", id, cn
+        }'
+}
+# secrepo_check ID NAME [LINES] -> notice when the security repository is missing, for another release, or never
+# downloaded; sets SECREPO (result line). LINES: SECREPO_SH output (the host passes its own); default: run in the guest
+secrepo_check() {
+    local id=$1 name=$2 lines=${3:-} st os cn found line
+    SECREPO=""
+    [ "${SECURITY_REPO_CHECK:-1}" = 1 ] || return 0
+    [ $# -ge 3 ] || lines=$(gsh "$id" "$SECREPO_SH" 2>/dev/null)
+    IFS=$'\t' read -r st os cn found < <(secrepo_state <<<"$lines")
+    case $st in missing|other|nolist) ;; *) return 0 ;; esac
+    line="deb http://security.debian.org/debian-security $cn-security main"
+    [ "$os" = ubuntu ] && line="deb http://security.ubuntu.com/ubuntu $cn-security main universe"
+    case $st in
+        missing) SECREPO="no security repository for $cn"
+                 notice "secrepo:$GL$id:$st:$cn:$(date +%Y-%m)" "$GL$id $name: apt has no security repository for $cn, so this system gets no security fixes and only looks up to date. Add to its apt sources: $line" ;;
+        other)   SECREPO="security repository is for $found, not $cn"
+                 notice "secrepo:$GL$id:$st:$cn:$(date +%Y-%m)" "$GL$id $name: runs $cn, but its security repository is for another release ($found), so it gets no security fixes. Change its apt sources to: $line" ;;
+        nolist)  SECREPO="security repository for $cn not downloaded"
+                 notice "secrepo:$GL$id:$st:$cn:$(date +%Y-%m)" "$GL$id $name: the security repository for $cn is set up, but apt could not download its package list, so security fixes are missing. Look: apt-get update" ;;
+    esac
     return 0
 }

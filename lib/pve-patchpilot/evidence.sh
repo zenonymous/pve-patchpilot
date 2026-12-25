@@ -164,6 +164,7 @@ if kv.get("restarted"): out.append("- to load the updated code: " + kv["restarte
 if kv.get("fixes"): out.append("- security: this update fixes " + kv["fixes"])
 if kv.get("advisories"): out.append("- open security advisories: " + kv["advisories"])
 if kv.get("eol"): out.append("- end of life: " + kv["eol"])
+if kv.get("secrepo"): out.append("- no security fixes: " + kv["secrepo"])
 if kv.get("reason"): out.append("- reason: " + kv["reason"])
 if kv.get("detail"): out.append("- " + kv["detail"])
 if kv.get("failstate"): out.append("- broken state kept as `%s`: `pve-patchpilot inspect %s`" % (kv["failstate"], kv.get("ct") or kv.get("vm") or "ID"))

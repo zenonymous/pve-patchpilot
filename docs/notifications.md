@@ -31,6 +31,8 @@ Under the guest lines, things that are not failures but want a decision some day
   `pve-patchpilot approve ID` lets it go ahead (or the Approve button in ntfy).
 - **a held image or script change**: a new container image that doesn't fit its compose file, or a helper-script
   update with changes to review. Same: `held`, then `approve`.
+- **no security repository**: a Debian/Ubuntu guest or the host gets no security fixes, although it looks up to date.
+  Add the line from the notice to its apt sources, then run `apt-get update` there.
 - **end of life** of a guest's distribution or of the host's PVE/Debian release; **patch debt**: security updates that
   keep waiting on a guest that isn't being updated.
 - **an address moved** (a DHCP guest got a new IP) and **broken links** (a config points at an address that stopped

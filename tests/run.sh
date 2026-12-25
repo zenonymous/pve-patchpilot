@@ -910,6 +910,38 @@ RO=$( GL=CT; log() { :; }; notice() { printf 'N %s\n' "$1"; }; SECURITY_RADAR=1;
       radar_os 9 test apt-get; echo "FIXES=$FIXES"; rm -rf "$RADAR_DIR" )
 eq "radar_os: CVEs fixed tonight, severity counted, KEV hit noticed" \
    "N kev:CT9:CVE-2025-59375|FIXES=22 CVE(s) (1 high); actively exploited: CVE-2025-59375" "$(paste -sd'|' <<<"$RO")"
+# security repository check: @@conf = what apt is set up with, @@have = the package lists it holds
+sr() { printf '%s\n' "$@" | secrepo_state | tr '\t' ' '; }
+eq "secrepo: set up and downloaded -> ok" "ok" "$(sr '@@os debian trixie' '@@conf trixie' '@@conf trixie-security' '@@have trixie|trixie' '@@have trixie-security|trixie-security')"
+eq "secrepo: no security suite -> missing" "missing debian trixie" "$(sr '@@os debian trixie' '@@conf trixie' '@@conf trixie-updates' '@@have trixie|trixie')"
+eq "secrepo: no sources at all -> missing" "missing debian trixie" "$(sr '@@os debian trixie')"
+eq "secrepo: left at the old release after an upgrade -> other" "other debian trixie bookworm-security" \
+   "$(sr '@@os debian trixie' '@@conf trixie' '@@conf bookworm-security' '@@have trixie|trixie' '@@have bookworm-security|bookworm-security')"
+eq "secrepo: old one left next to the right one -> ok" "ok" "$(sr '@@os debian trixie' '@@conf bookworm-security' '@@conf trixie-security' '@@have trixie-security|trixie-security')"
+eq "secrepo: set up, but only the others were downloaded -> nolist" "nolist debian trixie" "$(sr '@@os debian trixie' '@@conf trixie' '@@conf trixie-security' '@@have trixie|trixie')"
+eq "secrepo: no lists at all (cleaned) -> not judged" "ok" "$(sr '@@os debian trixie' '@@conf trixie-security')"
+eq "secrepo: stable-security is this release -> ok" "ok" "$(sr '@@os debian trixie' '@@conf stable-security' '@@have stable-security|trixie-security')"
+eq "secrepo: stable-security has moved on -> other" "other debian bookworm stable-security" "$(sr '@@os debian bookworm' '@@conf stable-security' '@@have stable-security|trixie-security')"
+eq "secrepo: old naming buster/updates; Ubuntu" "ok|ok|missing ubuntu noble" \
+   "$(sr '@@os debian buster' '@@conf buster/updates' '@@have buster/updates|buster')|$(sr '@@os ubuntu noble' '@@conf noble-security' '@@have noble-security|noble')|$(sr '@@os ubuntu noble' '@@conf noble' '@@have noble|noble')"
+eq "secrepo: not Debian/Ubuntu, sid, no apt answer -> unknown" "unknown" "$(sr '')"
+SC=$( GL=CT; notice() { printf 'N %s|%s\n' "${1%:*}" "$2"; }; gsh() { printf '@@os debian bookworm\n@@conf bookworm\n@@have bookworm|bookworm\n'; }
+      secrepo_check 101 web; echo "S=$SECREPO"; SECURITY_REPO_CHECK=0; secrepo_check 101 web; echo "off S=$SECREPO"
+      SECURITY_REPO_CHECK=1; secrepo_check host pve ""; echo "host without an answer S=$SECREPO" )
+eq "secrepo_check: notice with the line to add; off; an empty answer for the host never asks a guest" \
+   "N secrepo:CT101:missing:bookworm|CT101 web: apt has no security repository for bookworm, so this system gets no security fixes and only looks up to date. Add to its apt sources: deb http://security.debian.org/debian-security bookworm-security main|S=no security repository for bookworm|off S=|host without an answer S=" \
+   "$(paste -sd'|' <<<"$SC")"
+# the real query against real apt, with its own sources and lists
+if command -v apt-get >/dev/null 2>&1; then
+    SD=$(mktemp -d); mkdir -p "$SD/lists/partial" "$SD/parts"
+    printf 'deb http://deb.debian.org/debian trixie main\ndeb-src http://security.debian.org/debian-security trixie-security main\n' >"$SD/l"
+    printf 'Types: deb\nURIs: http://security.debian.org/debian-security\nSuites: bookworm-security\nComponents: main contrib\n\nTypes: deb\nURIs: http://x.example\nSuites: off-security\nComponents: main\nEnabled: no\n' >"$SD/parts/a.sources"
+    printf 'Dir::Etc::SourceList "%s/l"; Dir::Etc::SourceParts "%s/parts"; Dir::State::lists "%s/lists";\n' "$SD" "$SD" "$SD" >"$SD/apt.conf"
+    printf 'ID=debian\nVERSION_ID=13\nVERSION_CODENAME=trixie\n' >"$SD/os"
+    eq "SECREPO_SH: apt's own reading of .list and deb822; deb-src and disabled entries don't count" "@@os debian trixie|@@conf bookworm-security|@@conf trixie" \
+       "$(APT_CONFIG=$SD/apt.conf sh -c "${SECREPO_SH/\/etc\/os-release/$SD/os}" | paste -sd'|')"
+    rm -rf "$SD"
+fi
 RT2=$( RUN_DIR=$(mktemp -d); DRY_RUN=1; log() { :; }; FIXES='3 CVE(s) (1 high)'; EOL='PostgreSQL 14: end of life since 2026-11-12'; ADVISORIES='Jellyfin 10.11.6: 2 critical'
        result "ct=102 name=beta status=updated pkgs=3"; cat "$RUN_DIR/results"; rm -rf "$RUN_DIR" )
 eq "result line carries fixes=, advisories=, eol=" 'ct=102 name=beta status=updated pkgs=3 fixes="3 CVE(s) (1 high)" advisories="Jellyfin 10.11.6: 2 critical" eol="PostgreSQL 14: end of life since 2026-11-12"' "$RT2"
