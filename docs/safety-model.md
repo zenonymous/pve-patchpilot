@@ -55,6 +55,10 @@ A guest is **skipped** (nothing changes) when:
   the baseline.
 
 ## Health check and rollback
+OS updates are downloaded first, in a step of their own (apt, dnf). If that fails (no connection, a server that no longer
+has the file, a full disk), nothing has been installed: the guest stays as it is and running, a notice says why, and the
+next run tries again. Only an update that began to install can fail and be rolled back.
+
 After updating, for up to `HEALTH_TIMEOUT` (180 s), then once more after `RETRY_WAIT` (60 s). It fails on:
 - a systemd unit that failed and wasn't failed before (OpenRC: a newly crashed service);
 - a Docker container that is not running or reports unhealthy (except `DOCKER_HEALTH_IGNORE`);
@@ -63,7 +67,8 @@ After updating, for up to `HEALTH_TIMEOUT` (180 s), then once more after `RETRY_
   updating, it records the guest's listening TCP ports, the running services that are enabled at boot (not services started
   on demand by a timer, a socket or D-Bus: those come and go, and a broken one shows up as a failed unit anyway), the running containers, and which reachable ports answer HTTP. A port that stopped listening, a
   service or container that stopped running, or a web port that now gives 5xx or no answer fails the check. New things
-  are fine. Exceptions: `FINGERPRINT_IGNORE="port:8080 svc:foo* ctr:bar"`.
+  are fine. Exceptions: `FINGERPRINT_IGNORE="port:8080 svc:foo* ctr:bar"`. Not counted: the helper container of a Podman
+  pod (`<pod ID>-infra`), which gets a new name each time the pod is created.
 - a **data check** (`CANARIES`) whose count dropped more than allowed, to zero, or can't be measured any more
   (measured last, once everything else passed).
 

@@ -610,7 +610,7 @@ fams = [("last_run_timestamp_seconds", "End of the last run."),
         ("guest_status", "1 for the guest's last result."),
         ("guest_pending_updates", "Package updates found (pending, or installed by this run)."),
         ("guest_security_updates", "Security updates among them."),
-        ("guest_last_success_timestamp_seconds", "When the guest last ended updated or ok (alert on its age)."),
+        ("guest_last_success_timestamp_seconds", "When the guest last ended updated or ok, with no updates missing (alert on its age)."),
         ("host_status", "1 for the host run's last result."),
         ("host_pending_updates", "Host package updates found by the last host run."),
         ("host_security_updates", "Security updates among them."),
@@ -623,9 +623,10 @@ lines["run_guests"] += [f'{P}run_guests{{run="{esc(run)}",status="{esc(s)}"}} {n
 lines["guest_status"] += [f'{P}guest_status{{id="{g}",kind="{k}",name="{esc(kv.get("name", ""))}",status="{esc(kv.get("status", "?"))}"}} 1' for g, k, kv in rows]
 for fam, key in (("guest_pending_updates", "pkgs"), ("guest_security_updates", "sec")):
     lines[fam] += [f'{P}{fam}{{id="{g}",name="{esc(kv.get("name", ""))}"}} {kv[key]}' for g, _, kv in rows if kv.get(key, "").isdigit()]
-OK = ("updated", "ok")
+# a guest that could not look for its updates (or download them) ends "ok" too, but that is no success
+good = lambda kv: kv.get("status") in ("updated", "ok") and not kv.get("os", "").startswith("updates may be missing")
 lines["guest_last_success_timestamp_seconds"] += [f'{P}guest_last_success_timestamp_seconds{{id="{g}",name="{esc(kv.get("name", ""))}"}} {now}'
-                                                  for g, _, kv in rows if kv.get("status") in OK]
+                                                  for g, _, kv in rows if good(kv)]
 for kv in hosts:
     h = esc(kv["host"])
     lines["host_status"].append(f'{P}host_status{{host="{h}",status="{esc(kv.get("status", "?"))}"}} 1')
@@ -634,7 +635,7 @@ for kv in hosts:
     if kv.get("kernel_running") and kv.get("kernel_newest"):   # (kernel_newest: the newest installed, or the pinned one)
         lines["host_kernel_outdated"].append(f'{P}host_kernel_outdated{{host="{h}"}} {int(kv["kernel_running"] != kv["kernel_newest"])}')
 ids = {g for g, _, _ in rows}
-succeeded = {g for g, _, kv in rows if kv.get("status") in OK}
+succeeded = {g for g, _, kv in rows if good(kv)}
 if prev and os.path.exists(prev):
     for l in open(prev):
         m = re.match(r"^" + P + r"([a-z_]+)\{(.*)\} (\S+)$", l.strip())
