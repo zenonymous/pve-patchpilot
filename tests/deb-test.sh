@@ -19,8 +19,8 @@ echo "== build"
 "$ROOT/tools/release.sh" "$V" --from-index --out "$T/d1" --skip-checks >"$T/b.log" 2>&1; eq "release build" 0 $?
 "$ROOT/tools/build-deb.sh" "$V" --dist "$T/d1" >>"$T/b.log" 2>&1; eq "deb build" 0 $?
 "$ROOT/tools/release.sh" "$V" --from-index --out "$T/d2" --skip-checks >/dev/null 2>&1
-"$ROOT/tools/build-deb.sh" "$V" --dist "$T/d2" >/dev/null 2>&1
-eq "reproducible: identical .deb" "$(sha256sum <"$DEB")" "$(sha256sum <"$T/d2/pve-patchpilot_${DV}_all.deb" 2>/dev/null)"
+(umask 0077; "$ROOT/tools/build-deb.sh" "$V" --dist "$T/d2" >/dev/null 2>&1)
+eq "reproducible: identical .deb, also under umask 0077" "$(sha256sum <"$DEB")" "$(sha256sum <"$T/d2/pve-patchpilot_${DV}_all.deb" 2>/dev/null)"
 eq "SHA256SUMS lists tarball, get.sh, .deb (and is correct)" "pve-patchpilot-$V.tar.gz get.sh pve-patchpilot_${DV}_all.deb|0" \
    "$(awk '{print $2}' "$T/d1/SHA256SUMS" | paste -sd' ')|$(cd "$T/d1" && sha256sum -c --quiet SHA256SUMS >/dev/null 2>&1; echo $?)"
 eq "control: name, version, arch, depends on PVE 9 or PBS 4 or PMG 9" "pve-patchpilot|$DV|all|1" \

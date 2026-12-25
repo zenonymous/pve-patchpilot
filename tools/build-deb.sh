@@ -11,6 +11,7 @@
 # Reproducible: same tarball, same .deb (fixed mtimes from the tarball, root:root, sorted, SOURCE_DATE_EPOCH).
 # Needs dpkg-deb (Debian/Ubuntu).
 set -euo pipefail
+umask 022   # the docs and generated files get their modes from it: the same .deb whatever the caller's umask is
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 VERSION="" DIST=""
