@@ -397,7 +397,7 @@ print(s[0]["name"] if s else "")')
 fi
 
 if want hooks; then
-    H=$((BASE + 18))
+    H=$((BASE + 23))
     say "hooks: CT $H (commands before and after an update)"
     mkct "$H" 'debian-13-standard' pp-e2e-hooks
     pct exec "$H" -- sh -c 'printf "[Service]\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n" >/etc/systemd/system/pp-e2e-app.service
