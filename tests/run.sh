@@ -343,6 +343,39 @@ eq "legacy curl ct/<app>.sh"                      "ct/uptimekuma.sh" "$(parse_up
 eq "UPDATE_SCRIPT_NAME wins over SCRIPT_SLUG"     "ct/b.sh" "$(printf 'export SCRIPT_SLUG="a"\nexport UPDATE_SCRIPT_NAME="b"\n' | parse_update_entrypoint)"
 eq "no entrypoint -> empty"                       ""        "$(parse_update_entrypoint </dev/null)"
 
+echo "== community script apps: what the script did, or why it did nothing"
+hs_t() { # version-after rc output [latest] [installed] -> "rc|changed|APP_LOG|notices"
+    ( RUN_DIR=$(mktemp -d); PP_STATE_DIR=$RUN_DIR; APP_LOG="" APP_CHANGED=0 GL=CT DRY_RUN=0 HELPER_REPO=o/app HELPER_VERSION_FILE="" HELPER_SOURCE=cooldown HELPER_REVIEW=0 APP_MAJOR_GUARD=1
+      echo "${5:-1.0.0}" >"$RUN_DIR/v"; A=$1 R=$2 O=$3 L=${4:-v1.1.0}
+      gh_latest_tag() { echo "$L"; }; helper_cooldown_urls() { echo "https://r/ProxmoxVE/pve000 https://r/core/core00"; }; helper_version() { cat "$RUN_DIR/v"; }
+      gsh() { case $2 in *"cat /usr/bin/update"*) echo 'export SCRIPT_SLUG="app"' ;; *) echo "$A" >"$RUN_DIR/v"; printf '%s\n' "$O"; return "$R" ;; esac; }
+      app_step 102 beta helper apply >/dev/null 2>&1; r=$?
+      printf '%s|%s|%s|%s' "$r" "$APP_CHANGED" "$APP_LOG" "$(sed 's/^- //' "$RUN_DIR/notices" 2>/dev/null)"; rm -rf "$RUN_DIR" )
+}
+HS_PIN=$'\r\033[K  \xe2\x9c\x94\xef\xb8\x8f  \033[1;92mNo update available: App (1.0.0) - update held back: each release is tested individually\033[m'
+HS_OS=$'\n  \xe2\x9c\x96\xef\xb8\x8f  \033[01;31mContainer OS debian 12 does not match the recommended debian 13 \xe2\x80\x94 skipping update.\033[m\n  \xe2\x9c\x96\xef\xb8\x8f  \033[01;31mUpgrade the container OS to debian 13 first, then run this update again\033[m\n'
+eq "helper app: updated"                         "0|1|helper: 1.0.0 -> 1.1.0; |"                       "$(hs_t 1.1.0 0 'Completed Successfully!')"
+eq "helper app: the script failed -> failed"     "1|0|helper update FAILED (rc=1, version 1.0.0); |"   "$(hs_t 1.0.0 1 'error')"
+eq "helper app: held back by the project -> no failure, nothing to decide" \
+   "0|0|helper: stays on 1.0.0, the community scripts hold v1.1.0 back; |"  "$(hs_t 1.0.0 0 "$HS_PIN")"
+eq "helper app: older OS than the script wants -> no failure, a notice with the way out" \
+   "0|0|helper: stays on 1.0.0, the community scripts did not install v1.1.0; |CT102 beta: o/app v1.1.0 is available, but the community scripts did not install it; it stays on 1.0.0. They said: Container OS debian 12 does not match the recommended debian 13 - skipping update. Upgrade the container OS to debian 13 first, then run this update again (pve-patchpilot release-upgrade 102 upgrades it, rehearsed first)" \
+   "$(hs_t 1.0.0 0 "$HS_OS")"
+eq "helper app: script gone -> nothing run, no failure" \
+   "2|0|helper: ct/app.sh not downloaded, nothing changed; |CT102 beta: o/app v1.1.0 is available, but ct/app.sh of the community scripts is not there (any more), so they can't install it. Nothing was changed. Look: https://community-scripts.org/scripts/app" \
+   "$(hs_t 1.0.0 90 $'curl: (22) The requested URL returned error: 404\npp-no-script')"
+eq "helper app: script not downloaded -> tried again next time" \
+   "2|0|CT102 beta: o/app v1.1.0 is available, but ct/app.sh of the community scripts could not be downloaded (network or GitHub). Nothing was changed; the next run tries again." \
+   "$(hs_t 1.0.0 90 $'curl: (28) Connection timed out\npp-no-script' | cut -d'|' -f1,2,4)"
+eq "helper app: the script's own exit 90 is a failure" "1|0" "$(hs_t 1.0.0 90 'unpacking failed' | cut -d'|' -f1-2)"
+eq "helper app: newer than the newest release -> current, script not run" "0|0|helper: 2.1.0 current; |" "$(hs_t 9.9 1 x v1.9.5 2.1.0)"
+eq "helper app: a beta gets the release"         "0|1|helper: 2.0.0-beta1 -> 2.0.0; |"                "$(hs_t 2.0.0 0 ok v2.0.0 2.0.0-beta1)"
+eq "ver_ge: same, newer, older, not comparable"  "0 0 1 1 1" "$(for v in "v1.2 1.2" "1.10.0 1.9.9" "1.9.9 1.10.0" "2.0.0-beta1 2.0.0" "2.0.0 abc"; do ver_ge $v; echo $?; done | paste -sd' ')"
+eq "helper_said: errors first"                   "Script disabled. Broken upstream"  "$(printf 'Checking\n  \xe2\x9c\x96\xef\xb8\x8f  Script disabled.\n  \xe2\x9c\x96\xef\xb8\x8f  Broken upstream\n  More info: x\n' | helper_said)"
+eq "helper_said: no error -> the last line"      "Nothing to do"   "$(printf 'Checking\r\n\n  Nothing to do  \r\n\n' | helper_said)"
+eq "helper_said: no output"                      "(nothing)"       "$(printf '\n' | helper_said)"
+eq "helper_said: long texts are cut"             "400"             "$(printf 'x%.0s' $(seq 900) | helper_said | tr -d '\n' | wc -c)"
+
 # shellcheck disable=SC1090
 . "$LIB/discover.sh"   # functions only
 D=$PP_FIXTURES/discover
