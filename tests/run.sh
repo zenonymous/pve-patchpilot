@@ -2248,6 +2248,13 @@ eq "app_step: compose app on podman-compose -> skipped with a notice, rc 2" "2|c
    "$( (RUN_DIR=$(mktemp -d); log() { :; }; GL=CT; COMPOSE_ENGINE_ID=""; gsh() { echo 'podman podman-compose no-socket'; }; notify_due() { return 0; }
         APP_LOG=""; app_step 102 beta compose:/opt/app apply; r=$?; echo "$r|$APP_LOG|$(grep -c 'install docker-compose' "$RUN_DIR/notices")"; rm -rf "$RUN_DIR") )"
 
+if [ -r "$HERE/e2e.sh" ]; then
+    echo "== e2e.sh: its scenarios"
+    # two branches that each add a scenario take the same free number; merged, the second one finds its container there
+    eq "e2e: every scenario has container numbers of its own" "" "$(grep -oE 'BASE \+ [0-9]+' "$HERE/e2e.sh" | sort | uniq -d | paste -sd,)"
+    eq "e2e: ...and the numbers were found"  "1" "$([ "$(grep -cE 'BASE \+ [0-9]+' "$HERE/e2e.sh")" -gt 15 ] && echo 1)"
+fi
+
 echo "== nested tests: when the internet connection drops (tools/nested-net.sh, e2e.sh)"
 if [ -r "$HERE/../tools/nested-net.sh" ] && [ -r "$HERE/e2e.sh" ]; then
     NN=$(mktemp -d)
