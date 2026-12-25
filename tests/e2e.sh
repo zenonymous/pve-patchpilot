@@ -47,7 +47,7 @@
 #            replaced is restarted (RESTART_OUTDATED)
 #   scripts: community-scripts apps with a stand-in for GitHub and the scripts (no real app): a script that installs
 #            nothing (an older OS than it wants, a version held back, the script is gone) is no failed update and the OS
-#            updates stay; one that works updates the app; one that breaks off is rolled back
+#            updates stay; one that works updates the app; one that breaks off is rolled back; HELPER_SOURCE=upstream
 #   immich, pihole, helper: the app updaters against the real apps (Immich; Pi-hole; Gotify through its community-scripts
 #            updater), NOT in the default list: they use today's upstream releases. From the release before, with data in
 #            it: an update that fails after it ran is rolled back with the data intact, then the update goes through;
@@ -1163,6 +1163,8 @@ PY
     ok  "...with the pinned scripts"                  "$PP_GITHUB_RAW/community-scripts/core/$(cat "$CS/sha")" "$(gexec "$I" 'cat /root/core-url')"
     echo 1.2.0 >"$CS/latest"; printf '%s\n' 'systemctl stop ppapp; echo "download failed"; exit 1' >"$CS/ppapp.sh"; run "$I"
     ok  "a script that breaks off: rolled back"       "rolled-back|1.1.0 active" "$(field "$RES" status)|$(sleep 3; sver)"
+    echo HELPER_SOURCE=upstream >>"$W/conf/guests.d/$I.conf"; gexec "$I" 'echo "echo 1.2.0 >/root/.app" >>/usr/bin/update'; run "$I"
+    ok  "HELPER_SOURCE=upstream: the guest's own update command" "updated|helper: 1.1.0 -> 1.2.0; |1.2.0 active" "$(field "$RES" status)|$(field "$RES" apps)|$(sver)"
     kill "$GHPID" 2>/dev/null; unset PP_GITHUB_API PP_GITHUB_RAW; GHPID=""
 fi
 
