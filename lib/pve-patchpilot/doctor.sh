@@ -69,6 +69,7 @@ doctor_main() {
     fi
     # shellcheck source=/dev/null
     . "$PP_LIB_DIR/hostchecks.sh"
+    . "$PP_LIB_DIR/hostnet.sh"
     . "$PP_LIB_DIR/guests.sh"   # functions + common.sh (config loaded); main() is guarded
     PP_TAG=pve-patchpilot-doctor
     [ "$report" = 1 ] && { doctor_report; return 0; }
@@ -118,6 +119,9 @@ except Exception: print("?")')"
     [ -r "$PP_STATE_DIR/kernel-held" ] && warn "kernel $(cut -d' ' -f1 "$PP_STATE_DIR/kernel-held") failed its trial boot and is held back" "wait for a newer kernel, or remove $PP_STATE_DIR/kernel-held to try it again"
     s=$(services_down | paste -sd' ')
     [ -n "$s" ] && warn "not running: $s (the check after a reboot reports these, but doesn't roll back for a service that was already down)" "systemctl status $s"
+    if net_before; then ok "network after a host update: the router must answer again, as it does now ($NET_ROUTER${NET_CARDS:+, $NET_CARDS})"
+    elif [ "$HOST_NET_WAIT" = 0 ]; then info "network after a host update: not checked (HOST_NET_WAIT=0)"
+    else warn "network after a host update: can't be checked, $NET_WHY" "only a router that answered before the update can show that the host came back without network"; fi
     for s in "${HOST_CHECKS[@]}"; do
         if hc_one "$s"; then ok "host check: $s"
         else warn "host check fails: $s${HC_WHY:+ ($HC_WHY)}" "until it passes, it doesn't protect a host update (HOST_CHECKS in pve-patchpilot.conf)"; fi

@@ -33,6 +33,7 @@ PP_LIB_DIR=${PP_LIB_DIR:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")}
 . "$PP_LIB_DIR/checks.sh"
 . "$PP_LIB_DIR/hostchecks.sh"
 . "$PP_LIB_DIR/kuma.sh"
+. "$PP_LIB_DIR/hostnet.sh"
 . "$PP_LIB_DIR/digest.sh"
 
 POST_BOOT=0 ACTION="" TEST_MODE="" YES=0
@@ -220,7 +221,7 @@ host_snap_create() {
     if [ -n "$esp" ]; then espb=$PP_STATE_DIR/esp-backup.tar; tar -C "$esp" -cf "$espb" . 2>/dev/null || { log "WARN: EFI partition backup failed"; espb=""; }; fi
     mkdir -p "$PP_STATE_DIR"; rm -f "$RB_AGAIN"
     kv "$SNAPINFO" "SNAP_VG=$vg" "SNAP_CREATED=$(date -Is)" "KERNEL_BEFORE=$(uname -r)" \
-        "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "FAILED_BEFORE=$(host_failed_known | paste -sd' ')" "ESP_BACKUP=$espb"
+        "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "FAILED_BEFORE=$(host_failed_known | paste -sd' ')" "ESP_BACKUP=$espb" "NET_BEFORE=${NET_BEFORE:-}"
     sync
     if ! lvcreate -s -n "$HOST_SNAP_NAME" -L "${size}G" "$vg/$lv" -y >/dev/null 2>&1; then
         log "WARN: lvcreate of the root snapshot failed; continuing without one"; rm -f "$SNAPINFO" "$espb"; return 1
@@ -283,6 +284,7 @@ esp_evidence() {
             pbs) echo; echo "--- datastores"; proxmox-backup-manager datastore list 2>&1 ;;
             pmg) echo; echo "--- mail queue"; postqueue -p 2>&1 | tail -n 1 ;;
         esac
+        echo; echo "--- network"; ip -br link 2>&1; ip -br addr 2>&1; ip route 2>&1; ip -6 route show default 2>&1
         echo; echo "--- journal of this boot (last 2000 lines)"; journalctl -b --no-pager 2>&1 | tail -n 2000
     } | head -c 2000000 >"$ESP/$ESP_LOG" 2>/dev/null
 }
@@ -335,7 +337,7 @@ zfs_snap_create() {
     [ -n "$g" ] || { log "no host root snapshot: pool $pool has $(( ${free:-0} / 1073741824 )) of $(( ${size:-0} / 1073741824 )) GB free (needs HOST_SNAP_MIN_GB=$HOST_SNAP_MIN_GB and < 90 % used)"; return 1; }
     mkdir -p "$PP_STATE_DIR"; rm -f "$ZFS_RB_ARMED"
     kv "$SNAPINFO" "SNAP_DS=$ds" "SNAP_CREATED=$(date -Is)" "KERNEL_BEFORE=$k" \
-        "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "FAILED_BEFORE=$(host_failed_known | paste -sd' ')" "ESP_BACKUP="
+        "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "FAILED_BEFORE=$(host_failed_known | paste -sd' ')" "ESP_BACKUP=" "NET_BEFORE=${NET_BEFORE:-}"
     sync
     if ! zfs snapshot "$ds@$HOST_ZFS_SNAP" >/dev/null 2>&1; then
         log "WARN: zfs snapshot of the root failed; continuing without one"; rm -f "$SNAPINFO"; return 1
@@ -530,12 +532,18 @@ kreport() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$KT_REPORT"; log "KTEST:
 
 PLAN=$PP_STATE_DIR/host-test.plan            # "all" test chain; written before each snapshot, so it survives a rollback
 REPORT=$PP_STATE_DIR/host-test-report.txt
+# net_measure -> NET_BEFORE (hostnet.sh): is there a router whose answer the check after the reboot can wait for?
+net_measure() {
+    if net_before; then log "network: the router answers ($NET_ROUTER${NET_CARDS:+, $NET_CARDS}); after a reboot it must answer again"
+    else log "network: the check after a reboot can't tell whether it still works: $NET_WHY"; fi
+}
 # test_start good|fail -> snapshot, (fail: a file written after it), marker, reboot. Does not return on success.
 test_start() {
+    net_measure
     host_snap_create || { log "TEST: could not take a root snapshot"; return 1; }
     [ "$1" = fail ] && echo "written after the snapshot; must be gone after the rollback" >/root/pve-patchpilot-rollback-test
     kv "$MARKER" "EXPECTED_KERNEL=$(uname -r)" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-        "FAILED_BEFORE=$(host_failed_known | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "CHECKS_DOWN=$(hc_failing | hc_ids)" "TEST=$1"
+        "FAILED_BEFORE=$(host_failed_known | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "CHECKS_DOWN=$(hc_failing | hc_ids)" "NET_BEFORE=$NET_BEFORE" "TEST=$1"
     notify "$PT host: root snapshot test ($1), rebooting" default test_tube "Snapshot taken; rebooting now to check the path after boot."
     log "TEST root snapshot ($1): rebooting"
     sleep 5; systemctl reboot; exit 0
@@ -713,7 +721,7 @@ if [ "$POST_BOOT" = 1 ]; then
     # cluster: the check is done when this exits (unless it rolls back and reboots again): free the reboot lock
     is_cluster_node && trap '[ "${KEEP_CLUSTER_LOCK:-0}" = 1 ] || cluster_lock_release' EXIT
     if [ -r "$MARKER" ]; then
-        EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" DOWN_BEFORE="" CHECKS_DOWN="" KUMA_WIN="" TEST=""
+        EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" DOWN_BEFORE="" CHECKS_DOWN="" NET_BEFORE="" KUMA_WIN="" TEST=""
         TRIAL_KERNEL="" OLD_KERNEL=""
         conf_load marker "$MARKER" || log "WARN: unreadable $MARKER: $CONF_ERR"
         rm -f "$MARKER"
@@ -780,7 +788,7 @@ if [ "$POST_BOOT" = 1 ]; then
         down=$(services_settle "$DOWN_BEFORE")
         for s in $(services_lost "$DOWN_BEFORE" "$down"); do bad=1; why+="$s not running; "; done
         for s in $down; do [[ " $DOWN_BEFORE " == *" $s "* ]] && body+="$s: not running, as before the reboot"$'\n'; done
-        todo=()
+        todo=() locked=()
         for id in $RUNNING_BEFORE; do
             L=$(g_label "$id")
             st=$("$(g_cli "$id")" status "$id" 2>/dev/null | awk '{print $2}')
@@ -788,7 +796,7 @@ if [ "$POST_BOOT" = 1 ]; then
                 # an encrypted data dataset whose key is loaded by hand after boot: not the update's fault
                 log "$L$id was running before reboot; not started: encryption key not loaded ($(key_roots <<<"$lk"))"
                 body+="$L$id: not started, its storage is encrypted and the key is not loaded yet: zfs load-key $(key_roots <<<"$lk"), then start it"$'\n'
-                continue
+                locked+=("$id"); continue
             fi
             if [ "$st" != running ]; then log "$L$id was running before reboot, now '$st'; starting it"; todo+=("$id"); fi
         done
@@ -801,8 +809,16 @@ if [ "$POST_BOOT" = 1 ]; then
         new=$(comm -13 <(echo "$known") <(echo "$now") | paste -sd' '); old=$(comm -12 <(echo "$known") <(echo "$now") | sed '/^$/d' | paste -sd' ')
         [ -n "$new" ] && { bad=1; why+="new failed units: $new; "; }
         [ -n "$old" ] && body+="failed, as before the update or after the previous boot: $old"$'\n'
-        # the admin's own checks, last: they may need the guests
-        if [ ${#HOST_CHECKS[@]} -gt 0 ]; then
+        # the network, once the guests are started: the router can be one of them
+        net_lost=0
+        if [ -n "$NET_BEFORE" ]; then
+            id=$(net_guest "$NET_BEFORE" "${locked[@]}")
+            if [ -n "$id" ]; then body+="network: not checked, the router is $(g_label "$id")$id, which waits for its encryption key"$'\n'
+            elif net_after "$NET_BEFORE"; then log "network: the router answers again ($NET_ROUTER${NET_CARDS:+, $NET_CARDS})"
+            else net_lost=1; bad=1; why+="no network: $NET_WHY; "; fi
+        fi
+        # the admin's own checks, last: they may need the guests and the network
+        if [ ${#HOST_CHECKS[@]} -gt 0 ] && [ "$net_lost" = 0 ]; then
             hc_after "$CHECKS_DOWN"
             while IFS= read -r s; do [ -n "$s" ] && { bad=1; why+="host check failed: $s; "; }; done <<<"$HC_LOST"
             while IFS= read -r s; do [ -n "$s" ] && body+="host check $s: fails, as before the reboot"$'\n'; done <<<"$HC_STILL"
@@ -840,7 +856,7 @@ if [ "$POST_BOOT" = 1 ]; then
         exit 1
     fi
     if [ -r "$SNAPINFO" ]; then   # no marker but snapshot info: either we were rolled back, or an update was interrupted
-        SNAP_VG="" SNAP_CREATED="?" KERNEL_BEFORE="?" RUNNING_BEFORE="" FAILED_BEFORE="" ESP_BACKUP=""
+        SNAP_VG="" SNAP_CREATED="?" KERNEL_BEFORE="?" RUNNING_BEFORE="" FAILED_BEFORE="" ESP_BACKUP="" NET_BEFORE=""
         conf_load marker "$SNAPINFO" || log "WARN: unreadable $SNAPINFO: $CONF_ERR"
         st=$(snap_now); rb=""; [ "$(snap_kind)" = zfs ] && rb=$(zfs_rb_status)
         if [ "$rb" = missed ]; then   # ZFS: the rollback was armed, but this root was not rolled back. Never re-armed.
@@ -889,6 +905,8 @@ if [ "$POST_BOOT" = 1 ]; then
             [ -z "$GS_BAD" ] || merged+="${merged:+$'\n'}Guests that ran before the update and don't start now: $GS_BAD"
             date -Is | tr -d '\n' >"$HOLD"; printf ' rolled back: %s\n' "$REASON" >>"$HOLD"
             rm -f "$SNAPINFO" "$PP_STATE_DIR/esp-backup.tar"
+            # (after the hold is set: this can take HOST_NET_WAIT seconds)
+            [[ $REASON != *"no network: "* || -z $NET_BEFORE ]] || merged+="${merged:+$'\n'}$(net_verdict "$REASON" "$NET_BEFORE")"
             log "POSTBOOT rolled back ($REASON); host updates on hold"
             if [ -r "$PLAN" ]; then   # the "all" test chain: this rollback was expected in step 2
                 TEST=""; conf_load marker "$PLAN" || true; rm -f "$PLAN"
@@ -952,6 +970,7 @@ started=$(date +%FT%T%z)
 log "pve-patchpilot host start: dry_run=$DRY_RUN $(product_version)"
 FAILED_PRE=$(host_failed_known | paste -sd' ')
 DOWN_PRE=$(services_down | paste -sd' ')
+net_measure
 CHECKS_PRE=""
 if [ ${#HOST_CHECKS[@]} -gt 0 ]; then
     hc_now=$(hc_failing); CHECKS_PRE=$(hc_ids <<<"$hc_now")
@@ -1134,7 +1153,7 @@ if [ "$do_reboot" = 1 ]; then
     fi
     kuma_start "reboot of $(hostname)" "${KUMA_HOST_MONITORS[@]}"
     kv "$MARKER" "EXPECTED_KERNEL=$target_k" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-        "FAILED_BEFORE=${FAILED_PRE:-}" "DOWN_BEFORE=${DOWN_PRE:-}" "CHECKS_DOWN=${CHECKS_PRE:-}" "KUMA_WIN=$KUMA_WIN" "TRIAL_KERNEL=$trial" "OLD_KERNEL=$running_k"
+        "FAILED_BEFORE=${FAILED_PRE:-}" "DOWN_BEFORE=${DOWN_PRE:-}" "CHECKS_DOWN=${CHECKS_PRE:-}" "NET_BEFORE=$NET_BEFORE" "KUMA_WIN=$KUMA_WIN" "TRIAL_KERNEL=$trial" "OLD_KERNEL=$running_k"
     log "rebooting host: $why"
     sleep 5
     systemctl reboot

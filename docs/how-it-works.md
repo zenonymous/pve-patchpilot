@@ -107,7 +107,8 @@ nameserver in /etc/resolv.conf).
    - with the kernel trial set up, the new kernel boots once (UEFI `BootNext` + GRUB, or systemd-boot's one-shot entry with
      `proxmox-boot-tool`) while the old one stays the default;
    - after boot, `pve-patchpilot-postboot.service` (60 s delay) checks the kernel and the product's services (waits up to 3
-     minutes for one that is still starting), starts missing guests (tried again for 5 minutes), lists failed units, notifies;
+     minutes for one that is still starting), starts missing guests (tried again for 5 minutes), lists failed units,
+     waits for the default router to answer if it did before the update (up to 10 minutes), notifies;
      a failed check rolls the root back (LVM: merge at the next boot; ZFS: a one-shot boot whose initramfs runs `zfs rollback`).
 
 ## Config reference (`/etc/pve-patchpilot/pve-patchpilot.conf`)
@@ -146,6 +147,7 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `KERNEL_TRIAL` | 1 | Boot a new kernel once before it becomes the default; only after `host --setup-kernel-trial` |
 | `HOST_CHECKS` | | Your own checks of the host after its reboot; one that worked before and fails now counts as a failed update |
 | `HOST_CHECK_WAIT` | 180 | Seconds those checks get to succeed |
+| `HOST_NET_WAIT` | 600 | Seconds the default router gets to answer again after a host update's reboot; no answer counts as a failed update. `0`: no network check |
 | `STORAGE_MAX_PCT` | 92 | Storage other than LVM-thin and ZFS: no update above this use |
 | `STORAGE_WARN_PCT` | 85 | The same storage: warn above this use |
 | `IMAGE_MIN_AGE_DAYS` * | 0 | Install a new Docker image only after it stayed the same for this many days, at most 14 (0 = right away) |
