@@ -543,7 +543,7 @@ app_step() {
 
 # ---------- breaking changes of the community scripts ----------
 # The project lists the changes that can need something from the user (community-scripts.org/api/breaking-changes). Its scripts
-# show them for 30 days, and only warn in an unattended run. Here a change that is new for a guest holds the app's update until
+# show them for 30 days, and mostly just warn in an unattended run. Here a change that is new for a guest holds the app's update until
 # you approved it. The lists are fetched once per run, and whole: the site doesn't learn which apps you have.
 CS_SITE=${PP_SCRIPTS_SITE:-https://community-scripts.org}   # (PP_SCRIPTS_SITE: environment, tests only)
 breaking_get() { # NAME QUERY -> $RUN_DIR/breaking.NAME; rc 1 = not readable (tried once per run)

@@ -54,9 +54,9 @@ A guest is **skipped** (nothing changes) when:
   ack). A file GitHub sends no diff for (too large, or 300+ files changed) holds too. The first run on a guest records
   the baseline.
 - **Breaking changes in the community scripts** (`HELPER_BREAKING=1`): a change the project announced as breaking for an
-  app holds that app's update until you approved it. The project's own check only warns in an unattended update, and only
-  for 30 days. The list is used to hold updates, never to run anything; its texts are shown with control characters
-  removed and lengths limited.
+  app holds that app's update until you approved it. The project's own check lets most of them through with a warning in
+  an unattended update, and it looks back 30 days only. The list is used to hold updates, never to run anything; its
+  texts are shown with control characters removed and lengths limited.
 
 ## Health check and rollback
 OS updates are downloaded first, in a step of their own (apt, dnf). If that fails (no connection, a server that no longer

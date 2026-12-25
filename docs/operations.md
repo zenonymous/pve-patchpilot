@@ -377,7 +377,7 @@ large, or 300+ files) is never passed unread: it holds, like a finding.
 
 ## Breaking changes in the community scripts
 The community-scripts project announces changes that can need something from you: an app that was renamed, a new database, a
-script that is gone. Its scripts show that when you run `update` by hand. In an unattended update they only write it into
+script that is gone. Its scripts show that when you run `update` by hand. In an unattended update they mostly write it into
 the log and go on. pve-patchpilot holds the app's update instead (`HELPER_BREAKING=1`), and the notice has what the project
 wrote: what changes, the steps to take first, and the pull request. The guest's other updates go on.
 1. Read it (`pve-patchpilot held <ID>` shows it again) and take the steps, if there are any.
