@@ -289,9 +289,10 @@ normalise_app() {
     esac
 }
 
-# helper_cooldown_urls -> "SCRIPTS_URL CORE_URL" pinned to commits older than HELPER_COOLDOWN_DAYS (cached per run)
+# helper_cooldown_urls -> "SCRIPTS_URL CORE_URL" pinned to commits older than HELPER_COOLDOWN_DAYS (cached per run; a guest
+# can have its own number of days)
 helper_cooldown_urls() {
-    local c="$RUN_DIR/helper-urls" a b
+    local c="$RUN_DIR/helper-urls-$HELPER_COOLDOWN_DAYS" a b
     if [ ! -s "$c" ]; then
         a=$(gh_commit_before community-scripts/ProxmoxVE "$HELPER_COOLDOWN_DAYS") || return 1
         b=$(gh_commit_before community-scripts/core "$HELPER_COOLDOWN_DAYS") || return 1
