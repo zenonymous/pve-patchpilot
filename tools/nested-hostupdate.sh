@@ -4,15 +4,18 @@
 # The setup puts a dozen Proxmox packages back to an older version, removes the newest kernel (the installer's stays) and
 # adds a package of our own, pp-probe. So a host run has real updates to install, a new kernel among them. Every part
 # starts the host run the way its timer does (pve-patchpilot-host.service):
+#   nofetch  pp-probe's file is missing on its server: nothing installed, no hold, no root snapshot left, no reboot
 #   halfway  pp-probe's install script fails: on hold, root snapshot kept, no reboot; then back by hand (--rollback-root)
 #   broken   pp-probe breaks a main service from the next boot on: the check after boot rolls the host back
 #   trial    the same with the kernel trial set up
-#   good     everything newest, the new kernel through its trial boot, and still there after one more reboot
+#   good     everything newest, the new kernel through its trial boot, and still there after one more reboot. After the boot
+#            some things are slow or broken as always, none of them a reason to roll back: the main service takes two
+#            minutes to start, CT 101 can't start for six, and pp-late.service fails (it did at the previous boot too)
 #   again    (only when named; LVM) like broken, but GRUB can't be told to start the old kernel: a second reboot must do
 # After a rollback the host must be exactly what it was: kernel, modules, /boot, every package, services and guests.
 # Logs: NT_OUT/hu-PART-*.
 # SPDX-License-Identifier: GPL-3.0-or-later
-HU_ALL=halfway,broken,trial,good
+HU_ALL=nofetch,halfway,broken,trial,good
 HU_PKGS="pve-manager qemu-server pve-container pve-qemu-kvm libpve-storage-perl libpve-access-control libpve-guest-common-perl
  proxmox-widget-toolkit proxmox-backup-client proxmox-backup-file-restore spiceterm vncterm
  proxmox-backup-server proxmox-backup-docs proxmox-termproxy proxmox-mini-journalreader pve-xtermjs
@@ -76,7 +79,15 @@ proxmox-boot-tool status 2>/dev/null | grep -i 'configured with'
 echo "changed package files:"; dpkg -V $(cat /root/pp-packages) 2>&1 | sort
 dpkg-query -W -f='${db:Status-Abbrev}${Package} ${Version}\n'
 GO
-chmod 755 /usr/local/sbin/pp-offer /usr/local/sbin/pp-state
+cat >/usr/local/sbin/pp-slow <<'GO'
+#!/bin/sh
+# test-only: pp-slow SECONDS: rc 1 in the first SECONDS after the boot; also the hook script of CT 101: pp-slow ID PHASE
+s=$1; [ -z "$2" ] || { [ "$2" = pre-start ] || exit 0; s=360; }
+read -r up _ </proc/uptime; [ "${up%.*}" -ge "$s" ] || { echo "test-only: not in the first $s seconds after a boot" >&2; exit 1; }
+GO
+printf '[Unit]\nDescription=test-only: fails at every boot\n[Service]\nType=oneshot\nExecStart=/bin/false\n[Install]\nWantedBy=multi-user.target\n' >/etc/systemd/system/pp-late.service
+systemctl enable pp-late.service
+chmod 755 /usr/local/sbin/pp-offer /usr/local/sbin/pp-state /usr/local/sbin/pp-slow
 pp-offer 1; echo "deb [trusted=yes] file:/opt/pp-repo ./" >/etc/apt/sources.list.d/pp-probe.list
 apt-get -qq update; apt-get -q -y install pp-probe
 EOS
@@ -104,24 +115,48 @@ hu_part() { # PART -> rc 0 and what was seen; rc 1 and what was wrong
     if ! on "bash -s $p" >"$f-before.txt" 2>"$f-prepare.log" <<'EOS'; then echo "could not prepare it (log: $f-prepare.log)"; return 1; fi
 exec 3>&1 1>&2; set -ex
 case $1 in trial|good) [ -r /var/lib/pve-patchpilot/kernel-trial.conf ] || pve-patchpilot host --setup-kernel-trial --yes ;; esac
-case $1 in halfway) pp-offer 2 halfway ;; trial) pp-offer 3 broken ;; good) pp-offer 4 ;; *) pp-offer 3 "$1" ;; esac
+case $1 in nofetch) pp-offer 2; rm /opt/pp-repo/*.deb ;; halfway) pp-offer 2 halfway ;; trial) pp-offer 3 broken ;; good) pp-offer 4 ;; *) pp-offer 3 "$1" ;; esac
 if command -v pct >/dev/null; then for id in 100 101; do pct status $id | grep -q running || pct start $id; done; fi
+if [ "$1" = good ]; then
+    systemctl reset-failed pp-late.service   # fixed by hand since the boot
+    u=/etc/systemd/system/$(cat /root/pp-service).service.d; mkdir -p "$u"
+    printf '[Service]\nTimeoutStartSec=400\nExecStartPre=/bin/sh -c "until pp-slow 150; do sleep 5; done"\n' >"$u/pp-slow.conf"; systemctl daemon-reload
+    if command -v pct >/dev/null; then
+        mkdir -p /var/lib/vz/snippets; cp /usr/local/sbin/pp-slow /var/lib/vz/snippets/
+        pvesm set local --content "$(pvesh get /storage/local --output-format json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["content"])'),snippets"
+        pct set 101 --hookscript local:snippets/pp-slow
+    fi
+fi
 apt-get -qq update; apt-get -s full-upgrade | awk '/^Inst / {print $2}' >/root/pp-pending
 grep -qx pp-probe /root/pp-pending; grep -q "^proxmox-kernel-$(cat /root/pp-new-kernel)" /root/pp-pending
 pp-state >&3
 EOS
     n=$(on 'wc -l </root/pp-pending'); new=$(on 'cat /root/pp-new-kernel'); svc=$(on 'cat /root/pp-service'); b=$(on 'cat /proc/sys/kernel/random/boot_id')
     on 'systemctl start --no-block pve-patchpilot-host.service'
-    if [ "$p" = halfway ]; then
+    if [ "$p" = halfway ] || [ "$p" = nofetch ]; then
         for _ in $(seq 1 120); do sleep 10; [ "$(on 'systemctl show -p ActiveState --value pve-patchpilot-host.service' || true)" = activating ] || break; done
         on 'journalctl -b -t pve-patchpilot-host -o cat --no-pager' >"$f-run.log" || true
+    fi
+    if [ "$p" = nofetch ]; then
+        grep -q "SUMMARY .*: $n package(s) could not be downloaded\$" "$f-run.log" || bad+=("the summary says: $(grep -o 'SUMMARY .*' "$f-run.log" | tail -n 1)")
+        on 'grep . /var/lib/vz/pp-notify.log | tail -n 1' >"$f-notify.txt" || true
+        grep -q 'NOT installed: they could not be downloaded (3 tries): Failed to fetch file:' "$f-notify.txt" || bad+=("no message with the reason")
+        [ "$(on 'cat /proc/sys/kernel/random/boot_id')" = "$b" ] || bad+=("it rebooted")
+        w=$(on 'cat /var/lib/pve-patchpilot/host-hold 2>/dev/null; ls -d /var/lib/pve-patchpilot/host-snapshot.info 2>/dev/null; lvs --noheadings -o lv_name 2>/dev/null | grep pp-root-snap; zfs list -H -t snapshot -o name 2>/dev/null | grep pve-patchpilot-pre-update; true') || w="no answer"
+        [ -z "$w" ] || bad+=("left behind: $(paste -sd' ' <<<"$w")")
+        on pp-state >"$f-after.txt" || bad+=("could not read the state")
+        diff "$f-before.txt" "$f-after.txt" >"$f-diff.txt" || bad+=("$(grep -c '^[<>]' "$f-diff.txt") lines differ from before, first: $(grep -m 1 '^>' "$f-diff.txt")")
+        [ ${#bad[@]} = 0 ] || { (IFS=';'; echo "${bad[*]} (logs: $f-*)"); return 1; }
+        echo "$n packages waiting, none installed, no hold, no snapshot"; return 0
+    fi
+    if [ "$p" = halfway ]; then
         grep -q 'SUMMARY .*update FAILED' "$f-run.log" || bad+=("not reported as failed")
         [ "$(on 'cat /proc/sys/kernel/random/boot_id')" = "$b" ] || bad+=("it rebooted")
         hold=$(on 'cat /var/lib/pve-patchpilot/host-hold' 2>/dev/null) || true; [[ $hold == *"full-upgrade failed"* ]] || bad+=("not on hold after the failure")
         on 'pve-patchpilot host --rollback-root --yes' >"$f-rollback.log" 2>&1 || true
     fi
-    line=$(hu_wait "$b" 'POSTBOOT( ok| rolled back| interrupted|:)' 1800); case $? in
-        1) bad+=("no result of the check after boot within half an hour") ;;
+    line=$(hu_wait "$b" 'POSTBOOT( ok| rolled back| interrupted|:)' 2400); case $? in
+        1) bad+=("no result of the check after boot within 40 minutes") ;;
         2) bad+=("no ssh for 10 minutes") ;;
     esac
     if [ ${#bad[@]} -gt 0 ] && [ -z "$line" ]; then hu_autopsy "$f-autopsy.txt" || true; (IFS=';'; echo "${bad[*]} (see $f-autopsy.txt)"); return 1; fi
@@ -132,10 +167,12 @@ EOS
     if [ "$p" = good ]; then
         [[ $line == *"POSTBOOT ok"*"kernel $new passed its trial boot and is now the default"* ]] || bad+=("check after boot: $line")
         grep -q "SUMMARY .*: $n package(s) upgraded, rebooting" "$f-journal.txt" || bad+=("the summary does not say $n packages")
-        for w in "kernel $new, modules there" "service $svc active" "failed units: "; do grep -qxF "$w" "$f-after.txt" || bad+=("not found: $w"); done
+        for w in "kernel $new, modules there" "service $svc active" "failed units: pp-late.service"; do grep -qxF "$w" "$f-after.txt" || bad+=("not found: $w"); done
         grep '^CT' "$f-before.txt" | diff - <(grep '^CT' "$f-after.txt") >/dev/null || bad+=("not the same guests running")
         w=$(on "apt-get -s full-upgrade | grep -c '^Inst '") || true; [ "$w" = 0 ] || bad+=("$w packages still waiting")
         [ -z "$hold" ] || bad+=("on hold: $hold")
+        [[ $line == *"failed, as before the update or after the previous boot: pp-late.service"* ]] || bad+=("pp-late.service, which fails at every boot, is not mentioned")
+        ! grep -q '^CT' "$f-before.txt" || grep -q 'could not start 101 yet; trying again' "$f-journal.txt" || bad+=("CT 101 started at once: that check tested nothing")
         plain_reboot || bad+=("no ssh after one more reboot"); w=$(on 'uname -r') || w="no answer"; [ "$w" = "$new" ] || bad+=("one more reboot ran $w")
         line="$n packages, kernel $new"
     else
