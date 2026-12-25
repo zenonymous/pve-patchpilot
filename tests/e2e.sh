@@ -1331,7 +1331,7 @@ elif want pbs; then
 fi
 
 if want second; then
-    T=$((BASE + 18))   # an ID that nobody rolled back in the last hours (this scenario run twice on one host): it would be skipped
+    T=$((BASE + 24))   # an ID that nobody rolled back in the last hours (this scenario run twice on one host): it would be skipped
     while pvesh get "/nodes/$(hostname)/tasks" --vmid "$T" --since "$(($(date +%s) - 25000))" --output-format json 2>/dev/null | grep -q rollback; do T=$((T + 20)); done
     say "second: CT $T (looked at again, hours after its update)"
     mkct "$T" 'debian-13-standard' pp-e2e-second
