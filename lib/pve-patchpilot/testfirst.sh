@@ -62,7 +62,7 @@ tf_known() {
 # tf_look ID -> what is worse than on the last healthy night ("" = nothing): the check an update gets, with that as "before"
 tf_look() {
     local u="$TF_DIR/$1.units"; [ -e "$u" ] || u="$RUN_DIR/base.$1"
-    ( RUN_DIR="$RUN_DIR/tf.$1"; SIM_FAIL=0; health_once "$1" "$u" || sed -E 's/[; ]+$//' <<<"$HEALTH_MSG" )
+    ( RUN_DIR="$RUN_DIR/tf.$1"; SIM_FAIL=0; health_once "$1" "$u" || sed -E 's/[; ]+$//; s/(^|; )lost: /\1/g' <<<"$HEALTH_MSG" )
 }
 # tf_health ID NAME -- a test guest, before its own update: still as healthy as on the last healthy night?
 tf_health() {

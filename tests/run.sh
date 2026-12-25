@@ -2412,10 +2412,10 @@ TFFP=("svc app.service" "ctr db" "port 80 app any")
 eq "health: a service that was switched off is no failure, nor is its port" "L  test guest: removed or switched off since the last run: old.service|S 1100" "$(TFGONE="old.service" tfh)"
 TFFP=("svc app.service" "port 80 app any")
 eq "health: a container that is still there but stopped -> not healthy, and it waits for your OK" \
-   "L  test guest: NOT healthy: lost: container db no longer running|N test-guest:105:T|S 1110 lost: container db no longer running" "$(tfh | sed -E 's/(test-guest:105:)[0-9]+/\1T/')"
-eq "health: a dry run says so and changes nothing" "L  test guest: lost: container db no longer running|same" "$(cp "$TF/hs/105.state" "$TF/before"; echo "$(TFDRY=1 tfh | cut -d'|' -f1)|$(cmp -s "$TF/hs/105.state" "$TF/before" && echo same)")"
+   "L  test guest: NOT healthy: container db no longer running|N test-guest:105:T|S 1110 container db no longer running" "$(tfh | sed -E 's/(test-guest:105:)[0-9]+/\1T/')"
+eq "health: a dry run says so and changes nothing" "L  test guest: container db no longer running|same" "$(cp "$TF/hs/105.state" "$TF/before"; echo "$(TFDRY=1 tfh | cut -d'|' -f1)|$(cmp -s "$TF/hs/105.state" "$TF/before" && echo same)")"
 TFS1=$(cut -f3 "$TF/hs/105.state"); printf '1\ttest-guest\t105\t%s\tcli\n' "$TFS1" >"$PP_STATE_DIR/approved.tsv"
-eq "health: approved -> this is the measure from now on" "L  test guest: accepted as it is now (pve-patchpilot approve): lost: container db no longer running|S 1100;S 1100;0" "$(tfh);$(tfh);$(grep -c . "$PP_STATE_DIR/approved.tsv")"
+eq "health: approved -> this is the measure from now on" "L  test guest: accepted as it is now (pve-patchpilot approve): container db no longer running|S 1100;S 1100;0" "$(tfh);$(tfh);$(grep -c . "$PP_STATE_DIR/approved.tsv")"
 rm -f "$PP_STATE_DIR/approved.tsv"
 eq "health: a new failed unit" "S 1110 new failed units: bad.service" "$(TFU="bad.service" tfh | tr '|' '\n' | grep '^S')"
 eq "health: repaired -> its days start again, from now on as before" "L  test guest: healthy again; its 3 days start again|S 1101;S 1101" "$(tfh);$(tfh)"

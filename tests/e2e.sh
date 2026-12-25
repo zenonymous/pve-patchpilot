@@ -520,7 +520,7 @@ systemctl daemon-reload; systemctl enable --now pp-e2e-sleep.service >/dev/null 
     # a service of the test guest stops the day after (no update did that): not healthy -> it goes on waiting
     pct exec "$T" -- systemctl stop pp-e2e-sleep.service
     run "$O" --guest "$T"
-    okm "a service of the test guest is gone: noticed" "NOT healthy: lost: service pp-e2e-sleep.service no longer running" "$(cat "$LOGF")"
+    okm "a service of the test guest is gone: noticed" "NOT healthy: service pp-e2e-sleep.service no longer running" "$(cat "$LOGF")"
     ok  "...what it got waits until that is fixed" "ok|1.0 1.0 2.0 2.0|2 package(s) for test guest CT$T, until healthy again" "$(field "$RES" status)|$(vers "$O")|$(field "$RES" waits)"
     pp approve "$(pp held | awk '/test guest is no longer/ {print $1}')" >/dev/null
     run "$O" --guest "$T"
@@ -553,7 +553,7 @@ systemctl daemon-reload; systemctl enable --now pp-e2e-sleep.service >/dev/null 
     mkct "$T" 'almalinux-10-default' pp-e2e-dnftest
     mkct "$O" 'almalinux-10-default' pp-e2e-dnfother
     pct set "$T" --tags "$(pct config "$T" | sed -n 's/^tags: //p');patchpilot-test"
-    left() { pct exec "$O" -- sh -c "dnf -q check-update $1 2>/dev/null | awk 'NF == 3 && \$1 ~ /\\./' | grep -c ."; }   # updates it still has
+    left() { pct exec "$O" -- sh -c "dnf -q check-update ${1:-} 2>/dev/null | awk 'NF == 3 && \$1 ~ /\\./' | grep -c ."; }   # updates it still has
     run "$O" --guest "$T"
     if [ "$(field "$(rest)" pkgs)" = 0 ]; then info "no updates for this template: nothing to test"
     else
