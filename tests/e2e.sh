@@ -568,6 +568,7 @@ if want alma; then
     run "$A" --simulate-health-failure
     ok  "dnf forced failure -> rolled-back"       "rolled-back" "$(field "$RES" status)"
     ok  "rpm set identical after rollback"        "$pre" "$(pkgsum "$A")"
+    okm "config history: copied, although this image has no tar" 'first copy of its config' "$(pp history "$A")"
     pct shutdown "$A" --timeout 60 >/dev/null 2>&1 || pct stop "$A"
     run "$A"
     okm "stopped guest: updated|ok"               '^(updated|ok)$' "$(field "$RES" status)"
