@@ -301,6 +301,9 @@ except Exception: pass')
 
     section "Guests"
     [ ${#sel[@]} -gt 0 ] || mapfile -t sel < <(all_guest_ids)
+    TEST_LIST=$(test_guests | paste -sd' ')
+    [ -n "$TEST_LIST" ] && [ "$TEST_DAYS" -gt 0 ] &&
+        info "test guests: $TEST_LIST (other guests with the same OS get a package version once it has run there for $TEST_DAYS days)"
     for id in "${sel[@]}"; do doctor_guest "$id"; done
     fi
 
@@ -332,12 +335,12 @@ for s in json.load(sys.stdin): print(s.get("type", "?"))' 2>/dev/null | tally)"
     # per-guest settings, counted: guests.d lines and PVE tags (never which guest)
     local gd=("$PP_CONF_DIR"/guests.d/*.conf) pv=("$PP_PVE_DIR"/lxc/*.conf "$PP_PVE_DIR"/qemu-server/*.conf)
     [ -e "${gd[0]}" ] || gd=(); cnt() { [ $# -gt 1 ] || { echo 0; return; }; local rx=$1; shift; grep -lE "$rx" "$@" 2>/dev/null | grep -c .; }
-    echo "guest configs: ${#gd[@]} in guests.d; rehearse=$(cnt '^REHEARSE=1' "${gd[@]}") security-only=$(( $(cnt '^OS_UPDATE=security' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-security" "${pv[@]}") )) notify-only=$(( $(cnt '^MODE=notify' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-notify" "${pv[@]}") )) excluded=$(( $(cnt '^MODE=exclude' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-exclude" "${pv[@]}") ))"
+    echo "guest configs: ${#gd[@]} in guests.d; rehearse=$(cnt '^REHEARSE=1' "${gd[@]}") security-only=$(( $(cnt '^OS_UPDATE=security' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-security" "${pv[@]}") )) test-guests=$(test_guests | grep -c .) notify-only=$(( $(cnt '^MODE=notify' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-notify" "${pv[@]}") )) excluded=$(( $(cnt '^MODE=exclude' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-exclude" "${pv[@]}") ))"
     echo '```'
 }
 
 doctor_guest() { # id -> one line per guest, sub-lines for issues
-    local id=$1 name state kind cfg tags mode=auto f t init checks=0 snapf
+    local id=$1 name state kind cfg tags mode=auto f t init checks=0 snapf osu=1
     cfg=$(g_cfg "$id" 2>/dev/null) || { bad "guest $id: no config on this node"; return; }
     kind=$(g_kind "$id"); GL=$(g_label "$id"); name=$(g_name "$id"); state=$(g_status "$id")
     grep -q '^template: 1' <<<"$cfg" && { info "$GL$id $name: template (skipped)"; return; }
@@ -348,11 +351,16 @@ doctor_guest() { # id -> one line per guest, sub-lines for issues
         if ! python3 -I "$PP_LIB_DIR/ppconf.py" guest "$f" >/dev/null 2>"$PP_STATE_DIR/.doctor.err"; then
             bad "$GL$id $name: guests.d/$id.conf has errors (this guest fails every run)" "$(head -n 1 "$PP_STATE_DIR/.doctor.err")"; return
         fi
-        IFS='|' read -r mode checks < <(MODE=auto; CHECKS=(); eval "$(python3 -I "$PP_LIB_DIR/ppconf.py" guest "$f")"; echo "$MODE|${#CHECKS[@]}")
+        IFS='|' read -r mode checks osu < <(MODE=auto; CHECKS=(); OS_UPDATE=1; eval "$(python3 -I "$PP_LIB_DIR/ppconf.py" guest "$f")"; echo "$MODE|${#CHECKS[@]}|$OS_UPDATE")
     fi
     [[ $tags == *" $TAG_PREFIX-notify "* ]] && mode=notify
     [[ $tags == *" $TAG_PREFIX-exclude "* ]] && mode=exclude
-    [ "$mode" = exclude ] && { info "$GL$id $name: excluded"; return; }
+    [[ $tags == *" $TAG_PREFIX-security "* ]] && osu=security
+    tf_doctor "$id" "$state" "$mode" "$osu"   # a test guest, or waiting for one (testfirst.sh)
+    if [ "$mode" = exclude ]; then
+        if [ -n "$TF_ISSUE" ]; then warn "$GL$id $name: $TF_ISSUE"; else info "$GL$id $name: excluded"; fi
+        return
+    fi
     local issues=() lvl=ok
     # snapshots, as PVE itself sees it
     snapf=$(pvesh get "/nodes/$NODE/$kind/$id/feature" --feature snapshot --output-format json 2>/dev/null |
@@ -397,6 +405,8 @@ doctor_guest() { # id -> one line per guest, sub-lines for issues
         t="stopped: updated by the monthly run"; [ "$mode" = notify ] && t="stopped, notify-only: not started"
     fi
     [ "$mode" = notify ] && t+=", notify-only"
+    t+=$TF_NOTE
+    if [ -n "$TF_ISSUE" ]; then issues+=("$TF_ISSUE"); [ "$lvl" = ok ] && lvl=warn; fi
     # from the guest's last result: majors waiting (majors.sh), open advisories and end of life (radar.sh)
     while IFS=$'\t' read -r k f; do
         case $k in

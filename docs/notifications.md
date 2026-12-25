@@ -29,6 +29,9 @@ Under the guest lines, things that are not failures but want a decision some day
 
 - **a new major version** of an app or package (never applied automatically): `pve-patchpilot held` lists it,
   `pve-patchpilot approve ID` lets it go ahead (or the Approve button in ntfy).
+- **a test guest is no longer as healthy as it was** (tag `patchpilot-test`): what it got in the last days waits on the
+  other guests. Fix it, or `approve` if it is meant to be like that. "doesn't get these updates, and other guests
+  have been waiting for them": it is stopped or excluded, or the package is on hold in it.
 - **a held image or script change**: a new container image that doesn't fit its compose file, or a helper-script
   update with changes to review. Same: `held`, then `approve`.
 - **end of life** of a guest's distribution or of the host's PVE/Debian release; **patch debt**: security updates that

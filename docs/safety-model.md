@@ -97,6 +97,12 @@ exactly that version for `QUARANTINE_DAYS` (14), or until a newer one appears. `
 `pve-patchpilot quarantine release <name>` installs it again on the next run.
 Not for Alpine (apk has no per-run exclude): those guests are rolled back as below.
 
+**Test guests first (tag `patchpilot-test`, apt and dnf guests):** the health check looks at the first minutes after an
+update. With a test guest, the others with the same OS release also wait until it has run a package version for
+`TEST_DAYS` (3) and is still healthy. This limits the damage of a bad package to one guest; it can't promise that the
+test guest shows the problem. Not covered: security updates (unless `TEST_SECURITY=1`), packages the test guest doesn't
+have, and packages that another update needs: they are installed with it. Details: [operations](operations.md#test-guests-first).
+
 **Rehearsal (`REHEARSE=1`, guests on LVM-thin or ZFS with apt/dnf, running guests):** before anything is installed, the real
 guest only *downloads* its updates (`apt-get -d`, `dnf --downloadonly`) and pulls new Compose images. After the
 pre-update snapshot, a thin clone of that snapshot (LVM-thin snapshot or `zfs clone`) is created as a new, temporary container: no network (so no

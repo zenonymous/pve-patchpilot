@@ -39,9 +39,12 @@ rh_supported() { # id pm -> rc 0 if this guest can be rehearsed (containers; VMs
     [ -n "$(guest_storages "$1")" ]
 }
 rh_prefetch() { # id pm -> download pending updates + compose images in the real guest (nothing installed)
+    local only="" what=full-upgrade   # OS_ONLY (testfirst.sh): just these
+    [ -z "${OS_ONLY:-}" ] || only="${OS_ONLY#-} ${MAJOR_TARGETS:-}"
+    [ -z "$only" ] || what="install --only-upgrade $only"
     case $2 in
-        apt-get) gsh "$1" "apt-get $APT_OPTS -d full-upgrade" >/dev/null 2>&1 || return 1 ;;
-        dnf|yum) gsh "$1" "$2 -y upgrade --downloadonly" >/dev/null 2>&1 || return 1 ;;
+        apt-get) gsh "$1" "apt-get $APT_OPTS -d $what" >/dev/null 2>&1 || return 1 ;;
+        dnf|yum) gsh "$1" "$2 -y upgrade --downloadonly${only:+ $only}" >/dev/null 2>&1 || return 1 ;;
     esac
     local a d
     [ "${APPS_DEFER:-0}" = 1 ] && return 0   # away mode: apps are not updated
@@ -156,8 +159,9 @@ for line in open(results):
     held = kv.get("sec_held", "0")
     if st in ("updated", "ok"):   # installed, unless some were held back (fleet quarantine): those still wait
         if not (held.isdigit() and int(held) > 0): seen.pop(label, None); continue
-        sec, st = held, "could not be downloaded" if kv.get("os", "").startswith("updates may be missing") else "held: quarantined"
-    if (st in waiting or st in ("held: quarantined", "could not be downloaded")) and sec.isdigit() and int(sec) > 0:
+        sec, st = held, ("could not be downloaded" if kv.get("os", "").startswith("updates may be missing") else
+                         "held: quarantined" if kv.get("held") or not kv.get("waits") else "waiting for a test guest")
+    if (st in waiting or st in ("held: quarantined", "could not be downloaded", "waiting for a test guest")) and sec.isdigit() and int(sec) > 0:
         first = seen.get(label, (now, ""))[0]
         seen[label] = (first, kv.get("name", ""))
         age = (now - first) // 86400

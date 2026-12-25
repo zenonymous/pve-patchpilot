@@ -3,11 +3,13 @@
 # On a Proxmox Backup Server or Mail Gateway host: the host routine only (host, doctor, status, check-config).
 #
 #   pve-patchpilot guests   [--dry-run] [--guest ID]... [--stopped] update guests (nightly / monthly timers)
+#                           [--no-wait]                                (now, also what waits for a test guest)
 #   pve-patchpilot host     [--dry-run] [--post-boot]                  update the PVE host (weekly timer)
 #   pve-patchpilot status                                              last runs, per-guest result, restore points
 #   pve-patchpilot rollback ID [SNAPSHOT|BACKUP] [--yes] [--dry-run]   undo an update (asks for the ID)
 #   pve-patchpilot inspect ID [SNAPSHOT] [--yes] [--dry-run]           copy a failed update's broken state, offline
 #   pve-patchpilot quarantine [list | release NAME[=VERSION]]          updates held back after breaking a guest
+#   pve-patchpilot quarantine add ID NAME[=VERSION]                    hold one back that you found out about yourself
 #   pve-patchpilot away FROM..TO | until DATE | status | off          security-only updates while you're away
 #   pve-patchpilot digest [--preview | --send]                        the weekly digest (NOTIFY_STYLE=digest)
 #   pve-patchpilot held [--all]                                       everything that waits for you, with an ID each
