@@ -33,6 +33,10 @@ Under the guest lines, things that are not failures but want a decision some day
   update with changes to review. Same: `held`, then `approve`.
 - **no security repository**: a Debian/Ubuntu guest or the host gets no security fixes, although it looks up to date.
   Add the line from the notice to its apt sources, then run `apt-get update` there.
+- **the community scripts did not install it**: a new version of an app is out, but the script ended without installing
+  it. The notice repeats why: the container is on an older Debian than the script wants (`pve-patchpilot
+  release-upgrade ID` moves it), or the project switched the app off or removed it. The app and the guest's other
+  updates are fine.
 - **end of life** of a guest's distribution or of the host's PVE/Debian release; **patch debt**: security updates that
   keep waiting on a guest that isn't being updated.
 - **an address moved** (a DHCP guest got a new IP) and **broken links** (a config points at an address that stopped

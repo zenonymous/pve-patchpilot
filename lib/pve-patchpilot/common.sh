@@ -905,6 +905,7 @@ dns_guests() {
     done
 }
 
+GH_RAW=${PP_GITHUB_RAW:-https://raw.githubusercontent.com}   # (PP_GITHUB_RAW: environment, tests only)
 gh_api() { # path (e.g. repos/o/r/releases/latest) -> JSON on stdout. PP_GITHUB_API (environment, tests only): another
     # API base URL; the token is never sent there.
     local auth=()
@@ -953,6 +954,10 @@ q_prune() { # drop entries older than QUARANTINE_DAYS
 }
 
 semver_major() { local v=${1#v}; printf '%s' "${v%%.*}"; }
+ver_ge() { # INSTALLED LATEST -> rc 0 if INSTALLED is LATEST, or newer (plain numbers only: 2.0-beta says nothing about 2.0)
+    local a=${1#v} b=${2#v} n='^[0-9]+(\.[0-9]+)*$'
+    [ "$a" = "$b" ] || { [[ $a =~ $n && $b =~ $n ]] && [ "$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -n 1)" = "$a" ]; }
+}
 
 # status_json OUTFILE LABEL STARTED RESULTS_FILE NOTICES_FILE -- machine-readable run status
 status_json() {

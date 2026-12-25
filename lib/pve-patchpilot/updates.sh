@@ -312,13 +312,14 @@ normalise_app() {
     esac
 }
 
-# helper_cooldown_urls -> "SCRIPTS_URL CORE_URL" pinned to commits older than HELPER_COOLDOWN_DAYS (cached per run)
+# helper_cooldown_urls -> "SCRIPTS_URL CORE_URL" pinned to commits older than HELPER_COOLDOWN_DAYS (cached per run; a guest
+# can have its own number of days)
 helper_cooldown_urls() {
-    local c="$RUN_DIR/helper-urls" a b
+    local c="$RUN_DIR/helper-urls-$HELPER_COOLDOWN_DAYS" a b
     if [ ! -s "$c" ]; then
         a=$(gh_commit_before community-scripts/ProxmoxVE "$HELPER_COOLDOWN_DAYS") || return 1
         b=$(gh_commit_before community-scripts/core "$HELPER_COOLDOWN_DAYS") || return 1
-        echo "https://raw.githubusercontent.com/community-scripts/ProxmoxVE/$a https://raw.githubusercontent.com/community-scripts/core/$b" >"$c"
+        echo "$GH_RAW/community-scripts/ProxmoxVE/$a $GH_RAW/community-scripts/core/$b" >"$c"
     fi
     cat "$c"
 }
@@ -432,12 +433,12 @@ app_step() {
             APP_LOG+="helper: installed version unknown, skipped; "; return 0
         fi
         latest=$(gh_latest_tag "$HELPER_REPO") || { APP_LOG+="helper: GitHub API error; "; return 2; }
-        if [ "${inst#v}" = "${latest#v}" ]; then APP_LOG+="helper: ${inst:-?} current; "; return 0; fi
+        if ver_ge "$inst" "$latest"; then APP_LOG+="helper: $inst current; "; return 0; fi
         if [ "$APP_MAJOR_GUARD" = 1 ] && [ "$(semver_major "$latest")" != "$(semver_major "$inst")" ] && ! is_approved helper-major "$id" "$latest"; then
             hold helper-major "$id" "$latest" "helper:$id:$latest" "$GL$id $name: $HELPER_REPO $latest (new major) available, installed $inst (notify-only, APP_MAJOR_GUARD)"
             APP_LOG+="helper: $inst -> $latest blocked (major); "; return 0
         fi
-        local ctscript urls=""
+        local ctscript urls="" why
         ctscript=$(gsh "$id" 'cat /usr/bin/update 2>/dev/null' | parse_update_entrypoint)
         if [ "$HELPER_SOURCE" = cooldown ]; then
             [ -n "$ctscript" ] || { APP_LOG+="helper: cannot find ct/<app>.sh in /usr/bin/update; "; return 2; }
@@ -458,14 +459,31 @@ app_step() {
             out=$(GSH_SHELL=bash gsh "$id" '
                 [ -f /etc/profile.d/90-http-proxy.sh ] && { set -a; . /etc/profile.d/90-http-proxy.sh; set +a; }
                 export COMMUNITY_SCRIPTS_URL="$1" COMMUNITY_SCRIPTS_CORE_URL="$2"
-                s=$(curl -fsSL "$1/$3") || { echo "download of $1/$3 failed"; exit 90; }
+                s=$(curl -fsSL "$1/$3") || { echo pp-no-script; exit 90; }
                 bash -c "$s"' "${urls%% *}" "${urls##* }" "$ctscript" 2>&1); rc=$?
         else
             out=$(gsh "$id" 'bash /usr/bin/update' 2>&1); rc=$?
         fi
         printf '%s\n' "$out" | tail -n 15 | sed "s/^/  [$GL$id update] /"
+        if [ $rc = 90 ] && [ "${out##*$'\n'}" = pp-no-script ]; then   # the script itself was not there: nothing was run
+            why="could not be downloaded (network or GitHub). Nothing was changed; the next run tries again."
+            if [[ $out == *"error: 404"* ]]; then why=${ctscript##*/}; why="is not there (any more), so they can't install it. Nothing was changed. Look: https://community-scripts.org/scripts/${why%.sh}"; fi
+            notice "helper-noscript:$id:$latest" "$GL$id $name: $HELPER_REPO $latest is available, but $ctscript of the community scripts $why"
+            APP_LOG+="helper: $ctscript not downloaded, nothing changed; "; return 2
+        fi
         now=$(helper_version "$id")
-        if [ $rc -ne 0 ] || [ "$now" = "$inst" ]; then APP_LOG+="helper update FAILED (rc=$rc, version ${now:-?}); "; return 1; fi
+        if [ $rc -ne 0 ]; then APP_LOG+="helper update FAILED (rc=$rc, version ${now:-?}); "; return 1; fi
+        if [ "$now" = "$inst" ]; then
+            # the script ended well and left the app as it was: a version it holds back on purpose, an app it switched off, a
+            # guest on an older OS release than it wants. No reason to roll the guest back; the health check still follows
+            why=$(helper_said <<<"$out")
+            if [[ $why == "No update available"*"held back"* ]]; then   # a new version is tested there first: nothing to do about it
+                log "  helper: $why"; APP_LOG+="helper: stays on $inst, the community scripts hold $latest back; "; return 0
+            fi
+            [[ $why == *"Upgrade the container OS"* ]] && [ "$GL" = CT ] && why+=" (pve-patchpilot release-upgrade $id upgrades it, rehearsed first)"
+            notice "helper-stays:$id:$latest" "$GL$id $name: $HELPER_REPO $latest is available, but the community scripts did not install it; it stays on $inst. They said: $why"
+            APP_LOG+="helper: stays on $inst, the community scripts did not install $latest; "; return 0
+        fi
         if [ -z "$now" ]; then
             notice "helper-nover:$id" "$GL$id $name: helper update ran (rc=0) but no version file found afterwards; set HELPER_VERSION_FILE"
             now="? (version file not found)"
@@ -542,7 +560,7 @@ ps=[p for p in (sys.argv[2]+","+sys.argv[3]).split(",") if p]
 for x in d.get("files") or []:
     if any(x["filename"].startswith(p) for p in ps): print(x["filename"])' "$d/cmp.json" "$4" "$5" | head -n 40); do
             mkdir -p "$d/old/$(dirname "$f")"
-            curl -fsSL -m 20 "https://raw.githubusercontent.com/community-scripts/$1/$2/$f" -o "$d/old/$f" 2>/dev/null || true
+            curl -fsSL -m 20 "$GH_RAW/community-scripts/$1/$2/$f" -o "$d/old/$f" 2>/dev/null || true
         done
         out=$(python3 -I "$PP_LIB_DIR/scriptdiff.py" "$4" "$5" "$d/old" <"$d/cmp.json")
         read -r risk n_hold n_info < <(python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["risk"], len(d["hold"]), len(d["info"]))' <<<"$out")
@@ -560,6 +578,17 @@ for x in d.get("files") or []:
     [ "$ok" = 1 ]
 }
 helper_review_ack() { printf '%s' "${HR_ACK% }"; }   # one token per repository with held findings
+
+# helper_said < output of a community script -> why it installed nothing, on one line: its errors, else its "No update
+# available: ..." line, else its last line; without colours and symbols   (pure, unit-tested)
+helper_said() {
+    LC_ALL=C awk '
+        { gsub(/\033\[[0-9;?]*[A-Za-z]/, ""); sub(/\r$/, ""); sub(/.*\r/, ""); e = index($0, "✖")
+          gsub(/[^ -~]+/, "-"); sub(/^[^A-Za-z0-9]+/, ""); sub(/[ \t]+$/, "") }
+        $0 == "" { next }
+        { last = $0; if (e) err = err (err == "" ? "" : " ") $0; else if (/^No update available/) no = $0 }
+        END { t = err != "" ? err : no != "" ? no : last; if (length(t) > 400) t = substr(t, 1, 397) "..."; print t == "" ? "(nothing)" : t }'
+}
 
 # parse_update_entrypoint < /usr/bin/update -> "ct/<name>.sh". Handles both community-scripts formats:
 #   legacy:  bash -c "$(curl -fsSL .../ProxmoxVE/main/ct/uptimekuma.sh)"

@@ -47,6 +47,9 @@
 #   vendor : vendor repo packages stay on their major (newest same-major version installed, the major held with a notice,
 #            pin gone afterwards, PKG_ALLOW_MAJOR lets it through, stopped-guest flow); a service whose binary the update
 #            replaced is restarted (RESTART_OUTDATED)
+#   scripts: community-scripts apps with a stand-in for GitHub and the scripts (no real app): a script that installs
+#            nothing (an older OS than it wants, a version held back, the script is gone) is no failed update and the OS
+#            updates stay; one that works updates the app; one that breaks off is rolled back
 #   immich, pihole, helper: the app updaters against the real apps (Immich; Pi-hole; Gotify through its community-scripts
 #            updater), NOT in the default list: they use today's upstream releases. From the release before, with data in
 #            it: an update that fails after it ran is rolled back with the data intact, then the update goes through;
@@ -75,7 +78,7 @@ IMGDIR=${E2E_IMAGE_DIR:-/var/lib/vz/pp-e2e-img}
 IMGURL=${E2E_VM_IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/latest}
 IMGNAME=debian-13-genericcloud-amd64.qcow2
 NOTES="pve-patchpilot "
-KEEP=0 KEEP_TMPL=0 ONLY="debian,hooks,bisect,sources,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman,quadlet,pbs"
+KEEP=0 KEEP_TMPL=0 ONLY="debian,hooks,bisect,sources,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman,quadlet,pbs,scripts"
 PBSTORE=${E2E_PBS_STORAGE:-}
 while [ $# -gt 0 ]; do
     case $1 in
@@ -1168,6 +1171,63 @@ if want helper; then
     ok  "$HN runs, messages intact"                "${HN#v} m1,m2,m3" "$(hver) $(hdata)"
     run "$I"
     okm "next run: current"                        "helper: ${HN#v} current" "$(field "$RES" apps)"
+fi
+
+if want scripts; then
+    I=$((BASE + 25)); CS=$W/cs; mkdir -p "$CS"
+    say "community scripts, stand-in app: CT $I"
+    # GitHub (releases, commits, raw files) from a stand-in on the bridge's address: the guest downloads the script itself
+    cat >"$W/csmock.py" <<'PY'
+import http.server, json, os, sys, urllib.parse
+D, ADDR = sys.argv[1:3]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        p = urllib.parse.urlsplit(self.path).path.strip("/").split("/")
+        read = lambda n: open(os.path.join(D, n)).read().strip()
+        try:
+            if p[-2:] == ["releases", "latest"]: b = json.dumps({"tag_name": read("latest")})
+            elif p[0] == "repos" and p[-1] == "commits": b = json.dumps([{"sha": read("sha")}])
+            elif p[0] == "community-scripts" and p[-1] == "ppapp.sh": b = read("ppapp.sh") + "\n"
+            else: raise OSError
+        except OSError:
+            self.send_error(404); return
+        self.send_response(200); self.send_header("Content-Length", str(len(b.encode()))); self.end_headers(); self.wfile.write(b.encode())
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer((ADDR, 0), H)
+open(os.path.join(D, "port"), "w").write(str(s.server_address[1]))
+s.serve_forever()
+PY
+    BIP=$(ip -4 -o addr show dev "$BRIDGE" | awk '{sub("/.*", "", $4); print $4; exit}')
+    python3 -I "$W/csmock.py" "$CS" "$BIP" >/dev/null 2>&1 & GHPID=$!
+    for _ in $(seq 1 40); do [ -s "$CS/port" ] && break; sleep 0.25; done
+    PP_GITHUB_API=http://$BIP:$(cat "$CS/port"); PP_GITHUB_RAW=$PP_GITHUB_API; export PP_GITHUB_API PP_GITHUB_RAW
+    echo 1.1.0 >"$CS/latest"; printf 'a%.0s' $(seq 40) >"$CS/sha"
+    mkct "$I" 'debian-13-standard' pp-e2e-scripts
+    gexec "$I" 'set -e; export DEBIAN_FRONTEND=noninteractive; apt-get -qq update; apt-get -qq install -y curl >/dev/null 2>&1
+        printf "%s\n" "[Service]" "ExecStart=/bin/sleep infinity" "[Install]" "WantedBy=multi-user.target" >/etc/systemd/system/ppapp.service
+        systemctl enable -q --now ppapp; echo 1.0.0 >/root/.app
+        printf "%s\n" "export SCRIPT_SLUG=\"ppapp\"" "export UPDATE_SCRIPT_NAME=\"ppapp\"" >/usr/bin/update; chmod +x /usr/bin/update' || info "stand-in app setup failed"
+    sconf() { printf '%s\n' "OS_UPDATE=$1" 'APPS=(helper)' 'HELPER_REPO=pp/app' 'HELPER_VERSION_FILE=/root/.app' 'BISECT=0' >"$W/conf/guests.d/$I.conf"; }
+    sver() { gexec "$I" 'echo "$(cat /root/.app) $(systemctl is-active ppapp)"' 2>/dev/null; }
+    printf '%s\n' 'echo "  ✖️  Container OS debian 13 does not match the recommended debian 14 — skipping update."' \
+        'echo "  ✖️  Upgrade the container OS to debian 14 first, then run this update again"; exit 0' >"$CS/ppapp.sh"
+    sconf 1; pre=$(pkgsum "$I"); run "$I"
+    okm "older OS than the script wants: no failure"  '^(updated|ok)$' "$(field "$RES" status)"
+    ok  "...the app stays"                            "helper: stays on 1.0.0, the community scripts did not install 1.1.0; |1.0.0 active" "$(field "$RES" apps)|$(sver)"
+    if [ "$(field "$RES" pkgs)" -gt 0 ]; then ok "...and the OS updates stay" "yes" "$([ "$(pkgsum "$I")" != "$pre" ] && echo yes)"; fi
+    ok  "...the notice says why, and the way out"     "1" "$(grep -c "NOTICE CT$I .*debian 14 - skipping update.*pve-patchpilot release-upgrade $I" "$LOGF")"
+    sconf 0
+    echo 'echo "  ✔️  No update available: ppapp (1.0.0) - update held back: each release is tested first"; exit 0' >"$CS/ppapp.sh"; run "$I"
+    ok  "held back by the project: no failure"        "ok|helper: stays on 1.0.0, the community scripts hold 1.1.0 back; " "$(field "$RES" status)|$(field "$RES" apps)"
+    rm -f "$CS/ppapp.sh"; run "$I"
+    ok  "the script is gone: nothing run, no failure" "ok|helper: ct/ppapp.sh not downloaded, nothing changed; " "$(field "$RES" status)|$(field "$RES" apps)"
+    ok  "...with a notice"                            "1" "$(grep -c "NOTICE CT$I .*is not there (any more)" "$LOGF")"
+    printf '%s\n' 'systemctl stop ppapp; echo "$COMMUNITY_SCRIPTS_CORE_URL" >/root/core-url; echo 1.1.0 >/root/.app; systemctl start ppapp' >"$CS/ppapp.sh"; run "$I"
+    ok  "a script that works: updated"                "updated|helper: 1.0.0 -> 1.1.0; |1.1.0 active" "$(field "$RES" status)|$(field "$RES" apps)|$(sver)"
+    ok  "...with the pinned scripts"                  "$PP_GITHUB_RAW/community-scripts/core/$(cat "$CS/sha")" "$(gexec "$I" 'cat /root/core-url')"
+    echo 1.2.0 >"$CS/latest"; printf '%s\n' 'systemctl stop ppapp; echo "download failed"; exit 1' >"$CS/ppapp.sh"; run "$I"
+    ok  "a script that breaks off: rolled back"       "rolled-back|1.1.0 active" "$(field "$RES" status)|$(sleep 3; sver)"
+    kill "$GHPID" 2>/dev/null; unset PP_GITHUB_API PP_GITHUB_RAW; GHPID=""
 fi
 
 if want vendor; then

@@ -38,6 +38,9 @@ version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for 
      `COMMUNITY_SCRIPTS_URL` and `COMMUNITY_SCRIPTS_CORE_URL` pointing to those SHAs (verified: every engine module
      fetch goes through `_cs_remote_url`, and the remaining `main` strings are only `${VAR:-default}` fallbacks).
      `HELPER_SOURCE=upstream` runs `bash /usr/bin/update` (main). Success = rc 0 **and** the version file changed.
+     rc 0 with the version unchanged = the scripts installed nothing (a version they hold back, an app they switched off,
+     a guest on an older OS release than they want): no failure and no rollback; a notice repeats what they said, except
+     for a version held back on purpose. A script that can't be downloaded: nothing is run, a notice, the next run tries again.
    - `pihole`: `pihole -v` "Latest" differs, then `pihole -up`.
    - `podman-auto[:USER,...]`: Podman's own updater, `podman auto-update`, for root and each user with lingering (or the
      users named), run as that user (`runuser`, its `XDG_RUNTIME_DIR` and user bus). Plan: `--dry-run --format json`.
