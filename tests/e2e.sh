@@ -1185,12 +1185,12 @@ PY
     ok  "...the notice has the steps"                 "1" "$(grep -c "Before the update: Stop your own cron job" "$LOGF")"
     hid=$(pp held | awk '/ppapp moves out/ {print $1; exit}')
     okm "...held ID shows it again"                   "ppapp moves out .*Stop your own cron job.*pull/7" "$(pp held "$hid" 2>&1 | tr '\n' ' ')"
-    okm "...approve"                                  "It goes ahead with the next run" "$(pp approve "$hid" 2>&1 | tail -n 1)"; run "$I"
+    okm "...approve"                                  "It goes ahead with the next run" "$(pp approve "$hid" 2>&1 | tr '\n' ' ')"; run "$I"
     ok  "approved: updated, the scripts' own stop is off" "updated|1.3.0 active|force=1" "$(field "$RES" status)|$(sver)|$(gexec "$I" 'cat /root/force')"
     sed -i '/^HELPER_SOURCE=/d' "$W/conf/guests.d/$I.conf"; gexec "$I" 'touch -d "10 days ago" /root/.app'
     echo 1.4.0 >"$CS/latest"; brk 8 '-1 day'; run "$I"; hid=$(pp held | awk '/ppapp moves out/ {print $1; exit}')
     ok  "a very recent one, scripts 3 days old: held at once" "helper: 1.3.0 -> 1.4.0 blocked (breaking change pr8); " "$(field "$RES" apps)"
-    okm "...approved early: not before the scripts have it" "It goes ahead with the first run after 20[0-9-]+ [0-9:]+\\." "$(pp approve "$hid" 2>&1 | tail -n 1)"; run "$I"
+    okm "...approved early: not before the scripts have it" "It goes ahead with the first run after 20[0-9-]+ [0-9:]+\\." "$(pp approve "$hid" 2>&1 | tr '\n' ' ')"; run "$I"
     okm "...and so it is"                             "^helper: 1.3.0 -> 1.4.0 blocked \\(pr8 approved, in the scripts from 20" "$(field "$RES" apps)"
     kill "$GHPID" 2>/dev/null; unset PP_GITHUB_API PP_GITHUB_RAW PP_SCRIPTS_SITE; GHPID=""
 fi
