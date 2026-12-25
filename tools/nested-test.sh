@@ -630,6 +630,7 @@ EOS
     done; done
     { echo "pve-patchpilot nested test, $(date -Is)"; echo "commit: $(cat "$NT_OUT/commit.txt")"
       echo "host: $(on 'pveversion 2>/dev/null || dpkg-query -W -f "\${Package} \${Version}\n" proxmox-backup-server pmg-api 2>/dev/null; uname -r; proxmox-boot-tool status 2>/dev/null | grep -iE "configured with|uefi|legacy" | head -n 2' | paste -sd' ')"
+      echo "root filesystem: $(on 'findmnt -rno FSTYPE,SOURCE /')"   # what the installer really made of the layout
       echo "internet connection: down in $(net_down_since "$NT_OUT/net-down.log" "$begin") checks (one every $NET_PAUSE s)"
       printf '%s\n' "${RESULTS[@]}"; } | tee "$NT_OUT/summary.txt"
     return $(( all | rc ))
