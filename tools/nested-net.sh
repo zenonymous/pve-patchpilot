@@ -28,5 +28,5 @@ net_down_since() { # FILE SECONDS -> how many of those checks since then
     awk -v t="$2" '$1 >= t {n++} END {print n + 0}' "$1"
 }
 net_suite() { # SUITE -> rc 0 if it needs the internet (unit and the boot self-tests don't: they never get a second try)
-    case $1 in hostrun|enc|kuma|byhand|e2e:*) return 0 ;; *) return 1 ;; esac
+    case $1 in hostrun|hostupdate|hostupdate:*|enc|kuma|byhand|e2e:*) return 0 ;; *) return 1 ;; esac
 }
