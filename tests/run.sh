@@ -347,8 +347,8 @@ echo "== community script apps: what the script did, or why it did nothing"
 eq "cooldown: a guest's own number of days counts, whoever came first in the run" "c3 c3|c14 c14|c3 c3|4 lookups" \
    "$( RUN_DIR=$(mktemp -d); gh_commit_before() { echo x >>"$RUN_DIR/n"; echo "c$2"; }
        for HELPER_COOLDOWN_DAYS in 3 14 3; do helper_cooldown_urls | sed -E 's#https://[^ ]*/##g' | tr '\n' '|'; done; echo "$(wc -l <"$RUN_DIR/n") lookups"; rm -rf "$RUN_DIR" )"
-hs_t() { # version-after rc output [latest] [installed] -> "rc|changed|APP_LOG|notices"
-    ( RUN_DIR=$(mktemp -d); PP_STATE_DIR=$RUN_DIR; APP_LOG="" APP_CHANGED=0 GL=CT DRY_RUN=0 HELPER_REPO=o/app HELPER_VERSION_FILE="" HELPER_SOURCE=cooldown HELPER_REVIEW=0 HELPER_BREAKING=0 APP_MAJOR_GUARD=1
+hs_t() { # version-after rc output [latest] [installed] [HELPER_SOURCE] -> "rc|changed|APP_LOG|notices"
+    ( RUN_DIR=$(mktemp -d); PP_STATE_DIR=$RUN_DIR; APP_LOG="" APP_CHANGED=0 GL=CT DRY_RUN=0 HELPER_REPO=o/app HELPER_VERSION_FILE="" HELPER_SOURCE=${6:-cooldown} HELPER_REVIEW=0 HELPER_BREAKING=0 APP_MAJOR_GUARD=1
       echo "${5:-1.0.0}" >"$RUN_DIR/v"; A=$1 R=$2 O=$3 L=${4:-v1.1.0}
       gh_latest_tag() { echo "$L"; }; helper_cooldown_urls() { echo "https://r/ProxmoxVE/pve000 https://r/core/core00"; }; helper_version() { cat "$RUN_DIR/v"; }
       gsh() { case $2 in *"cat /usr/bin/update"*) echo 'export SCRIPT_SLUG="app"' ;; *) echo "$A" >"$RUN_DIR/v"; printf '%s\n' "$O"; return "$R" ;; esac; }
@@ -358,6 +358,7 @@ hs_t() { # version-after rc output [latest] [installed] -> "rc|changed|APP_LOG|n
 HS_PIN=$'\r\033[K  \xe2\x9c\x94\xef\xb8\x8f  \033[1;92mNo update available: App (1.0.0) - update held back: each release is tested individually\033[m'
 HS_OS=$'\n  \xe2\x9c\x96\xef\xb8\x8f  \033[01;31mContainer OS debian 12 does not match the recommended debian 13 \xe2\x80\x94 skipping update.\033[m\n  \xe2\x9c\x96\xef\xb8\x8f  \033[01;31mUpgrade the container OS to debian 13 first, then run this update again\033[m\n'
 eq "helper app: updated"                         "0|1|helper: 1.0.0 -> 1.1.0; |"                       "$(hs_t 1.1.0 0 'Completed Successfully!')"
+eq "helper app: updated with HELPER_SOURCE=upstream" "0|1|helper: 1.0.0 -> 1.1.0; |"                 "$(unset HR_INFO; hs_t 1.1.0 0 ok v1.1.0 1.0.0 upstream)"
 eq "helper app: the script failed -> failed"     "1|0|helper update FAILED (rc=1, version 1.0.0); |"   "$(hs_t 1.0.0 1 'error')"
 eq "helper app: held back by the project -> no failure, nothing to decide" \
    "0|0|helper: stays on 1.0.0, the community scripts hold v1.1.0 back; |"  "$(hs_t 1.0.0 0 "$HS_PIN")"
@@ -1049,6 +1050,21 @@ eq "outbox: kept when ntfy is down, one fallback alert after NOTIFY_FALLBACK_HOU
 eq "config: NOTIFY_STYLE / DIGEST_DAY / NOTIFY_FALLBACK_URL" "NOTIFY_STYLE=digest|DIGEST_DAY=Sun|L1: DIGEST_DAY must be one of Mon|Tue|Wed|Thu|Fri|Sat|Sun, got 'sunday'" \
    "$(cf global 'NOTIFY_STYLE=digest')|$(cf global 'DIGEST_DAY=Sun')|$(cf global 'DIGEST_DAY=sunday')"
 
+echo "== a guest's part of the run that dies half-way (guest_run)"
+gr_t() { # what process_guest does -> the result lines and what else happened
+    ( RUN_DIR=$(mktemp -d); DO=$1; UNIT_PREFIX=pve-patchpilot; log() { :; }; result() { echo "$*" | tee -a "$RUN_DIR/results"; }; g_label() { echo CT; }; g_name() { echo beta; }; g_shutdown() { echo "shutdown $1"; }
+      process_guest() { eval "$DO"; }; guest_run 102 2>/dev/null; rm -rf "$RUN_DIR" )
+}
+GR='ct=102 name=beta status=failed reason="pve-patchpilot itself broke off in the middle of this guest and checked nothing after that. The journal says where (journalctl -u pve-patchpilot-guests): please report it'
+eq "a guest with a result: nothing added"             "ct=102 name=beta status=ok"  "$(gr_t 'result ct=102 name=beta status=ok')"
+eq "a failed guest with a result: nothing added"      "ct=102 name=beta status=failed" "$(gr_t 'result ct=102 name=beta status=failed; return 1')"
+eq "died before the snapshot: in the report"          "$GR\""  "$(gr_t ': "$NOT_SET_ANYWHERE"; result ct=102 status=ok')"
+eq "died after it: in the report, with the way back"  "$GR. Back to before the update: pve-patchpilot rollback 102 s1\" snap=s1" "$(gr_t 'echo s1 >"$RUN_DIR/snap.102"; exit 3')"
+eq "killed after it had started a stopped guest: shut down again" "shutdown 102|$GR. Back to before the update: pve-patchpilot rollback 102 s1\" snap=s1" \
+   "$(gr_t 'echo s1 >"$RUN_DIR/snap.102"; : >"$RUN_DIR/started.102"; kill -9 $BASHPID' | paste -sd'|')"
+eq "another guest's result does not count for this one" "ct=1024 name=x status=ok|$GR\"" "$(gr_t 'result ct=1024 name=x status=ok; exit 1' | paste -sd'|')"
+eq "the run uses it for every guest" "1" "$(sed -n '/^main()/,/^}/p' "$LIB/guests.sh" | grep -c '^        guest_run "$id"$')"
+
 echo "== held items, approve, snooze, tap-to-approve (held.py, held.sh, listen.py)"
 eq "pinplan: an approved version beyond the policy is taken (here its notes still need a look)" \
    "notes v3.4.2|beyond v3.4.2 major|notes v3.0.0" \
@@ -1539,7 +1555,7 @@ eq "breaking: no number, no date: held all the same, under a token of its own; c
 eq "breaking: the scripts of one moment have a change or they don't, whether they ran last time or run tonight" "none ok|hold later|hold later" \
    "$(for t in '2026-12-07 20:31:00' '2026-12-07 20:30:59' '2026-12-07 20:30:00'; do
         echo "$(brk1 app "$t" '' '' | cut -d' ' -f1) $(brk1 app 2026-12-01 "$t" pr20103 | cut -d' ' -f1)"; done | paste -sd'|')"
-eq "breaking: not the lists they should brk_at -> rc 1, never \"nothing new\"" "rc=1 rc=1 rc=1 rc=1 rc=1 rc=1" \
+eq "breaking: not the lists they should be -> rc 1, never \"nothing new\"" "rc=1 rc=1 rc=1 rc=1 rc=1 rc=1" \
    "$(for l in '<html>' '{"error":"x"}' '[{"id":1}]'; do brk app 2026-12-01 '' '' <(echo "$l") "$BRKF/feed.rss"; done | paste -sd' ') $(for f in '<html>' '<rss><channel></channel></rss>' '<!DOCTYPE r [<!ENTITY a "b">]><rss><channel></channel></rss>'; do brk app 2026-12-01 '' '' "$BRKF/list.json" <(echo "$f"); done | paste -sd' ')"
 eq "breaking: an item that names no script -> rc 1" "rc=1" "$(brk app 2026-12-01 '' '' "$BRKF/list.json" <(sed 's/Affected script: other/For: other/' "$BRKF/feed.rss"))"
 eq "breaking: long texts are cut" "1 1" "$(brk app 2026-12-01 '' '' <(python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); d[0]["summary"] = "x" * 5000; d[0]["pre_update_steps"] = ["y" * 5000] * 50; print(json.dumps(d))' "$BRKF/list.json") "$BRKF/feed.rss" |
@@ -1559,8 +1575,8 @@ eq "helper_since: the last run noted it; a state file of 0.4 and older: its date
 eq "helper_since: updated by hand after that, or never by pve-patchpilot -> the scripts of that hour" "11 11" \
    "$(brk_since $((BRKN - 10 * 3600)) $((BRKN - 100 * 3600)) $((BRKN - 200 * 3600))) $(brk_since $((BRKN - 10 * 3600)))"
 eq "helper_since: a version file without a real date, or none -> 30 days" "720 720 720" "$(brk_since 499162500) $(brk_since 0) $(brk_since '')"
-eq "a list that can't brk_at read: wait, wait, wait, then go on without it; a failure long ago does not count; dry run: nothing noted" "0 0 0 1|0|0 none" \
-   "$( PP_STATE_DIR=$(mktemp -d); DRY_RUN=0; T0=$BN; date() { echo $((T0 + D * 86400)); }
+eq "a list that can't be read: wait, wait, wait, then go on without it; a failure long ago does not count; dry run: nothing noted" "0 0 0 1|0|0 none" \
+   "$( PP_STATE_DIR=$(mktemp -d); DRY_RUN=0; T0=$BRKN; date() { echo $((T0 + D * 86400)); }
        for D in 0 1 2 3; do breaking_wait; echo $?; done | paste -sd' ' | tr '\n' '|'; D=20; breaking_wait; printf '%s|' $?
        rm -rf "$PP_STATE_DIR/helper"; DRY_RUN=1; breaking_wait; echo "$? $(ls "$PP_STATE_DIR/helper" 2>/dev/null || echo none)"; rm -rf "$PP_STATE_DIR" )"
 
@@ -1602,7 +1618,7 @@ eq "app: script changes to review: asked the same night too; not in a dry run, n
    "$(brk_app apply '' '7/5/warn' REVIEW=1 | cut -d'|' -f3)|$(brk_app plan '' '7/5/warn' REVIEW=1 | cut -d'|' -f3)|$(brk_app apply '' '7/1/warn' REVIEW=1 | cut -d'|' -f3)"
 eq "app: the last run is longer ago than the list goes back -> the app's own feed" "/breaking-changes /breaking-changes/rss /breaking-changes/rss?slug=app" "$(brk_app apply '' '' AGE=300 | cut -d'|' -f5)"
 eq "app: HELPER_BREAKING=0 -> not asked, and the scripts' own stop stays" "0|helper: 1.0.0 -> 1.1.0; ||0|" "$(brk_app apply '' '7/5/warn' HELPER_BREAKING=0)"
-eq "app: the list can't brk_at read -> not tonight" "0|helper: 1.0.0 -> v1.1.0 blocked (the list of breaking changes is not readable, next run tries again); ||" "$(brk_app apply '' '7/5/warn' SITE=down | cut -d'|' -f1-4)"
+eq "app: the list can't be read -> not tonight" "0|helper: 1.0.0 -> v1.1.0 blocked (the list of breaking changes is not readable, next run tries again); ||" "$(brk_app apply '' '7/5/warn' SITE=down | cut -d'|' -f1-4)"
 eq "app: ...for the third day -> it goes on, says so, and leaves the scripts' own check on" "0|helper: 1.0.0 -> 1.1.0; ||0|1" \
    "$(brk_app apply '' '7/5/warn' SITE=down 'BEFORE=mkdir "$PP_STATE_DIR/helper"; echo "$((BRKN - 3 * 86400)) $((BRKN - 86400))" >"$PP_STATE_DIR/helper/list-unreadable"' \
           'AFTER=printf "|%s" "$(grep -c "go ahead without that check" "$RUN_DIR/notices")"' | cut -d'|' -f1-4,6)"

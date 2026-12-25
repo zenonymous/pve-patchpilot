@@ -47,7 +47,8 @@
 #            replaced is restarted (RESTART_OUTDATED)
 #   scripts: community-scripts apps with a stand-in for GitHub and the scripts (no real app): a script that installs
 #            nothing (an older OS than it wants, a version held back, the script is gone) is no failed update and the OS
-#            updates stay; one that works updates the app; one that breaks off is rolled back
+#            updates stay; one that works updates the app; one that breaks off is rolled back; HELPER_SOURCE=upstream; a
+#            breaking change the project announced holds the update until it is approved and the scripts have it
 #   immich, pihole, helper: the app updaters against the real apps (Immich; Pi-hole; Gotify through its community-scripts
 #            updater), NOT in the default list: they use today's upstream releases. From the release before, with data in
 #            it: an update that fails after it ran is rolled back with the data intact, then the update goes through;
@@ -1092,11 +1093,18 @@ if want helper; then
     hver() { gexec "$I" 'curl -fsS -m 5 http://127.0.0.1/version | jq -r .version' 2>/dev/null; }
     hdata() { gexec "$I" 'curl -fsS -m 5 -u admin:admin http://127.0.0.1/message | jq -r "[.messages[].message] | sort | join(\",\")"' 2>/dev/null; }
     ok  "setup: $HO runs with 3 messages"          "${HO#v} m1,m2,m3" "$(hver) $(hdata)"
-    hconf() { printf '%s\n' 'OS_UPDATE=0' 'APPS=(helper)' 'HELPER_REPO=gotify/server' 'HELPER_VERSION_FILE=/root/.gotify' 'BISECT=0' \
+    # (HELPER_BREAKING=0: whatever the project announces that week must not hold this test's update)
+    hconf() { printf '%s\n' 'OS_UPDATE=0' 'APPS=(helper)' 'HELPER_REPO=gotify/server' 'HELPER_VERSION_FILE=/root/.gotify' 'BISECT=0' 'HELPER_BREAKING=0' \
         "CHECKS=(\"http://{ip}/health\"${1:+ \"$1\"})" >"$W/conf/guests.d/$I.conf"; }
     hconf "guest:grep -qx ${HO#v} /root/.gotify"
     run "$I" --dry-run
     okm "dry run names the pinned script"          'would run ct/gotify.sh via cooldown @[0-9a-f]{12}' "$(cat "$LOGF")"
+    # the project's real lists: readable, and an app that was not updated for long gets its whole history (Gotify 3, July 2026)
+    sed -i 's/^HELPER_BREAKING=0/HELPER_BREAKING=1/' "$W/conf/guests.d/$I.conf"
+    run "$I" --dry-run; okm "the real list of breaking changes is readable" 'breaking changes of gotify since [0-9-]+ [0-9:]+: (none|hold)' "$(cat "$LOGF")"
+    gexec "$I" 'touch -d "2024-01-01" /root/.gotify'; run "$I" --dry-run; gexec "$I" 'touch /root/.gotify'
+    okm "...and so is the app's own"               'breaking changes of gotify since 2023-12-31 [0-9:]+: hold .*pr[0-9]+' "$(cat "$LOGF")"
+    hconf "guest:grep -qx ${HO#v} /root/.gotify"
     run "$I"
     ok  "update that ends unhealthy -> rolled back" "rolled-back" "$(field "$RES" status)"
     okm "the update had really run"                "helper: ${HO#v} -> ${HN#v}" "$(field "$RES" apps)"
@@ -1124,6 +1132,7 @@ class H(http.server.BaseHTTPRequestHandler):
             if p[-2:] == ["releases", "latest"]: b = json.dumps({"tag_name": read("latest")})
             elif p[0] == "repos" and p[-1] == "commits": b = json.dumps([{"sha": read("sha")}])
             elif p[0] == "community-scripts" and p[-1] == "ppapp.sh": b = read("ppapp.sh") + "\n"
+            elif p[:2] == ["api", "breaking-changes"]: b = read("feed" if p[-1] == "rss" else "list")
             else: raise OSError
         except OSError:
             self.send_error(404); return
@@ -1136,7 +1145,10 @@ PY
     BIP=$(ip -4 -o addr show dev "$BRIDGE" | awk '{sub("/.*", "", $4); print $4; exit}')
     python3 -I "$W/csmock.py" "$CS" "$BIP" >/dev/null 2>&1 & GHPID=$!
     for _ in $(seq 1 40); do [ -s "$CS/port" ] && break; sleep 0.25; done
-    PP_GITHUB_API=http://$BIP:$(cat "$CS/port"); PP_GITHUB_RAW=$PP_GITHUB_API; export PP_GITHUB_API PP_GITHUB_RAW
+    PP_GITHUB_API=http://$BIP:$(cat "$CS/port"); PP_GITHUB_RAW=$PP_GITHUB_API; PP_SCRIPTS_SITE=$PP_GITHUB_API; export PP_GITHUB_API PP_GITHUB_RAW PP_SCRIPTS_SITE
+    # the project's lists of breaking changes: none for this app at first
+    brk() { printf '%s' "[${1:+{\"slug\":\"ppapp\",\"pr_number\":$1,\"pr_url\":\"https://github.com/community-scripts/ProxmoxVE/pull/$1\",\"pr_title\":\"ppapp moves out\",\"summary\":\"New directory.\",\"severity\":\"warning\",\"merged_at\":\"$(date -u -d "$2" '+%F %T.000Z')\",\"action\":\"block\",\"pre_update_steps\":[\"Stop your own cron job\"]\}}]" >"$CS/list"; }
+    brk; echo "<rss><channel><item><title>Old (other)</title><guid>https://github.com/community-scripts/ProxmoxVE/pull/1</guid><pubDate>$(date -uR -d '-300 days')</pubDate><description>Affected script: other. Severity: warning.</description></item></channel></rss>" >"$CS/feed"
     echo 1.1.0 >"$CS/latest"; printf 'a%.0s' $(seq 40) >"$CS/sha"
     mkct "$I" 'debian-13-standard' pp-e2e-scripts
     gexec "$I" 'set -e; export DEBIAN_FRONTEND=noninteractive; apt-get -qq update; apt-get -qq install -y curl >/dev/null 2>&1
@@ -1163,7 +1175,24 @@ PY
     ok  "...with the pinned scripts"                  "$PP_GITHUB_RAW/community-scripts/core/$(cat "$CS/sha")" "$(gexec "$I" 'cat /root/core-url')"
     echo 1.2.0 >"$CS/latest"; printf '%s\n' 'systemctl stop ppapp; echo "download failed"; exit 1' >"$CS/ppapp.sh"; run "$I"
     ok  "a script that breaks off: rolled back"       "rolled-back|1.1.0 active" "$(field "$RES" status)|$(sleep 3; sver)"
-    kill "$GHPID" 2>/dev/null; unset PP_GITHUB_API PP_GITHUB_RAW; GHPID=""
+    echo HELPER_SOURCE=upstream >>"$W/conf/guests.d/$I.conf"; gexec "$I" 'echo "echo 1.2.0 >/root/.app" >>/usr/bin/update'; run "$I"
+    ok  "HELPER_SOURCE=upstream: the guest's own update command" "updated|helper: 1.1.0 -> 1.2.0; |1.2.0 active" "$(field "$RES" status)|$(field "$RES" apps)|$(sver)"
+    # breaking changes. The version file gets an old date, so that the last run of pve-patchpilot counts (with scripts 3 days
+    # old), however fast this test is
+    gexec "$I" 'echo "echo 1.3.0 >/root/.app; echo \"force=\$var_force_breaking_update\" >/root/force" >>/usr/bin/update; touch -d "10 days ago" /root/.app'
+    echo 1.3.0 >"$CS/latest"; brk 7 '-2 days'; run "$I"
+    ok  "breaking change: the app waits"              "ok|helper: 1.2.0 -> 1.3.0 blocked (breaking change pr7); |1.2.0 active" "$(field "$RES" status)|$(field "$RES" apps)|$(sver)"
+    ok  "...the notice has the steps"                 "1" "$(grep -c "Before the update: Stop your own cron job" "$LOGF")"
+    hid=$(pp held | awk '/ppapp moves out/ {print $1; exit}')
+    okm "...held ID shows it again"                   "ppapp moves out .*Stop your own cron job.*pull/7" "$(pp held "$hid" 2>&1 | tr '\n' ' ')"
+    okm "...approve"                                  "It goes ahead with the next run" "$(pp approve "$hid" 2>&1 | tail -n 1)"; run "$I"
+    ok  "approved: updated, the scripts' own stop is off" "updated|1.3.0 active|force=1" "$(field "$RES" status)|$(sver)|$(gexec "$I" 'cat /root/force')"
+    sed -i '/^HELPER_SOURCE=/d' "$W/conf/guests.d/$I.conf"; gexec "$I" 'touch -d "10 days ago" /root/.app'
+    echo 1.4.0 >"$CS/latest"; brk 8 '-1 day'; run "$I"; hid=$(pp held | awk '/ppapp moves out/ {print $1; exit}')
+    ok  "a very recent one, scripts 3 days old: held at once" "helper: 1.3.0 -> 1.4.0 blocked (breaking change pr8); " "$(field "$RES" apps)"
+    okm "...approved early: not before the scripts have it" "It goes ahead with the first run after 20[0-9-]+ [0-9:]+\\." "$(pp approve "$hid" 2>&1 | tail -n 1)"; run "$I"
+    okm "...and so it is"                             "^helper: 1.3.0 -> 1.4.0 blocked \\(pr8 approved, in the scripts from 20" "$(field "$RES" apps)"
+    kill "$GHPID" 2>/dev/null; unset PP_GITHUB_API PP_GITHUB_RAW PP_SCRIPTS_SITE; GHPID=""
 fi
 
 if want vendor; then

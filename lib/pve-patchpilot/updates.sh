@@ -421,7 +421,7 @@ app_step() {
         fi
         latest=$(gh_latest_tag "$HELPER_REPO") || { APP_LOG+="helper: GitHub API error; "; return 2; }
         if ver_ge "$inst" "$latest"; then APP_LOG+="helper: $inst current; "; return 0; fi
-        local upd ctscript names urls="" why wait="" checked=0
+        local upd ctscript names urls="" why wait="" checked=0; HR_INFO=""   # (helper_review sets it; HELPER_SOURCE=upstream runs without one)
         if [ "$APP_MAJOR_GUARD" = 1 ] && [ "$(semver_major "$latest")" != "$(semver_major "$inst")" ] && ! is_approved helper-major "$id" "$latest"; then
             hold helper-major "$id" "$latest" "helper:$id:$latest" "$GL$id $name: $HELPER_REPO $latest (new major) available, installed $inst (notify-only, APP_MAJOR_GUARD)"
             wait=major
