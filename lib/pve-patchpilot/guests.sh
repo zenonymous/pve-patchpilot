@@ -91,6 +91,16 @@ backup_gate() {
 }
 
 # ---------- per-guest ----------
+# guest_run ID -> one guest, in a subshell of its own. Every way through process_guest ends with a result; without one it died
+# half-way (a bug in here, or something killed it): the report must not leave the guest out
+guest_run() {
+    local id=$1 snap
+    ( process_guest "$id" )
+    grep -qE "^(ct|vm)=$id " "$RUN_DIR/results" 2>/dev/null && return
+    GL=$(g_label "$id"); snap=$(cat "$RUN_DIR/snap.$id" 2>/dev/null)
+    if [ -e "$RUN_DIR/started.$id" ]; then log "  $GL$id was stopped before this run: shutting it down again"; g_shutdown "$id"; fi
+    result "${GL,,}=$id name=$(g_name "$id") status=failed reason=\"pve-patchpilot itself broke off in the middle of this guest and checked nothing after that. The journal says where (journalctl -u $UNIT_PREFIX-guests): please report it${snap:+. Back to before the update: pve-patchpilot rollback $id $snap}\"${snap:+ snap=$snap}"
+}
 process_guest() { # id
     local id=$1 name state pm pending sec snap="" base rc=0 out a was_running lock need avail st reason post good
     # per-guest config (subshell: does not leak)
@@ -148,12 +158,12 @@ process_guest() { # id
         pools_guard "$id" || { result "$RK=$id name=$name status=failed reason=\"$THIN_MSG\""; return; }
         snap=$(snap_create "$id") || vzdump_fallback "$id" ||
             { result "$RK=$id name=$name status=failed reason=\"$FB_REASON\""; return; }
-        log "  snapshot $snap"
+        log "  snapshot $snap"; echo "$snap" >"$RUN_DIR/snap.$id"
         if ! g_start "$id"; then
             [ "$AUTO_ROLLBACK" = 1 ] && rollback "$id" "$snap" 0
             result "$RK=$id name=$name status=failed reason=start-failed snap=$snap"; return
         fi
-        was_running=0
+        was_running=0; : >"$RUN_DIR/started.$id"
         wait_booted "$id" || log "  boot did not settle within ${BOOT_TIMEOUT}s"
         if [ "$GL" = VM ] && ! g_agent_up "$id"; then
             if [ "$AUTO_ROLLBACK" = 1 ]; then rollback "$id" "$snap" 0; else g_shutdown "$id"; fi
@@ -288,7 +298,7 @@ process_guest() { # id
             fi
             vzdump_fallback "$id" || { result "$RK=$id name=$name status=failed reason=\"$FB_REASON\""; return; }
         fi
-        log "  snapshot $snap"
+        log "  snapshot $snap"; echo "$snap" >"$RUN_DIR/snap.$id"
         if ! major_pin_apply "$id"; then   # (running guests only) without it apt would install the held vendor majors
             result "$RK=$id name=$name status=failed reason=\"could not restore the major-version pin after the snapshot; not updated\" snap=$snap"
             return
@@ -463,7 +473,7 @@ main() {
     [ "${#sel[@]}" -eq 0 ] && log "no guests selected"
 
     for id in "${sel[@]}"; do
-        ( process_guest "$id" )
+        guest_run "$id"
         [ -e "$RUN_DIR/kuma.$id" ] && kuma_stop "$(cat "$RUN_DIR/kuma.$id")"   # whichever way it ended
         major_pin_remove "$id"
         [ -e "$RUN_DIR/histpending.$id" ] &&

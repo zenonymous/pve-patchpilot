@@ -347,8 +347,8 @@ echo "== community script apps: what the script did, or why it did nothing"
 eq "cooldown: a guest's own number of days counts, whoever came first in the run" "c3 c3|c14 c14|c3 c3|4 lookups" \
    "$( RUN_DIR=$(mktemp -d); gh_commit_before() { echo x >>"$RUN_DIR/n"; echo "c$2"; }
        for HELPER_COOLDOWN_DAYS in 3 14 3; do helper_cooldown_urls | sed -E 's#https://[^ ]*/##g' | tr '\n' '|'; done; echo "$(wc -l <"$RUN_DIR/n") lookups"; rm -rf "$RUN_DIR" )"
-hs_t() { # version-after rc output [latest] [installed] -> "rc|changed|APP_LOG|notices"
-    ( RUN_DIR=$(mktemp -d); PP_STATE_DIR=$RUN_DIR; APP_LOG="" APP_CHANGED=0 GL=CT DRY_RUN=0 HELPER_REPO=o/app HELPER_VERSION_FILE="" HELPER_SOURCE=cooldown HELPER_REVIEW=0 APP_MAJOR_GUARD=1
+hs_t() { # version-after rc output [latest] [installed] [HELPER_SOURCE] -> "rc|changed|APP_LOG|notices"
+    ( RUN_DIR=$(mktemp -d); PP_STATE_DIR=$RUN_DIR; APP_LOG="" APP_CHANGED=0 GL=CT DRY_RUN=0 HELPER_REPO=o/app HELPER_VERSION_FILE="" HELPER_SOURCE=${6:-cooldown} HELPER_REVIEW=0 APP_MAJOR_GUARD=1
       echo "${5:-1.0.0}" >"$RUN_DIR/v"; A=$1 R=$2 O=$3 L=${4:-v1.1.0}
       gh_latest_tag() { echo "$L"; }; helper_cooldown_urls() { echo "https://r/ProxmoxVE/pve000 https://r/core/core00"; }; helper_version() { cat "$RUN_DIR/v"; }
       gsh() { case $2 in *"cat /usr/bin/update"*) echo 'export SCRIPT_SLUG="app"' ;; *) echo "$A" >"$RUN_DIR/v"; printf '%s\n' "$O"; return "$R" ;; esac; }
@@ -358,6 +358,7 @@ hs_t() { # version-after rc output [latest] [installed] -> "rc|changed|APP_LOG|n
 HS_PIN=$'\r\033[K  \xe2\x9c\x94\xef\xb8\x8f  \033[1;92mNo update available: App (1.0.0) - update held back: each release is tested individually\033[m'
 HS_OS=$'\n  \xe2\x9c\x96\xef\xb8\x8f  \033[01;31mContainer OS debian 12 does not match the recommended debian 13 \xe2\x80\x94 skipping update.\033[m\n  \xe2\x9c\x96\xef\xb8\x8f  \033[01;31mUpgrade the container OS to debian 13 first, then run this update again\033[m\n'
 eq "helper app: updated"                         "0|1|helper: 1.0.0 -> 1.1.0; |"                       "$(hs_t 1.1.0 0 'Completed Successfully!')"
+eq "helper app: updated with HELPER_SOURCE=upstream" "0|1|helper: 1.0.0 -> 1.1.0; |"                 "$(unset HR_INFO; hs_t 1.1.0 0 ok v1.1.0 1.0.0 upstream)"
 eq "helper app: the script failed -> failed"     "1|0|helper update FAILED (rc=1, version 1.0.0); |"   "$(hs_t 1.0.0 1 'error')"
 eq "helper app: held back by the project -> no failure, nothing to decide" \
    "0|0|helper: stays on 1.0.0, the community scripts hold v1.1.0 back; |"  "$(hs_t 1.0.0 0 "$HS_PIN")"
@@ -1146,6 +1147,21 @@ eq "outbox: kept when ntfy is down, one fallback alert after NOTIFY_FALLBACK_HOU
    "spooled=1 still=1 fallbacks=1 left=0 marker=0|Title: Night summary (delayed from DATE)" "$OB"
 eq "config: NOTIFY_STYLE / DIGEST_DAY / NOTIFY_FALLBACK_URL" "NOTIFY_STYLE=digest|DIGEST_DAY=Sun|L1: DIGEST_DAY must be one of Mon|Tue|Wed|Thu|Fri|Sat|Sun, got 'sunday'" \
    "$(cf global 'NOTIFY_STYLE=digest')|$(cf global 'DIGEST_DAY=Sun')|$(cf global 'DIGEST_DAY=sunday')"
+
+echo "== a guest's part of the run that dies half-way (guest_run)"
+gr_t() { # what process_guest does -> the result lines and what else happened
+    ( RUN_DIR=$(mktemp -d); DO=$1; UNIT_PREFIX=pve-patchpilot; log() { :; }; result() { echo "$*" | tee -a "$RUN_DIR/results"; }; g_label() { echo CT; }; g_name() { echo beta; }; g_shutdown() { echo "shutdown $1"; }
+      process_guest() { eval "$DO"; }; guest_run 102 2>/dev/null; rm -rf "$RUN_DIR" )
+}
+GR='ct=102 name=beta status=failed reason="pve-patchpilot itself broke off in the middle of this guest and checked nothing after that. The journal says where (journalctl -u pve-patchpilot-guests): please report it'
+eq "a guest with a result: nothing added"             "ct=102 name=beta status=ok"  "$(gr_t 'result ct=102 name=beta status=ok')"
+eq "a failed guest with a result: nothing added"      "ct=102 name=beta status=failed" "$(gr_t 'result ct=102 name=beta status=failed; return 1')"
+eq "died before the snapshot: in the report"          "$GR\""  "$(gr_t ': "$NOT_SET_ANYWHERE"; result ct=102 status=ok')"
+eq "died after it: in the report, with the way back"  "$GR. Back to before the update: pve-patchpilot rollback 102 s1\" snap=s1" "$(gr_t 'echo s1 >"$RUN_DIR/snap.102"; exit 3')"
+eq "killed after it had started a stopped guest: shut down again" "shutdown 102|$GR. Back to before the update: pve-patchpilot rollback 102 s1\" snap=s1" \
+   "$(gr_t 'echo s1 >"$RUN_DIR/snap.102"; : >"$RUN_DIR/started.102"; kill -9 $BASHPID' | paste -sd'|')"
+eq "another guest's result does not count for this one" "ct=1024 name=x status=ok|$GR\"" "$(gr_t 'result ct=1024 name=x status=ok; exit 1' | paste -sd'|')"
+eq "the run uses it for every guest" "1" "$(sed -n '/^main()/,/^}/p' "$LIB/guests.sh" | grep -c '^        guest_run "$id"$')"
 
 echo "== held items, approve, snooze, tap-to-approve (held.py, held.sh, listen.py)"
 eq "pinplan: an approved version beyond the policy is taken (here its notes still need a look)" \
