@@ -30,7 +30,7 @@
 #   docker : Docker image preflight with a private registry in the guest: a new image without the program its
 #            healthcheck runs is held (the other service is updated); accepted -> unhealthy -> rolled back; fixed -> updated
 #   qcow2  : VM with a qcow2 disk on file storage (E2E_FILE_STORAGES, default `dir` = a temporary dir storage; e.g.
-#            "dir nfs1" for an NFS storage too): PVE (qcow2-internal) snapshot, forced rollback, real update, `rollback`
+#            "dir nfs1" for an NFS or CIFS storage too): PVE (qcow2-internal) snapshot, forced rollback, real update, `rollback`
 #   podman : Podman (rootful, podman.socket, docker-compose as the compose provider) in a Debian container with a
 #            private registry: discover asks for podman-restart.service; a new image is pulled and started; an image
 #            that exits at start is rolled back and the app (restart: always) is back after the rollback
