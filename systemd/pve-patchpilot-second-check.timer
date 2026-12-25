@@ -1,0 +1,8 @@
+[Unit]
+Description=pve-patchpilot: second look at updated guests, hours later (runs along with the nightly timer)
+PartOf=pve-patchpilot-guests.timer
+
+[Timer]
+OnCalendar=*-*-* 09:30
+RandomizedDelaySec=15m
+Persistent=true

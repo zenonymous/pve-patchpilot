@@ -6,6 +6,7 @@
 #   pve-patchpilot host     [--dry-run] [--post-boot]                  update the PVE host (weekly timer)
 #   pve-patchpilot status                                              last runs, per-guest result, restore points
 #   pve-patchpilot rollback ID [SNAPSHOT|BACKUP] [--yes] [--dry-run]   undo an update (asks for the ID)
+#   pve-patchpilot second-check [--guest ID]... [--dry-run]            look again at updated guests, hours later (daily timer)
 #   pve-patchpilot inspect ID [SNAPSHOT] [--yes] [--dry-run]           copy a failed update's broken state, offline
 #   pve-patchpilot quarantine [list | release NAME[=VERSION]]          updates held back after breaking a guest
 #   pve-patchpilot away FROM..TO | until DATE | status | off          security-only updates while you're away
@@ -36,13 +37,13 @@ cmd=${1:-help}; [ $# -gt 0 ] && shift
 if ! command -v pveversion >/dev/null 2>&1 && { command -v proxmox-backup-manager >/dev/null 2>&1 || command -v pmgversion >/dev/null 2>&1; }; then
     case $cmd in
         guests) echo "pve-patchpilot: not a Proxmox VE host: no guests to update here (the host routine: pve-patchpilot host)"; exit 0 ;;
-        rollback|inspect|quarantine|space|away|digest|held|approve|snooze|listen|links|history|backups|restore-drill|release-upgrade|discover|init)
+        rollback|second-check|inspect|quarantine|space|away|digest|held|approve|snooze|listen|links|history|backups|restore-drill|release-upgrade|discover|init)
             echo "pve-patchpilot: '$cmd' is about guests; this is not a Proxmox VE host (here: host, doctor, status, check-config)" >&2; exit 2 ;;
     esac
 fi
 case $cmd in
     guests)          exec bash "$lib/guests.sh" "$@" ;;
-    status|rollback|inspect|quarantine|space|away|digest|held|approve|snooze|listen|links|history|backups|restore-drill) exec bash "$lib/guests.sh" "$cmd" "$@" ;;
+    status|rollback|second-check|inspect|quarantine|space|away|digest|held|approve|snooze|listen|links|history|backups|restore-drill) exec bash "$lib/guests.sh" "$cmd" "$@" ;;
     doctor)          exec bash "$lib/doctor.sh" "$@" ;;
     release-upgrade) exec bash "$lib/release.sh" "$@" ;;
     host)            exec bash "$lib/host.sh" "$@" ;;

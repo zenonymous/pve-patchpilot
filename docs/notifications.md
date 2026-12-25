@@ -60,6 +60,19 @@ Under the guest lines, things that are not failures but want a decision some day
 | `pve host: rollback did NOT happen` / `an update was interrupted` | the safety net itself failed | look now, on the console if need be |
 | `pve host: PVE <N> available (notify-only)` | a new Proxmox VE major release | upgrade by hand, with Proxmox's guide, when ready |
 
+## The second check, hours after an update
+
+`pve second check: CT105 web has a problem since its update` (high priority): the guest was updated during the night, was
+fine right after, and isn't any more. The message lists what is wrong and when the update was. Nothing was changed. Is
+the update to blame?
+
+- **Yes, or you can't tell, and what was written since doesn't matter:** `pve-patchpilot rollback ID SNAPSHOT` as in the
+  message. Then tag the guest `patchpilot-notify` until there is a fixed version.
+- **No, or the new data matters:** repair it in the guest, then `pve-patchpilot second-check --guest ID` looks again.
+
+The attached file has the logs, among them those of a service that keeps crashing. What it looks for exactly:
+[operations](operations.md#the-second-check).
+
 ## Other messages
 
 - `pve restore drills: N run, N not passed`: monthly with `RESTORE_DRILL=1`; a drill that failed means that backup

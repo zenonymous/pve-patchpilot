@@ -52,6 +52,7 @@ if [ "$ACTION" = uninstall ]; then
     echo "Removing pve-patchpilot from $PREFIX"
     # shellcheck disable=SC2086
     sysd disable --now $TIMERS 2>/dev/null || true
+    sysd stop pve-patchpilot-second-check.timer 2>/dev/null || true
     sysd disable pve-patchpilot-postboot.service 2>/dev/null || true
     sysd disable --now pve-patchpilot-listen.service 2>/dev/null || true
     rm -f "$UNITS"/pve-patchpilot-*.service "$UNITS"/pve-patchpilot-*.timer
@@ -96,6 +97,8 @@ sysd enable pve-patchpilot-postboot.service   # only acts after a reboot pve-pat
 if [ "$ENABLE" = 1 ]; then
     # shellcheck disable=SC2086
     sysd enable --now $TIMERS
+elif [ "$LIVE" = 1 ] && systemctl is-active --quiet pve-patchpilot-guests.timer; then
+    systemctl start pve-patchpilot-second-check.timer || true   # an upgrade: from the next boot on the nightly timer starts it
 fi
 
 cat <<EOF

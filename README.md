@@ -14,6 +14,7 @@ Major versions and distribution upgrades are never done automatically; you get t
 | **Snapshot first** | `pct`/`qm snapshot` before every change (vzdump backup if the storage can't snapshot). Retention per guest. |
 | **Update** | OS packages (apt, dnf/yum, apk; optional security-only), Docker Compose stacks, version-pinned compose apps (bump `.env` pins within a policy, after a cooldown, with a release-note scan), community helper-script apps (pinned to a commit at least N days old), Pi-hole. |
 | **Health check** | Zero-config: any port, service, container or web page that worked before the update and doesn't after. Plus new failed systemd units / crashed OpenRC services, Docker container health, and your own checks (HTTP, TCP, DNS, a command in the guest). |
+| **Look again later** | Some updates break hours later: a service that keeps crashing, memory that keeps growing, a log that fills the disk. At 09:30 every guest updated that night is looked at once more. A problem is one message with what is wrong and the command to roll back; nothing is rolled back by itself then, because that would lose the data written since. |
 | **Rehearse first** | Opt-in per guest (`REHEARSE=1`): the update is first installed on an instant, offline thin clone of the pre-update snapshot, with no network, no bind mounts and no devices. Only if the clone stays healthy is the real guest updated; if not, the real guest is never touched. |
 | **Release upgrades** | `pve-patchpilot release-upgrade <id>` moves a Debian container to the next release: rehearsed on an offline clone first (upgrade, reboot, health check, list of config files with new defaults), then the real guest, with a snapshot and automatic rollback. Never automatic. |
 | **Review helper scripts** | Before a community-scripts helper update runs a newer script version, the changes are reviewed: new download hosts, pipes into a shell, hidden code, remote access or destructive commands hold the update until you acknowledge them. |
@@ -105,6 +106,7 @@ pve-patchpilot guests [--dry-run] [--guest ID]... [--stopped] [--simulate-health
 pve-patchpilot host [--dry-run]
 pve-patchpilot status                                   last runs, per guest: result + newest restore point
 pve-patchpilot rollback ID [SNAPSHOT|BACKUP] [--dry-run] [--yes]
+pve-patchpilot second-check [--guest ID]... [--dry-run]            look again at updated guests, hours later
 pve-patchpilot inspect ID [FAILED-SNAPSHOT] [--dry-run] [--yes]   copy a failed update's broken state, offline
 pve-patchpilot quarantine [list | release NAME[=VERSION]]          updates held back after breaking a guest
 pve-patchpilot held [--all]                                        everything that waits for you, with an ID each
@@ -124,8 +126,9 @@ pve-patchpilot discover [--guest ID]... [--write]
 pve-patchpilot check-config                                        validate the config files
 pve-patchpilot version | help
 ```
-Schedule (systemd timers, all `Persistent=true`): running guests nightly 03:30, stopped guests the first Saturday of the
-month 02:00 (start, update, check, stop again), host Sundays 05:00. All runs share one lock.
+Schedule (systemd timers, all `Persistent=true`): running guests nightly 03:30 (and a second look at the updated ones at
+09:30), stopped guests the first Saturday of the month 02:00 (start, update, check, stop again), host Sundays 05:00. All
+runs share one lock.
 
 ## Configure
 - Global: `/etc/pve-patchpilot/pve-patchpilot.conf` (every setting is commented in [the example](etc/pve-patchpilot.conf.example)).

@@ -485,6 +485,101 @@ eq "rollback plan: VM snapshot, stopped" "qm rollback 900 patchpilot-x --start 0
 eq "rollback plan: CT backup, running" "pct stop 196|pct restore 196 local:backup/v.tar.zst --force --storage local-lvm|pct start 196" "$(GL=CT rollback_plan 196 backup local:backup/v.tar.zst 1 local-lvm | paste -sd'|')"
 eq "rollback plan: VM backup, stopped" "qmrestore local:backup/v.vma.zst 900 --force --storage local-lvm" "$(GL=VM rollback_plan 900 backup local:backup/v.vma.zst 0 local-lvm)"
 
+echo "== second check: what broke in the hours after an update (secondcheck.py, secondcheck.sh)"
+SC=$(mktemp -d); T0=$(date -u -d '2026-12-01 04:00' +%s)   # updated from 04:00 to 04:05, looked at again at 09:30
+scpy() { TZ=UTC python3 -I "$LIB/secondcheck.py" "$@"; }
+scpy info 'ct=102 name=web status=updated pkgs=12 sec=3 apps="paperless 2.1->2.2" snap=patchpilot-20261201-0400' "$T0" $((T0 + 300)) >"$SC/info"
+eq "second: the update, from its result line" "CT102 web 12 paperless 2.1->2.2 patchpilot-20261201-0400" \
+   "$(for k in label name pkgs apps snap; do scpy get "$SC/info" $k; done | paste -sd' ')"
+eq "second: its age" "19500" "$(scpy age "$SC/info" $((T0 + 19800)))"
+: >"$SC/hist"
+sc() { local n; for n in before after now; do printf '%b\n' "$1" >"$SC/$n"; shift; done   # three samples -> what is wrong
+       scpy compare "$SC/info" "$SC/before" "$SC/after" "$SC/now" "$SC/hist" 90 $((T0 + 19800)) | cut -f3- | paste -sd'|'; }
+eq "second: crash loops: a service and a container; two restarts are none" \
+   "service a.service keeps crashing: restarted by itself 8 times since the update|container app keeps crashing: restarted by itself 4 times since the update" \
+   "$(sc "" "svc a.service 1" "svc a.service 9\nsvc b.service 2\nctr app 4")"
+eq "second: the old version crashed even more often: no news" "" "$(sc "svc a.service 30" "" "svc a.service 12")"
+eq "second: a counter that began again" "service a.service keeps crashing: restarted by itself 4 times since the update" "$(sc "" "svc a.service 9" "svc a.service 4")"
+eq "second: out of memory" "it ran out of memory: processes were killed once since the update" "$(sc "oom 0" "oom 0" "oom 1")"
+eq "second: it ran out of memory before the update too: no news" "" "$(sc "oom 5" "oom 5" "oom 6")"
+eq "second: memory nearly full, and what uses it" "its memory is nearly full: 95% of 977 MiB (50% before the update); the largest processes: java 781 MiB" \
+   "$(sc "mem 1000000 500000" "mem 1000000 520000" "mem 1000000 950000\ntop 800000 java")"
+eq "second: always was that full: no news" "" "$(sc "mem 1000000 920000" "mem 1000000 900000" "mem 1000000 950000")"
+schist() { python3 -I -c 'import json, sys   # Proxmox history: 40% until the update, then so many points more every hour
+t0, rate = int(sys.argv[1]), float(sys.argv[2])
+print(json.dumps([{"time": t, "maxmem": 1000, "mem": 10 * (40 + max(0, t - t0 - 300) / 3600 * rate)} for t in range(t0 - 86400, t0 + 19800, 60)]))' "$T0" "$1" >"$SC/hist"; }
+schist 5
+eq "second: memory growing hour after hour" \
+   "its memory use keeps growing: at most 40% in the day before the update, 66% of 977 MiB now, about 5 points more every hour: full in about 7 hours" \
+   "$(sc "mem 1000000 400000" "mem 1000000 400000" "mem 1000000 670000")"
+eq "second: ...but the guest itself says it is cache: no news" "" "$(sc "mem 1000000 400000" "mem 1000000 400000" "mem 1000000 420000")"
+schist 0.5
+eq "second: a little more every hour is normal" "" "$(sc "mem 1000000 400000" "mem 1000000 400000" "mem 1000000 430000")"
+: >"$SC/hist"
+eq "second: disk over the limit" "disk / is 93% full, 2.1 GiB free (70% right after the update)" "$(sc "" "disk\t/\t70\t9000" "disk\t/\t93\t2100")"
+eq "second: disk already over it: the nightly run says so" "" "$(sc "" "disk\t/\t92\t2500" "disk\t/\t93\t2100")"
+eq "second: disk filling up" "disk /var lib fills up: 37.1 GiB more since the update, 21.5 GiB free: full in about 3 hours at this rate" \
+   "$(sc "" "disk\t/var lib\t40\t60000" "disk\t/var lib\t62\t22000")"
+eq "second: slowly growing disk: no news" "" "$(sc "" "disk\t/\t40\t60000" "disk\t/\t46\t54000")"
+eq "second: nothing known: nothing said, no error" "0" "$(rm -f "$SC/before" "$SC/after" "$SC/now"; scpy compare "$SC/info" "$SC/before" "$SC/after" "$SC/now" "$SC/none" 90 $((T0 + 19800)); echo $?)"
+sct() { printf '%s' "$1" | scpy tasks 1000; }
+eq "second: rolled back since" "rolled-back" "$(sct '[{"type":"vzrollback","starttime":2000,"status":"OK"},{"type":"vzstart","starttime":2005,"status":"OK"}]')"
+eq "second: a failed rollback, or one before the update, is none" "|" "$(sct '[{"type":"vzrollback","starttime":2000,"status":"snapshot not found"}]')|$(sct '[{"type":"qmrollback","starttime":900,"status":"OK"}]')"
+eq "second: someone stopped it; started again" "stopped|" \
+   "$(sct '[{"type":"vzstart","starttime":1500,"status":"OK"},{"type":"vzshutdown","starttime":2000,"status":"OK"}]')|$(sct '[{"type":"qmstop","starttime":1500,"status":"OK"},{"type":"qmstart","starttime":2000,"status":"OK"}]')"
+eq "second: no task list" "" "$(sct '')"
+eq "second: the message" "CT102 web: updated 04:05 (12 packages; paperless 2.1->2.2) and fine then. Now, 5 hours later:
+- new failed units: a.service
+- lost: web 80
+- it ran out of memory
+Nothing was changed. If the update caused it, go back to before it: pve-patchpilot rollback 102 patchpilot-20261201-0400 (or in Proxmox: CT102 > Snapshots > patchpilot-20261201-0400 > Rollback). Everything written to CT102 since 04:00 is lost then, including app data. Tag it patchpilot-notify afterwards, or the next nightly run installs the same update again." \
+   "$(printf 'new failed units: a.service; lost: web 80\nit ran out of memory\n' | scpy message "$SC/info" $((T0 + 19800)) snapshot "$T0" patchpilot-notify)"
+eq "second: the message when the snapshot is gone" "Nothing was changed. The restore point from before the update (patchpilot-20261201-0400) is gone, so there is nothing to roll back to." \
+   "$(echo x | scpy message "$SC/info" $((T0 + 19800)) gone 0 patchpilot-notify | tail -n 1)"
+# the whole thing against a stub guest: $SC/guest = its sample, $SC/health = what the health check finds
+scrun() { ( SECOND_DIR=$SC/state; RUN_DIR=$SC/run; DRY_RUN=0; MODE=auto; NODE=pve; KEEP_EVIDENCE=0; RETRY_WAIT=0; PP_CONF_DIR=$SC/conf
+            take_lock() { :; }; outbox_flush() { :; }; log() { echo "$*"; }; apply_tags() { :; }; wait_booted() { :; }; g_label() { echo CT; }; g_name() { echo web; }
+            mktemp() { mkdir -p "$SC/run2"; echo "$SC/run2"; }; g_cfg() { [ ! -e "$SC/deleted" ]; }; g_status() { cat "$SC/power"; }; g_failed_units() { :; }
+            gsh() { [ -s "$SC/guest" ] && printf '%b\n' "$(cat "$SC/guest")"; }; pvesh() { [[ $* != */tasks* ]] || cat "$SC/tasks"; }
+            health_wait() { HEALTH_MSG=$(cat "$SC/health"); [ -z "$HEALTH_MSG" ]; }
+            restore_points() { printf 'snapshot\tpatchpilot-20261201-0400\t%s\n' "$T0"; }; notify() { printf '%s|%s|%s\n' "$1" "$2" "$4" >"$SC/sent"; }
+            "$@" ); }
+scnight() { # RESULT-LINE: a nightly run that ends so, five hours ago
+    rm -rf "$SC/state" "$SC/run" "$SC/sent"; mkdir -p "$SC/run" "$SC/conf"; : >"$SC/health"; : >"$SC/tasks"; echo running >"$SC/power"; echo "svc a.service 0\noom 0" >"$SC/guest"
+    scrun second_before 102; echo "$1" >"$SC/run/results"; scrun second_note 102
+    [ -e "$SC/state/102/info.json" ] && python3 -I -c 'import json, sys, time
+d = json.load(open(sys.argv[1])); d["start"] = int(time.time()) - 18300; d["end"] = d["start"] + 300; json.dump(d, open(sys.argv[1], "w"))' "$SC/state/102/info.json"; }
+SCU='ct=102 name=web status=updated pkgs=3 sec=1 apps="" snap=patchpilot-20261201-0400'
+scsent() { if [ -e "$SC/sent" ]; then echo sent; else echo 'no message'; fi; }
+scres() { python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["result"], d["text"])' "$SC/state/102/result.json" 2>/dev/null || echo none; }
+scnight "${SCU/updated/ok}"
+eq "second: nothing was updated: nothing to look at again" "second check: 0 guest(s) looked at, 0 with a problem" "$(scrun cmd_second_check)"
+scnight "$SCU"
+eq "second: all fine: no message" "CT102 web: fine|second check: 1 guest(s) looked at, 0 with a problem|ok fine|no message" "$(scrun cmd_second_check | paste -sd'|')|$(scres)|$(scsent)"
+eq "second: each update is looked at once" "second check: 0 guest(s) looked at, 0 with a problem" "$(scrun cmd_second_check)"
+echo "svc a.service 7" >"$SC/guest"; echo "lost: port 80 nginx" >"$SC/health"
+eq "second: --guest looks again; --dry-run keeps nothing" "second check: 1 guest(s) looked at, 1 with a problem|ok fine" "$(scrun cmd_second_check --guest 102 --dry-run | tail -n 1)|$(scres)"
+scrun cmd_second_check --guest 102 >/dev/null
+eq "second: a problem: one message, high priority" "pve second check: CT102 web has a problem since its update|high|1|1" "$(head -n 1 "$SC/sent" | cut -d'|' -f1,2)|$(grep -c '^- lost: port 80 nginx$' "$SC/sent")|$(grep -c 'a.service keeps crashing: restarted by itself 7 times' "$SC/sent")"
+eq "second: ...and kept for the status" "problem lost: port 80 nginx; service a.service keeps crashing: restarted by itself 7 times since the update" "$(scres)"
+eq "second: status shows it under the guest" "1" \
+   "$(mkdir -p "$SC/st"; cp -r "$SC/state" "$SC/st/second"; printf '102\tCT\tweb\trunning\t\t0\n' | status_render "$SC/st" | grep -cE -- '-> second check [0-9: -]+: lost: port 80 nginx; service a')"
+scnight "$SCU"; echo stopped >"$SC/power"
+eq "second: not running any more" "problem it is not running any more, and nobody stopped it from Proxmox" "$(scrun cmd_second_check >/dev/null; scres)"
+scnight "$SCU"; echo stopped >"$SC/power"; echo '[{"type":"vzstop","starttime":9999999999,"status":"OK"}]' >"$SC/tasks"
+eq "second: someone stopped it: left alone, no message" "skipped stopped since|no message" "$(scrun cmd_second_check >/dev/null; scres)|$(scsent)"
+scnight "$SCU"; echo '[{"type":"vzrollback","starttime":9999999999,"status":"OK"}]' >"$SC/tasks"; echo "lost: x" >"$SC/health"
+eq "second: rolled back since: left alone" "skipped rolled back since|no message" "$(scrun cmd_second_check >/dev/null; scres)|$(scsent)"
+scnight "$SCU"; : >"$SC/guest"
+eq "second: it hangs" "problem commands in it no longer finish (tried twice, 60 seconds each)" "$(scrun cmd_second_check >/dev/null; scres)"
+scnight "$SCU"; sed -i 's/"end": [0-9]*/"end": 9999999999/' "$SC/state/102/info.json"
+eq "second: updated just now: next time" "102: updated less than 2 hours ago, next time" "$(scrun cmd_second_check | head -n 1)"
+touch "$SC/deleted"; scrun cmd_second_check >/dev/null
+eq "second: a deleted guest is forgotten" "0" "$(find "$SC/state" -mindepth 1 | wc -l)"
+eq "second: the sample script runs here, and is read back" "1 1" \
+   "$( (gsh() { sh -c "$2" sh "$3"; }; GL=CT; second_sample 102 >"$SC/now"); echo "$(grep -cE '^mem [0-9]+ [0-9]+$' "$SC/now") $(grep -c '^top ' "$SC/now" | sed 's/[1-3]/1/')")"
+rm -rf "$SC"; unset -f scpy sc schist sct scrun scnight scsent scres
+
 echo "== config parser (ppconf.py: nothing in a config file is executed)"
 PPC() { python3 -I "$LIB/ppconf.py" "$@"; }
 cf() { local f; f=$(mktemp); printf '%s\n' "$2" >"$f"; PPC "$1" "$f" 2>&1 | sed "s|^$f:|L|"; rm -f "$f"; }
