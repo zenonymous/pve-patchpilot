@@ -1,8 +1,8 @@
 #!/bin/bash
 # tools/nested-test.sh -- real-host tests in a throwaway nested Proxmox VE VM.
 #
-#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | zfs-mirror | zfs-bios | ext4), a Proxmox Backup Server
-#                                    (pbs: ext4, pbs-zfs) or a Mail Gateway (pmg: ext4) into a new test VM from an
+#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | zfs-mirror | zfs-bios | ext4 | xfs), a Proxmox Backup
+#                                    Server (pbs: ext4, pbs-zfs) or a Mail Gateway (pmg: ext4) into a new test VM from an
 #                                    auto-install ISO (zfs-bios: legacy BIOS, so GRUB managed by proxmox-boot-tool),
 #                                    switch it to the no-subscription repo, upgrade, snapshot `clean-install`
 #   nested-test.sh prepare           copy THIS checkout into it, install, add test guests, snapshot `prepared`
@@ -18,7 +18,8 @@
 #                                    the guest run skips it, doctor names the dataset
 #                                    byhand: HOST_REBOOT=0 with the kernel trial set up, on the older kernel: after a host
 #                                    run, a plain reboot must boot the newest kernel (2 reboots, then rolled back)
-#                                    e2e:...qcow2... also runs on a loopback NFS storage, added for the run only;
+#                                    e2e:...qcow2... also runs on a network share of the test VM itself, added for the run
+#                                    only: CIFS on hosts with an LVM root, NFS on ZFS hosts (the scenario is the same);
 #                                    e2e:...pbs... installs Proxmox Backup Server in the test VM (a datastore and a
 #                                    PVE storage for it, removed after the run; the package stays)
 #                                    A suite that needs the internet and fails while the connection was down gets one
@@ -38,7 +39,7 @@
 #   NT_IP (CIDR) NT_GW NT_DNS             the test VM's static address (required)
 #   NT_VMID (9001) NT_VMID_MIN (9000) NT_VMID_MAX (9099) NT_POOL (pp-ci) NT_NODE (this host's name)
 #   NT_STORAGE (local-lvm) NT_ISO_STORAGE (local) NT_BRIDGE (vmbr0) NT_TAGS (more tags, e.g. one that keeps
-#   an updater away) NT_CORES (4) NT_MEM (8192) NT_DISK_GB (64; ext4: 96) NT_MIN_FREE_GB (150)
+#   an updater away) NT_CORES (4) NT_MEM (8192) NT_DISK_GB (64; ext4, xfs: 96) NT_MIN_FREE_GB (150)
 #   NT_GUEST_NET (10.99.0)                the test guests' private /24 inside the test VM (bridge vmbr1, DHCP from
 #                                         dnsmasq, NAT out): they never take addresses on the outer network
 #   NT_ISO_URL NT_ISO_SHA256              the PVE installer ISO; without a checksum it is checked against the
@@ -170,7 +171,7 @@ trap 'serial_stop; [ -z "$NET_PID" ] || kill "$NET_PID" 2>/dev/null' EXIT
 
 # ---------- build ----------
 lay_product() { case $1 in pbs*) echo pbs ;; pmg*) echo pmg ;; *) echo pve ;; esac; }   # LAYOUT -> pve | pbs | pmg
-lay_fs() { case $1 in ext4|pbs|pmg) echo ext4 ;; *) echo zfs ;; esac; }                # LAYOUT -> ext4 | zfs
+lay_fs() { case $1 in ext4|pbs|pmg) echo ext4 ;; xfs) echo xfs ;; *) echo zfs ;; esac; }   # LAYOUT -> ext4 | xfs | zfs
 answer() { # LAYOUT PASSWORD PUBKEY -> answer.toml for the automated installer
     local fs disks='"sda"'; fs=$(lay_fs "$1"); [ "$1" = zfs-mirror ] && disks='"sda", "sdb"' 
     cat <<EOF
@@ -197,7 +198,7 @@ disk-list = [$disks]
 EOF
     [ "$fs" = zfs ] && [ "$1" != zfs-mirror ] && echo 'zfs.raid = "raid0"'
     [ "$1" = zfs-mirror ] && echo 'zfs.raid = "raid1"'      # two ESPs kept in sync by proxmox-boot-tool
-    [ "$fs" = ext4 ] && echo 'lvm.minfree = 16'      # free space in the VG: the host root snapshot needs it
+    [ "$fs" != zfs ] && echo 'lvm.minfree = 16'      # free space in the VG: the host root snapshot needs it
     return 0
 }
 iso_upload() { # LOCAL-FILE NAME
@@ -213,10 +214,10 @@ iso_present() { api get "/nodes/$NODE/storage/$NT_ISO_STORAGE/content" content=i
 
 build() {
     local layout=$1 disk2=() fw prod url
-    [[ $layout =~ ^(zfs|zfs-mirror|zfs-bios|ext4|pbs|pbs-zfs|pmg)$ ]] || die "LAYOUT is zfs, zfs-mirror, zfs-bios, ext4, pbs, pbs-zfs or pmg"
+    [[ $layout =~ ^(zfs|zfs-mirror|zfs-bios|ext4|xfs|pbs|pbs-zfs|pmg)$ ]] || die "LAYOUT is zfs, zfs-mirror, zfs-bios, ext4, xfs, pbs, pbs-zfs or pmg"
     prod=$(lay_product "$layout"); case $prod in pbs) url=$NT_PBS_ISO_URL ;; pmg) url=$NT_PMG_ISO_URL ;; *) url=$NT_ISO_URL ;; esac
-    # ext4: the guests get only what root, swap and the free VG space leave (a thin pool that all e2e scenarios fill)
-    [ -n "$NT_DISK_GB" ] || { NT_DISK_GB=64; [ "$layout" != ext4 ] || NT_DISK_GB=96; }
+    # ext4, xfs: the guests get only what root, swap and the free VG space leave (a thin pool that all e2e scenarios fill)
+    [ -n "$NT_DISK_GB" ] || { NT_DISK_GB=64; [[ $layout != ext4 && $layout != xfs ]] || NT_DISK_GB=96; }
     [ "$layout" = zfs-mirror ] && disk2=(scsi1="$NT_STORAGE:$NT_DISK_GB,discard=on")
     fw=(bios=ovmf efidisk0="$NT_STORAGE:1,efitype=4m,pre-enrolled-keys=0")
     [ "$layout" = zfs-bios ] && fw=(bios=seabios)   # legacy BIOS: the installer puts GRUB under proxmox-boot-tool
@@ -406,11 +407,10 @@ proxmox-backup-manager user delete-token root@pam pp-e2e >/dev/null 2>&1
 EOS
 }
 
-# ---------- NFS for the qcow2 scenario: a loopback export, only while e2e runs (a hard NFS mount whose server stops
-# first can hang a reboot, so it never stays for the host tests) ----------
-NFS_STORE=pp-nfs
-nfs_on() {
-    on "S=$NFS_STORE bash -s" <<'EOS'
+# ---------- a network share for the qcow2 scenario: NFS or CIFS on the loopback, only while e2e runs (a hard NFS mount
+# whose server stops first can hang a reboot, so it never stays for the host tests) ----------
+nfs_on() { # STORAGE
+    on "S=$1 bash -s" <<'EOS'
 set -e
 command -v exportfs >/dev/null || DEBIAN_FRONTEND=noninteractive pp-again apt-get -q -y install nfs-kernel-server >/dev/null
 mkdir -p /srv/pp-nfs
@@ -421,10 +421,36 @@ for _ in $(seq 1 30); do pvesm status --storage "$S" 2>/dev/null | awk 'NR == 2 
 echo "storage $S not active" >&2; exit 1
 EOS
 }
-nfs_off() {
-    on "S=$NFS_STORE bash -s" <<'EOS' || true
+nfs_off() { # STORAGE
+    on "S=$1 bash -s" <<'EOS' || true
 pvesm remove "$S" 2>/dev/null; umount -f -l "/mnt/pve/$S" 2>/dev/null
 sed -i '\#^/srv/pp-nfs #d' /etc/exports; exportfs -ra; systemctl disable --now nfs-server >/dev/null 2>&1; rm -rf /srv/pp-nfs
+EOS
+}
+cifs_on() { # STORAGE
+    on "S=$1 bash -s" <<'EOS'
+set -e
+if ! command -v smbd >/dev/null; then   # installed without starting (policy-rc.d): Debian's default serves every interface
+    printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d; chmod 755 /usr/sbin/policy-rc.d; r=0
+    DEBIAN_FRONTEND=noninteractive pp-again apt-get -q -y install samba >/dev/null || r=1
+    rm -f /usr/sbin/policy-rc.d; [ $r = 0 ]
+fi
+mkdir -p /srv/pp-cifs
+printf '%s\n' '[global]' 'interfaces = lo' 'bind interfaces only = yes' 'disable netbios = yes' 'smb ports = 445' 'load printers = no' \
+    '[pp-cifs]' 'path = /srv/pp-cifs' 'read only = no' 'valid users = ppcifs' >/etc/samba/smb.conf
+id ppcifs >/dev/null 2>&1 || useradd -M -s /usr/sbin/nologin ppcifs
+chown ppcifs: /srv/pp-cifs
+p=$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9'); printf '%s\n%s\n' "$p" "$p" | smbpasswd -s -a ppcifs >/dev/null
+systemctl restart smbd
+pvesm status --storage "$S" >/dev/null 2>&1 || pvesm add cifs "$S" --server 127.0.0.1 --share pp-cifs --username ppcifs --password "$p" --content images
+for _ in $(seq 1 30); do pvesm status --storage "$S" 2>/dev/null | awk 'NR == 2 {print $3}' | grep -qx active && exit 0; sleep 2; done
+echo "storage $S not active" >&2; exit 1
+EOS
+}
+cifs_off() { # STORAGE
+    on "S=$1 bash -s" <<'EOS' || true
+pvesm remove "$S" 2>/dev/null; umount -f -l "/mnt/pve/$S" 2>/dev/null
+systemctl disable --now smbd >/dev/null 2>&1; smbpasswd -x ppcifs >/dev/null 2>&1; userdel ppcifs 2>/dev/null; rm -rf /srv/pp-cifs
 EOS
 }
 
@@ -583,23 +609,28 @@ EOS
                 else result byhand "FAILED (older $bo, ran $b1; newest $bn, a reboot by hand ran $b2; log: $NT_OUT/byhand-host.log)"; rc=1; fi
                 rollback pre-byhand ;;
             e2e:*)
-                local sc=${s#e2e:} gst lg fst="" pst=""; lg=$NT_OUT/e2e-${sc//,/-}.log
+                local sc=${s#e2e:} gst lg fst="" pst="" share=cifs; lg=$NT_OUT/e2e-${sc//,/-}.log
                 # second try: only what failed or did not get its turn
                 [ $try = 1 ] || { sc=$(sed -n 's/^ *to run again: //p' "$lg" | tail -n 1); sc=${sc:-${s#e2e:}}; lg=$NT_OUT/e2e-second-try.log; }
                 gst=$(on 'pvesm status --content rootdir 2>/dev/null | awk "NR>1 && \$1 != \"local\" {print \$1; exit}"')
-                if [[ ,$sc, == *,qcow2,* ]]; then nfs_on && fst="dir $NFS_STORE" || { result "e2e $sc" "FAILED: NFS setup"; rc=1; continue; }; fi
-                if [[ ,$sc, == *,pbs,* ]]; then pbs_on >"$NT_OUT/pbs-setup.log" 2>&1 && pst=$PBS_STORE || { result "e2e $sc" "FAILED: Proxmox Backup Server setup (log: $NT_OUT/pbs-setup.log): $(tail -n 1 "$NT_OUT/pbs-setup.log")"; rc=1; [ -z "$fst" ] || nfs_off; continue; }; fi
+                if [[ ,$sc, == *,qcow2,* ]]; then
+                    on 'zfs list -H rpool >/dev/null 2>&1' && share=nfs
+                    "${share}_on" "pp-$share" >"$NT_OUT/$share-setup.log" 2>&1 && fst="dir pp-$share" ||
+                        { "${share}_off" "pp-$share"; result "e2e $sc" "FAILED: ${share^^} setup (log: $NT_OUT/$share-setup.log): $(tail -n 1 "$NT_OUT/$share-setup.log")"; rc=1; continue; }
+                fi
+                if [[ ,$sc, == *,pbs,* ]]; then pbs_on >"$NT_OUT/pbs-setup.log" 2>&1 && pst=$PBS_STORE || { result "e2e $sc" "FAILED: Proxmox Backup Server setup (log: $NT_OUT/pbs-setup.log): $(tail -n 1 "$NT_OUT/pbs-setup.log")"; rc=1; [ -z "$fst" ] || "${share}_off" "pp-$share"; continue; }; fi
                 if on "cd /root/pve-patchpilot && E2E_STORAGE=$gst E2E_FILE_STORAGES='$fst' E2E_PBS_STORAGE='$pst' E2E_BRIDGE=vmbr1 E2E_LOG_DIR=/var/lib/vz/e2e-logs tests/e2e.sh --only $sc" >"$lg" 2>&1; then
                     result "e2e $sc" "passed ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1))"
                 else result "e2e $sc" "FAILED ($(sed 's/\x1b\[[0-9;]*m//g' "$lg" | grep -oE 'passed=[0-9]+ failed=[0-9]+' | tail -n 1); log: $lg)"; rc=1
                     on 'cd /var/lib/vz/e2e-logs 2>/dev/null && tar cz . && rm -rf /var/lib/vz/e2e-logs' >"${lg%.log}-runs.tgz" || true; fi
-                [ -z "$fst" ] || nfs_off
+                [ -z "$fst" ] || "${share}_off" "pp-$share"
                 [ -z "$pst" ] || pbs_off ;;
             *) die "unknown suite: $s" ;;
         esac
     done; done
     { echo "pve-patchpilot nested test, $(date -Is)"; echo "commit: $(cat "$NT_OUT/commit.txt")"
       echo "host: $(on 'pveversion 2>/dev/null || dpkg-query -W -f "\${Package} \${Version}\n" proxmox-backup-server pmg-api 2>/dev/null; uname -r; proxmox-boot-tool status 2>/dev/null | grep -iE "configured with|uefi|legacy" | head -n 2' | paste -sd' ')"
+      echo "root filesystem: $(on 'findmnt -rno FSTYPE,SOURCE /')"   # what the installer really made of the layout
       echo "internet connection: down in $(net_down_since "$NT_OUT/net-down.log" "$begin") checks (one every $NET_PAUSE s)"
       printf '%s\n' "${RESULTS[@]}"; } | tee "$NT_OUT/summary.txt"
     return $(( all | rc ))
