@@ -70,6 +70,7 @@ notice() { # key text [urgent] -> deduplicated notify-only item; "urgent" ones a
 # ---------- the parts of a guest run, one file each (functions and constants) ----------
 . "$PP_LIB_DIR/gexec.sh"
 . "$PP_LIB_DIR/checks.sh"
+. "$PP_LIB_DIR/hooks.sh"
 . "$PP_LIB_DIR/evidence.sh"
 . "$PP_LIB_DIR/updates.sh"
 . "$PP_LIB_DIR/vzdump.sh"
@@ -92,7 +93,7 @@ backup_gate() {
 process_guest() { # id
     local id=$1 name state pm pending sec snap="" base rc=0 out a was_running lock need avail st reason post good
     # per-guest config (subshell: does not leak)
-    MODE=auto; OS_UPDATE=1; APPS=(); APPS_DEFER=0; CHECKS=(); DOCKER_HEALTH_IGNORE=""; AUTO_ROLLBACK=1; COMPOSE_PREFLIGHT_ACK=""; CANARIES=()
+    MODE=auto; OS_UPDATE=1; APPS=(); APPS_DEFER=0; CHECKS=(); DOCKER_HEALTH_IGNORE=""; AUTO_ROLLBACK=1; COMPOSE_PREFLIGHT_ACK=""; CANARIES=(); PRE_UPDATE=""; POST_UPDATE=""
     HELPER_REPO=""; HELPER_VERSION_FILE=""; HELPER_ACK=""   # HELPER_ACK: the token(s) from a review notice (one per set of findings)
     GL=$(g_label "$id"); RK=${GL,,}; APP_FAILED=0; HELD=""; HELD_NAMES=""; SEC_HELD=""
     PKG_ALLOW_MAJOR=(); MAJORS=""; MAJOR_EXCLUDE=""; MAJOR_TARGETS=""; MAJOR_PIN_ERR=0; RESTARTED=""; ADVISORY_REPOS=(); FIXES=""; ADVISORIES=""; EOL=""; OS_NOTE=""
@@ -248,6 +249,7 @@ process_guest() { # id
             trim_guest "$id"
             if pools_guard "$id"; then log "  pools: $THIN_MSG"; else log "  pools: $THIN_MSG -> WOULD REFUSE"; fi
         fi
+        [ "$DRY_RUN" = 1 ] && hook_due "$pending" && log "  would run in the guest:${PRE_UPDATE:+ PRE_UPDATE}${POST_UPDATE:+ POST_UPDATE}"
         [ "$DRY_RUN" = 1 ] && { log "  would snapshot $SNAP_PREFIX-$(date +%Y%m%d-%H%M), keep $KEEP_SNAPSHOTS"; snap_prune "$id" "$((KEEP_SNAPSHOTS - 1))"; }
         [ "$MODE" = notify ] && [ "$pending" -gt 0 ] && notice "pending:$id:$pending" "$GL$id $name: $pending package update(s) pending, $sec security (notify-only guest)"
         result "$RK=$id name=$name status=$([ "$DRY_RUN" = 1 ] && echo dry-run || echo notify-only) pkgs=$pending sec=$sec apps=\"$APP_LOG\"${HELD:+ held=\"$HELD\"}"
@@ -263,6 +265,11 @@ process_guest() { # id
         if rh_prefetch "$id" "$pm"; then rh_on=1; log "  rehearsal: updates downloaded (not installed)"
         else log "  rehearsal skipped: download failed"; fi
     elif [ "${REHEARSE:-0}" = 1 ] && [ "$pending" -gt 0 ]; then log "  rehearsal not possible here (LVM-thin or ZFS, apt/dnf, VMs with a running agent only); updating directly"; fi
+    if hook_due "$pending" && ! hook_pre "$id" "$name"; then
+        hook_post "$id"   # PRE_UPDATE may have got halfway
+        [ "$was_running" = 0 ] && { g_shutdown "$id"; snap_prune "$id" "$KEEP_SNAPSHOTS"; }
+        result "$RK=$id name=$name status=failed reason=\"$HOOK_MSG; not updated\"${snap:+ snap=$snap}"; return
+    fi
     if [ -z "$snap" ]; then
         trim_guest "$id"
         pools_guard "$id" || { result "$RK=$id name=$name status=failed reason=\"$THIN_MSG\""; return; }
@@ -319,6 +326,7 @@ process_guest() { # id
         restart_outdated "$id"   # services still running replaced code (outdated.sh); a guest started for its update is stopped anyway
     fi
 
+    [ $rc -eq 0 ] && hook_post "$id"
     if [ $rc -eq 0 ] && health_wait "$id" "$base"; then
         st=ok; { [ "$pending" -gt 0 ] || [ "$APP_CHANGED" = 1 ]; } && st=updated
         [ "$was_running" = 0 ] && g_shutdown "$id"
@@ -363,6 +371,7 @@ process_guest() { # id
             post="rolled back to $snap"; good=0
             if [ "$was_running" = 1 ]; then
                 wait_booted "$id"; SIM_FAIL=0
+                hook_post "$id"
                 # as after an update: containers that have just started are "starting" for a while, not broken
                 if health_wait "$id" "$base"; then post+=", healthy after rollback"; good=1; else post+=", STILL UNHEALTHY: $HEALTH_MSG"; fi
             fi
@@ -373,6 +382,7 @@ process_guest() { # id
             result "$RK=$id name=$name status=failed reason=\"$reason; ROLLBACK FAILED\" snap=$snap$ex"
         fi
     else
+        hook_post "$id"
         [ "$was_running" = 0 ] && g_shutdown "$id"
         result "$RK=$id name=$name status=failed reason=\"$reason\" detail=\"auto-rollback off; to restore: $(restore_hint "$id" "$snap")\" snap=$snap$ex"
     fi

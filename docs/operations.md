@@ -230,6 +230,25 @@ can't be measured before the update is skipped and sends a notice (it protects n
 command may contain shell pipes: `|` only separates a NAME without `:` in front and a number at the end.
 `discover` suggests them for Immich and Pi-hole.
 
+## Commands before and after an update
+Two settings in `guests.d/<id>.conf`, each one shell command that runs as root **inside the guest**, never on the host:
+
+    PRE_UPDATE='pg_dumpall -U postgres > /var/backups/before-update.sql'
+    POST_UPDATE='systemctl start myapp'
+
+- `PRE_UPDATE` runs before the restore point is made, so a dump it writes is still there after a rollback. If it fails or
+  takes longer than `GUEST_CMD_TIMEOUT`, the guest is **not updated** and the run reports it as failed. (A guest that was
+  stopped is started from its restore point, so there a rollback removes the dump too.)
+- `POST_UPDATE` runs before the health check. It also runs after a failed `PRE_UPDATE`, a failed update and a rollback
+  (also `pve-patchpilot rollback`), so
+  it can undo what `PRE_UPDATE` did, such as maintenance mode. During a bisect it runs once per round, so it must be safe to
+  repeat. If it fails you get a notice; the health check decides about the update.
+- Both run only when there may be something to do: package updates are pending, or the guest has `APPS` (those are looked
+  up during the update, so with `APPS` set the commands run every night).
+- Dry runs, notify-only guests and `release-upgrade` don't run them. For several commands use `&&`, or a script in the guest.
+- With `REHEARSE=1`, `POST_UPDATE` also runs in the rehearsal clone, which has no network.
+- If the host itself goes down in the middle of an update, `POST_UPDATE` doesn't run.
+
 ## Broken links between services
 `pve-patchpilot links` reads each running guest's config files and tries every LAN address they point at from inside
 that guest. Dead ones are explained: the old address of a guest (from the address watch), a network this host isn't on
