@@ -64,16 +64,17 @@ journalctl -t pve-patchpilot-guests | grep -E 'RESULT|SUMMARY|NOTICE'
   `pve_patchpilot_last_run_timestamp_seconds{run}`, `pve_patchpilot_run_guests{run,status}`,
   `pve_patchpilot_guest_status{id,kind,name,status}`, `pve_patchpilot_guest_pending_updates{id,name}`,
   `pve_patchpilot_guest_security_updates{id,name}`, `pve_patchpilot_guest_last_success_timestamp_seconds{id,name}`
-  (when the guest last ended `updated` or `ok`; kept while later runs fail), `pve_patchpilot_host_status{host,status}`,
+  (when the guest last ended `updated` or `ok` with no updates missing; kept while later runs fail), `pve_patchpilot_host_status{host,status}`,
   `pve_patchpilot_host_pending_updates{host}`, `pve_patchpilot_host_security_updates{host}`,
-  `pve_patchpilot_host_kernel_outdated{host}` (1: running an older kernel than the newest installed),
+  `pve_patchpilot_host_kernel_outdated{host}` (1: running another kernel than the newest installed or the
+  one you pinned, also when that newest kernel failed its trial boot and is held),
   `pve_patchpilot_quarantined_packages`, `pve_patchpilot_thin_pool_data_percent{pool}`. Single-guest runs (`--guest`)
   and dry runs don't write it. Useful alerts:
   - `time() - pve_patchpilot_last_run_timestamp_seconds{run="guests"} > 2*86400`: a missed run;
   - `time() - pve_patchpilot_guest_last_success_timestamp_seconds > 7*86400`: a guest that runs every night but hasn't
-    been updated successfully for a week;
+    been updated successfully for a week, or could not look for its updates;
   - `pve_patchpilot_run_guests{status=~"rolled-back|failed|rehearsal-failed"} > 0`, `pve_patchpilot_host_status{status="failed"} == 1`;
-  - `pve_patchpilot_host_kernel_outdated == 1` for more than a few days: a reboot is due.
+  - `pve_patchpilot_host_kernel_outdated == 1` for more than a few days: a reboot is due, or the newest kernel didn't boot.
 - Patch debt: a guest whose security updates keep waiting (notify-only, rolled back, failed, held by a rehearsal, held
   back by the fleet quarantine: `sec_held=` on its result line) gets
   a notice once they have waited `PATCH_DEBT_DAYS` (14). State: `/var/lib/pve-patchpilot/patch-debt.tsv`.
@@ -213,7 +214,7 @@ systemctl enable --now pve-patchpilot-host.timer
 What differs from a PVE host:
 - **Checked after boot:** Backup Server: `proxmox-backup` and `proxmox-backup-proxy`; Mail Gateway: `pmgproxy`,
   `pmgdaemon`, `pmgpolicy`, `pmg-smtp-filter` and `postfix`; plus, as everywhere, no new failed units. A service that was
-  already down before the upgrade is reported, but is no reason to roll back.
+  already down before the upgrade is reported, but is no reason to roll back; one that is still starting gets 3 minutes.
 - **Reboots wait** on a Backup Server while tasks run (a backup into it, verify, garbage collection, sync), up to
   `REBOOT_BUSY_WAIT_MIN`, then the reboot moves to the next run. A Mail Gateway reboots right away (mail waits in the
   sending servers' queues and in its own, which survives the reboot).
@@ -222,6 +223,7 @@ What differs from a PVE host:
 - **New majors** (PBS 5, PMG 10) are reported with `pbs4to5` / `pmg9to10`, never installed.
 - **Notifications:** there is no PVE notification system, so without `NTFY_URL` or `WEBHOOK_URL` messages go by mail
   through the local `sendmail` to `MAIL_TO` (default `root`; check where root's mail goes in `/etc/aliases`).
+  `NOTIFY_STYLE=digest` changes nothing here: it is one message a week anyway.
 - Guest commands (`guests`, `rollback`, `discover`, ...) say they don't apply; `guests` exits 0 so a leftover guest timer
   is harmless.
 
@@ -399,7 +401,8 @@ large, or 300+ files) is never passed unread: it holds, like a finding.
 - **Refused: thin pool ... data=9x%**: free space (`pct fstrim`, delete old snapshots) or raise the limit knowingly.
 - **A guest is rolled back every night**: the reason is in `status` and the notification; fix it, or tag the guest
   `patchpilot-notify` until you can. A failed unit that was already failed before the update does not count (it gets its own notice).
-- **"updates may be missing: ..."**: the guest (or host) could not look for updates; the reason follows. It keeps its
+- **"updates may be missing: ..."**: the guest (or host) could not look for updates, or not download them; the reason
+  follows. Updates from the package sources that do work are installed, and nothing is rolled back for it. It keeps its
   status (`ok` if it is healthy), but it may be behind. Usual causes: no DNS or internet in the guest, a third-party
   repository that is gone or whose key expired (with dnf, one of those hides the updates of all the others).
 - **VM skipped: agent not responding**: install and start `qemu-guest-agent` in the VM and enable it in the VM options.
