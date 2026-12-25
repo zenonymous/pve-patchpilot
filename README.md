@@ -107,7 +107,7 @@ pve-patchpilot status                                   last runs, per guest: re
 pve-patchpilot rollback ID [SNAPSHOT|BACKUP] [--dry-run] [--yes]
 pve-patchpilot inspect ID [FAILED-SNAPSHOT] [--dry-run] [--yes]   copy a failed update's broken state, offline
 pve-patchpilot quarantine [list | release NAME[=VERSION]]          updates held back after breaking a guest
-pve-patchpilot held [--all]                                        everything that waits for you, with an ID each
+pve-patchpilot held [--all | ID]                                   everything that waits for you, with an ID each; one in full
 pve-patchpilot approve ID | snooze ID [DAYS]                       let it go ahead | no reminders for DAYS (7)
 pve-patchpilot digest [--preview | --send]                         the weekly digest (NOTIFY_STYLE=digest)
 pve-patchpilot listen                                              tap-to-approve buttons (run by its own service)

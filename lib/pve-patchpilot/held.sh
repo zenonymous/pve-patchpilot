@@ -3,6 +3,7 @@
 # held.sh -- functions only (guests.sh): one list of everything that waits for you, one way to let it go ahead.
 #
 #   pve-patchpilot held [--all]             what waits, each with an ID (--all: snoozed ones too)
+#   pve-patchpilot held ID                  all that is known about one of them, such as the steps to take first
 #   pve-patchpilot approve ID               let it go ahead with the next run (or now: guests --guest N)
 #   pve-patchpilot snooze ID [DAYS]         no reminders about it for DAYS (7)
 #   pve-patchpilot listen                   tap-to-approve: run the commands of ntfy buttons (systemd service)
@@ -10,6 +11,7 @@
 # What can wait, and what approving it does (the next run still snapshots, checks and rolls back as always):
 #   pkgmajor       a vendor package's new major version            -> like PKG_ALLOW_MAJOR=(pattern=MAJOR)
 #   helper-review  community-scripts changes held for review       -> like HELPER_ACK="token"
+#   helper-breaking  a breaking change the project announced      -> like HELPER_ACK="pr12345"; have a look first
 #   helper-major   a helper-script app's new major version         -> allowed for this version (APP_MAJOR_GUARD)
 #   pin-notes      a pinned app whose release notes need a look    -> like PIN_ACK_VAR=version
 #   pin-major      a pinned app's release beyond its pin policy    -> the pin may move to this version
@@ -22,7 +24,8 @@
 # summary) or each waiting item (weekly digest); quarantine and host hold stay command-line only (look first).
 # State: held.tsv (what the runs saw), approved.tsv, snoozed.tsv, command.key, commands-used.tsv.
 
-HELD_BUTTON_KINDS=pkgmajor,helper-review,helper-major,pin-notes,pin-major,preflight,rehearsal
+BRK_SINCE_WHEN="contain this from"   # breaking_check writes it into the text, followed by the time; cmd_approve looks for it
+HELD_BUTTON_KINDS=pkgmajor,helper-review,helper-breaking,helper-major,pin-notes,pin-major,preflight,rehearsal
 
 held_id() { printf '%s|%s|%s' "$1" "$2" "$3" | sha1sum | cut -c1-6; }   # same as held.py hid()
 approved() { # kind guest -> the approved values, one per line (oldest first)
@@ -99,12 +102,18 @@ approval_requests() { # [IDS-FILE] -> requests for these items (default: all wai
 
 # ---------- commands ----------
 cmd_held() {
+    local row label text
     case ${1:-} in -h|--help) sed -n '/^#   pve-patchpilot held/,/^# State/p' "$PP_LIB_DIR/held.sh" | sed 's/^# \{0,1\}//'; return 0 ;; esac
+    if [[ ${1:-} =~ ^([0-9a-f]{6}|host)$ ]]; then
+        row=$(held_get "$1") || { echo "nothing waits under $1 (pve-patchpilot held lists what does)"; return 1; }
+        IFS=$'\t' read -r _ _ _ _ _ _ label text <<<"$row"
+        printf '%s\n' "${text// \/\/ /$'\n'}"; echo "Let it go ahead: pve-patchpilot approve $1   No reminders for a week: pve-patchpilot snooze $1"; return 0
+    fi
     python3 -I "$PP_LIB_DIR/held.py" list "$PP_STATE_DIR/held.tsv" "$(q_file)" "$QUARANTINE_DAYS" "$PP_STATE_DIR/host-hold" \
         "$PP_STATE_DIR/approved.tsv" "$PP_STATE_DIR/snoozed.tsv" "$(date +%s)" "$([ "${1:-}" = --all ] && echo all)"
 }
 cmd_approve() { # ID [--via phone]
-    local hid=${1:-} via=cli row kind g value key since label text first
+    local hid=${1:-} via=cli row kind g value key since label text first go="with the next run"
     [ "${2:-}" = --via ] && via=${3:-cli}
     [[ $hid =~ ^([0-9a-f]{6}|host)$ ]] || die "usage: pve-patchpilot approve ID   (pve-patchpilot held lists what waits)"
     if ! row=$(held_get "$hid"); then
@@ -124,10 +133,11 @@ cmd_approve() { # ID [--via phone]
                 { flock -w 10 8; printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$kind" "$g" "$value" "$via" >>"$PP_STATE_DIR/approved.tsv"; } 8>"$PP_STATE_DIR/.held.lock"
                 echo "approved: $label: $first"
             fi
-            echo "It goes ahead with the next run$([[ $g =~ ^[0-9]+$ ]] && echo " (now: pve-patchpilot guests --guest $g)")." ;;
+            if [[ $text =~ "$BRK_SINCE_WHEN "([0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9:]{5}) ]] && [[ ${BASH_REMATCH[1]} > $(date '+%F %H:%M') ]]; then go="with the first run after ${BASH_REMATCH[1]}"; echo "It goes ahead $go."
+            else echo "It goes ahead with the next run$([[ $g =~ ^[0-9]+$ ]] && echo " (now: pve-patchpilot guests --guest $g)")."; fi ;;
     esac
     log "approved $hid ($kind, $label: $value) via $via"
-    [ "$via" = phone ] && notify "Approved: $label" low white_check_mark "$first"$'\n'"It goes ahead with the next run."
+    [ "$via" = phone ] && notify "Approved: $label" low white_check_mark "$first"$'\n'"It goes ahead $go."
     return 0
 }
 cmd_snooze() { # ID [DAYS] [--via phone]
