@@ -212,10 +212,11 @@ fp_take() {
 fp_summary() { awk '{n[$1]++} END{printf "%d ports, %d services, %d containers, %d web", n["port"], n["svc"], n["ctr"], n["http"]}' "$1"; }
 # fp_diff BEFORE AFTER -> one line per thing that worked before and doesn't now (FINGERPRINT_IGNORE: space-separated
 # kind:name patterns, e.g. "port:8080 svc:foo* ctr:bar"); rc 1 if any. Never counted: Podman's network helpers, which
-# come and go with the containers that use them (aardvark-dns's port, netavark-firewalld-reload.service): a container
-# that stopped is reported as such.   (pure, unit-tested)
+# come and go with the containers that use them (aardvark-dns's port, netavark-firewalld-reload.service), and a pod's
+# helper container named after the pod's ID (<12 hex digits>-infra), which gets a new name each time the pod is made
+# again: a container that stopped is reported as such.   (pure, unit-tested)
 fp_diff() {
-    python3 -I -c 'import fnmatch, sys
+    python3 -I -c 'import fnmatch, re, sys
 def load(p):
     d = {"port": {}, "svc": set(), "ctr": set(), "http": {}}
     for l in open(p):
@@ -228,6 +229,7 @@ def load(p):
 b, a = load(sys.argv[1]), load(sys.argv[2])
 ign = sys.argv[3].split() + ["svc:netavark-firewalld-reload.service"]
 b["port"] = {p: n for p, n in b["port"].items() if n != "aardvark-dns"}
+b["ctr"] = {c for c in b["ctr"] if not re.fullmatch(r"([^/]+/)?[0-9a-f]{12}-infra", c)}
 skip = lambda k, n: any(fnmatch.fnmatchcase(k + ":" + n, g) for g in ign)
 lost = []
 for p in sorted(b["port"], key=int):

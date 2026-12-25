@@ -12,8 +12,8 @@ on:
         description: "host layouts to test (JSON list: zfs, zfs-mirror, zfs-bios, ext4; Backup Server: pbs, pbs-zfs; Mail Gateway: pmg)"
         default: '["zfs", "zfs-mirror", "zfs-bios", "ext4", "pbs", "pmg"]'
       suites:
-        description: "suites (unit host hostrun enc kuma byhand e2e:SCENARIOS; guest suites are skipped on pbs/pmg)"
-        default: "unit host hostrun enc kuma byhand e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman,quadlet,pbs"
+        description: "suites (unit host hostrun hostupdate enc kuma byhand e2e:SCENARIOS; guest suites are skipped on pbs/pmg)"
+        default: "unit host hostrun hostupdate enc kuma byhand e2e:debian,bisect,sources,rehearse,alpine,vm,qcow2,podman,quadlet,pbs"
 permissions:
   contents: read
 concurrency:
@@ -32,7 +32,7 @@ jobs:
         layout: ${{ fromJSON(github.event.inputs.layouts || '["zfs", "zfs-mirror", "zfs-bios", "ext4", "pbs", "pmg"]') }}
     env:
       NT_OUT: ${{ github.workspace }}/../../nested-out/${{ github.run_id }}-${{ matrix.layout }}
-      SUITES: ${{ github.event.inputs.suites || 'unit host hostrun enc kuma byhand e2e:debian,bisect,rehearse,alpine,vm,qcow2,podman,quadlet,pbs' }}
+      SUITES: ${{ github.event.inputs.suites || 'unit host hostrun hostupdate enc kuma byhand e2e:debian,bisect,sources,rehearse,alpine,vm,qcow2,podman,quadlet,pbs' }}
     steps:
       - name: Wait for the internet connection    # the checkout below gives up after a minute
         run: |
