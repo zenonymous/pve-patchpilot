@@ -415,7 +415,7 @@ app_step() {
             hold helper-major "$id" "$latest" "helper:$id:$latest" "$GL$id $name: $HELPER_REPO $latest (new major) available, installed $inst (notify-only, APP_MAJOR_GUARD)"
             APP_LOG+="helper: $inst -> $latest blocked (major); "; return 0
         fi
-        local ctscript urls="" why
+        local ctscript urls="" why; HR_INFO=""   # (helper_review sets it; HELPER_SOURCE=upstream runs without one)
         ctscript=$(gsh "$id" 'cat /usr/bin/update 2>/dev/null' | parse_update_entrypoint)
         if [ "$HELPER_SOURCE" = cooldown ]; then
             [ -n "$ctscript" ] || { APP_LOG+="helper: cannot find ct/<app>.sh in /usr/bin/update; "; return 2; }

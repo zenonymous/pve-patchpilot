@@ -49,6 +49,8 @@ version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for 
      Covers Quadlet `.container` files with `AutoUpdate=registry|local` and units carrying the
      `io.containers.autoupdate` label. An enabled `podman-auto-update.timer` gets a notice (it updates outside the
      snapshot); pve-patchpilot doesn't disable it. Parsing: `podauto.py` (pure, unit-tested).
+   Each guest runs in a subshell and ends with one result line. A guest without one broke off half-way (a bug, or killed):
+   `guest_run` reports it as failed with its snapshot, and shuts it down again if the run had started it.
 9. `/var/run/reboot-required` in a running guest -> `pct reboot`.
    VMs also: `needs-restarting -r` (dnf/yum), the newest versioned `/boot/vmlinuz-<release>` is newer than `uname -r`,
    or the running kernel's `/lib/modules/<release>` is gone (flavor-named kernels such as Alpine's `vmlinuz-lts`).
