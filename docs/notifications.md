@@ -37,9 +37,10 @@ Under the guest lines, things that are not failures but want a decision some day
   answering): `pve-patchpilot links --dead` explains each.
 - **space**: the pool is filling up and when it will be full at the current rate (`pve-patchpilot space`).
 - **unit failed before the update**, **disk over N %**: was already so before this run.
-- **updates may be missing**: a guest could not look for updates properly, so "nothing pending" doesn't mean up to date.
+- **updates may be missing**: a guest could not look for updates properly, so "nothing pending" doesn't mean up to date;
+  or it found some and could not download them ("N package(s) could not be downloaded, nothing was installed").
   The reason is with it: no connection to its package servers (tried twice), a repository that is gone, packages that
-  block each other. One notice for all guests concerned, and `os="updates may be missing: ..."` on each guest's line.
+  block each other, a full disk. The guest itself was not changed for it, and not rolled back. One notice for all guests concerned, and `os="updates may be missing: ..."` on each guest's line.
   Run the guest's own update command to see it (`pct exec ID -- apt-get update`), fix it, then `guests --guest ID`.
 
 ## The weekly host run
