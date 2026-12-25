@@ -250,6 +250,7 @@ other failed check, and updates go on hold. The message says what was wrong, for
   router. The update was probably fine: `pve-patchpilot host --release-hold`.
 - The router gets 10 minutes (`HOST_NET_WAIT=600`), so that one that restarts at the same moment, or that runs as a guest
   on this host, doesn't undo a good update. If yours is often off longer than that, raise it, or set `0` for no check.
+  A router that is a guest on encrypted storage and waits for its key after a reboot is not waited for.
 - It is only checked around a reboot by pve-patchpilot, and only if the router answered before the update. Whether it
   does now: `pve-patchpilot doctor`.
 

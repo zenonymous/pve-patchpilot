@@ -33,24 +33,28 @@ net_cards() { # DEVICE -> the network cards with a link that it uses: itself, th
     for l in "$d"/lower_*; do [ ! -e "$l" ] || net_cards "${l##*/lower_}"; done
 }
 net_all_cards() { local d; for d in "${NET_SYS:-/sys/class/net}"/*; do [ ! -e "$d/device" ] || echo "${d##*/}"; done; }
-# net_look FAMILY -> rc 0: NET_ROUTER ("ADDRESS DEVICE") answers, reached through NET_CARDS; rc 1: NET_WHY
+# net_look FAMILY -> rc 0: NET_ROUTER ("ADDRESS DEVICE") answers, its hardware address is NET_MAC, reached through NET_CARDS;
+# rc 1: NET_WHY
 net_look() {
-    local a d list; NET_ROUTER=""; NET_CARDS=""; NET_WHY=""
+    local a d list; NET_ROUTER=""; NET_MAC=-; NET_CARDS=""; NET_WHY=""
     list=$(net_routers "$1")
     [ -n "$list" ] || { NET_WHY="no default route"; return 1; }
     while read -r a d; do
-        net_answers "$a" "$d" && { NET_WHY=""; NET_ROUTER="$a $d"; NET_CARDS=$(net_cards "$d" | paste -sd' '); return 0; }
+        if net_answers "$a" "$d"; then
+            NET_MAC=$(ip neigh show to "$a" dev "$d" 2>/dev/null | sed -n '1s/.* lladdr \([^ ]*\).*/\1/p'); NET_MAC=${NET_MAC:--}
+            NET_WHY=""; NET_ROUTER="$a $d"; NET_CARDS=$(net_cards "$d" | paste -sd' '); return 0
+        fi
         NET_WHY="no answer from the router $a ($d)"
     done <<<"$list"
     return 1
 }
-# net_before -> NET_BEFORE = "FAMILY ADDRESS DEVICE CARDS / ALL-CARDS" for the reboot marker; empty and rc 1: there is
-# nothing the check after the reboot could compare with (NET_WHY)
+# net_before -> NET_BEFORE = "FAMILY ADDRESS DEVICE HARDWARE-ADDRESS CARDS / ALL-CARDS" for the reboot marker; empty and
+# rc 1: there is nothing the check after the reboot could compare with (NET_WHY)
 net_before() {
     local f why=""; NET_BEFORE=""
     [ "${HOST_NET_WAIT:-600}" != 0 ] || { NET_WHY="switched off (HOST_NET_WAIT=0)"; return 1; }
     for f in 4 6; do
-        net_look "$f" && { NET_BEFORE="$f $NET_ROUTER $NET_CARDS / $(net_all_cards | paste -sd' ')"; return 0; }
+        net_look "$f" && { NET_BEFORE="$f $NET_ROUTER $NET_MAC $NET_CARDS / $(net_all_cards | paste -sd' ')"; return 0; }
         [ "$NET_WHY" = "no default route" ] || why=${why:-$NET_WHY}
     done
     NET_WHY=${why:-no default route}; return 1
@@ -59,7 +63,7 @@ net_before() {
 # says what is wrong. It ends up in kv files: no ' in it.
 net_after() {
     local fam cards all c new end
-    read -r fam _ _ cards <<<"$1"; all=" ${cards#*/} "; cards=${cards%%/*}; cards=${cards% }
+    read -r fam _ _ _ cards <<<"$1"; all=" ${cards#*/} "; cards=${cards%%/*}; cards=${cards% }
     end=$(( $(date +%s) + ${HOST_NET_WAIT:-600} ))
     while :; do
         if net_look "$fam"; then
@@ -76,6 +80,12 @@ net_after() {
     new=$(for c in $(net_all_cards); do [[ $all == *" $c "* ]] || echo "$c"; done | paste -sd' ')
     [ -z "$new" ] || NET_WHY+=", new network card: $new"
     return 1
+}
+# net_guest NET_BEFORE ID... -> which of these guests is the router (it has that hardware address); nothing if none is
+net_guest() {
+    local mac id; read -r _ _ _ mac _ <<<"$1"; shift
+    [[ $mac == *:* ]] || return 0
+    for id in "$@"; do if g_cfg "$id" | grep -qiF -- "$mac"; then echo "$id"; return 0; fi; done
 }
 # net_verdict REASON NET_BEFORE -> after a rollback because of the network: does it work again? (for the message)
 net_verdict() {

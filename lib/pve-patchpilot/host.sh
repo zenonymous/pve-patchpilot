@@ -787,7 +787,7 @@ if [ "$POST_BOOT" = 1 ]; then
         down=$(services_settle "$DOWN_BEFORE")
         for s in $(services_lost "$DOWN_BEFORE" "$down"); do bad=1; why+="$s not running; "; done
         for s in $down; do [[ " $DOWN_BEFORE " == *" $s "* ]] && body+="$s: not running, as before the reboot"$'\n'; done
-        todo=()
+        todo=() locked=()
         for id in $RUNNING_BEFORE; do
             L=$(g_label "$id")
             st=$("$(g_cli "$id")" status "$id" 2>/dev/null | awk '{print $2}')
@@ -795,7 +795,7 @@ if [ "$POST_BOOT" = 1 ]; then
                 # an encrypted data dataset whose key is loaded by hand after boot: not the update's fault
                 log "$L$id was running before reboot; not started: encryption key not loaded ($(key_roots <<<"$lk"))"
                 body+="$L$id: not started, its storage is encrypted and the key is not loaded yet: zfs load-key $(key_roots <<<"$lk"), then start it"$'\n'
-                continue
+                locked+=("$id"); continue
             fi
             if [ "$st" != running ]; then log "$L$id was running before reboot, now '$st'; starting it"; todo+=("$id"); fi
         done
@@ -811,7 +811,9 @@ if [ "$POST_BOOT" = 1 ]; then
         # the network, once the guests are started: the router can be one of them
         net_lost=0
         if [ -n "$NET_BEFORE" ]; then
-            if net_after "$NET_BEFORE"; then log "network: the router answers again ($NET_ROUTER${NET_CARDS:+, $NET_CARDS})"
+            id=$(net_guest "$NET_BEFORE" "${locked[@]}")
+            if [ -n "$id" ]; then body+="network: not checked, the router is $(g_label "$id")$id, which waits for its encryption key"$'\n'
+            elif net_after "$NET_BEFORE"; then log "network: the router answers again ($NET_ROUTER${NET_CARDS:+, $NET_CARDS})"
             else net_lost=1; bad=1; why+="no network: $NET_WHY; "; fi
         fi
         # the admin's own checks, last: they may need the guests and the network
