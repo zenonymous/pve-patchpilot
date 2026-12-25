@@ -89,6 +89,9 @@ PING_URL_STOPPED=""         # monthly stopped-guest run
 PING_URL_HOST=""            # weekly host run
 PING_STYLE=auto             # auto | healthchecks | kuma
 KUMA_PUSH_URL=""            # legacy alias for PING_URL
+KUMA_URL=""; KUMA_USER=""; KUMA_PASSWORD=""; KUMA_TOKEN=""   # Uptime Kuma: maintenance windows during updates (kuma.sh)
+KUMA_WINDOW_MIN=120         # such a window ends by itself after this many minutes
+KUMA_HOST_MONITORS=()       # monitors to cover while the host reboots
 GITHUB_TOKEN=""             # optional; raises the GitHub API limit from 60 to 5000 req/h
 SNAP_PREFIX=patchpilot
 KEEP_SNAPSHOTS=5

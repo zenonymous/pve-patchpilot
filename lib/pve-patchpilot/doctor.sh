@@ -199,6 +199,15 @@ print(len(m), ", ".join("%s -> %s" % (x["name"], "/".join(x.get("target") or [])
     else
         for t in PING_URL PING_URL_STOPPED PING_URL_HOST; do [ -n "${!t}" ] && ok "$t set (${!t%%\?*})" || info "$t not set"; done
     fi
+    if [ -n "$KUMA_URL" ]; then
+        local km=() kf
+        mapfile -t km < <(printf '%s\n' "${KUMA_HOST_MONITORS[@]}"; for kf in "$PP_CONF_DIR"/guests.d/*.conf; do
+            [ -r "$kf" ] && ( KUMA_MONITORS=(); conf_load guest "$kf" 2>/dev/null; printf '%s\n' "${KUMA_MONITORS[@]}" ); done)
+        mapfile -t km < <(printf '%s\n' "${km[@]}" | sed '/^$/d' | sort -u)
+        if [ ${#km[@]} -eq 0 ]; then warn "KUMA_URL is set, but no monitors are" "KUMA_MONITORS in guests.d/<id>.conf, KUMA_HOST_MONITORS in pve-patchpilot.conf"
+        elif kf=$(kuma_py check "${km[@]}" 2>&1); then ok "Uptime Kuma: login works, ${#km[@]} monitor(s) found (maintenance windows during updates)"
+        else warn "Uptime Kuma: $(paste -sd' ' <<<"$kf")" "KUMA_URL, KUMA_USER/KUMA_PASSWORD or KUMA_TOKEN, and the monitors' exact names"; fi
+    fi
     if [ "$send" = 1 ]; then
         DRY_RUN=0 notify "pve-patchpilot doctor: test notification from $(hostname)" low white_check_mark "If you read this, notifications work."
         info "test notification sent via: ${backends:-nothing}"
