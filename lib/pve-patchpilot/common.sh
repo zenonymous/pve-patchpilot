@@ -159,6 +159,7 @@ HOST_SNAP_MIN_GB=2          # skip the snapshot if less than this is free in the
 HOST_SNAP_MAX_GB=16         # snapshot size: min(this, VG free - 1 GB); it only has to hold the blocks the upgrade changes
 HOST_ROLLBACK=1             # post-boot check failed and a valid root snapshot exists: merge it back and reboot (then: hold)
 HELPER_REVIEW=1             # helper apps: review what changed in the community scripts before running a newer commit
+HELPER_BREAKING=1           # helper apps: a breaking change the project announced for the app holds its update until you approved it
 METRICS_FILE=auto           # Prometheus textfile: auto = /var/lib/prometheus/node-exporter/pve-patchpilot.prom if that dir exists; "" = off
 PATCH_DEBT_DAYS=14          # security updates pending this long on a guest that isn't updated (notify-only, excluded, held) -> notice
 POOL_FORECAST_DAYS=21       # notice when a thin pool is on course to reach THIN_MAX_DATA_PCT within this many days (0 = off)

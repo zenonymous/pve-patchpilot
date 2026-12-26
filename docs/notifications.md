@@ -31,6 +31,8 @@ Under the guest lines, things that are not failures but want a decision some day
   `pve-patchpilot approve ID` lets it go ahead (or the Approve button in ntfy).
 - **a held image or script change**: a new container image that doesn't fit its compose file, or a helper-script
   update with changes to review. Same: `held`, then `approve`.
+- **a breaking change in the community scripts**: the project announced a change for one of your apps that can need
+  something from you. The app waits; the notice has the steps to take first. Then `approve`.
 - **the community scripts did not install it**: a new version of an app is out, but the script ended without installing
   it. The notice repeats why: the container is on an older Debian than the script wants (`pve-patchpilot
   release-upgrade ID` moves it), or the project switched the app off or removed it. The app and the guest's other

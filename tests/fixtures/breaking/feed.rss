@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Community Scripts — Breaking changes</title>
+    <link>https://community-scripts.org/</link>
+    <item>
+      <title>App is now called Apple (app)</title>
+      <link>https://github.com/community-scripts/ProxmoxVE/pull/20103</link>
+      <guid isPermaLink="true">https://github.com/community-scripts/ProxmoxVE/pull/20103</guid>
+      <category>warning</category>
+      <pubDate>Mon, 07 Dec 2026 20:30:00 GMT</pubDate>
+      <description>App was renamed upstream; the update keeps your data. Affected script: app. Severity: warning.</description>
+    </item>
+    <item>
+      <title>Move three scripts (the old ones) to the new engine (app, other, third-app)</title>
+      <link>https://github.com/community-scripts/ProxmoxVE/pull/20050</link>
+      <guid isPermaLink="true">https://github.com/community-scripts/ProxmoxVE/pull/20050</guid>
+      <category>warning</category>
+      <pubDate>Tue, 25 Aug 2026 09:04:16 GMT</pubDate>
+      <description>breaking-change Affected scripts: app, other, third-app. Severity: warning.</description>
+    </item>
+    <item>
+      <title>Other: another port (other)</title>
+      <link>https://github.com/community-scripts/ProxmoxVE/pull/20001</link>
+      <guid isPermaLink="true">https://github.com/community-scripts/ProxmoxVE/pull/20001</guid>
+      <category>warning</category>
+      <pubDate>Wed, 01 Jul 2026 10:00:00 GMT</pubDate>
+      <description>Listens on 8081 &amp; no longer on 80. Affected script: other. Severity: warning.</description>
+    </item>
+  </channel>
+</rss>

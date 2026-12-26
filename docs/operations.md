@@ -312,12 +312,14 @@ installed, what went wrong, what waits. `away status` shows it so far; `away off
   to), one alert without any details goes there: how many notifications wait since when. `doctor` shows the outbox.
 
 ## Held items and approvals
-Some updates wait for you on purpose: a vendor package's new major version, community-scripts changes held for review,
+Some updates wait for you on purpose: a vendor package's new major version, community-scripts changes held for review, a
+breaking change the community scripts announced for an app,
 a helper app's new major, a pinned app whose release notes need a look or whose new release is beyond its pin policy, a
 compose service kept on its image by the preflight, an update that broke its rehearsal, a version quarantined after it
 broke a guest, host updates paused after a rollback. Each notice says how to let it through; `held` lists them all:
 ```bash
 pve-patchpilot held              # what waits, with an ID each (--all: snoozed ones too); `status` counts them
+pve-patchpilot held 3f4d9f       # everything about one of them, such as the steps to take before you approve it
 pve-patchpilot approve 3f4d9f    # let it go ahead with the next run (or now: pve-patchpilot guests --guest <id>)
 pve-patchpilot snooze 3f4d9f     # no reminders about it for 7 days (snooze ID DAYS: 1-90); it stays listed
 ```
@@ -374,6 +376,20 @@ naming exactly the findings listed. Read the lines (the notice names the files;
 it. The token stays valid while the cooldown commit
 moves on, until a new finding turns up (then you get a new notice with a new token). A diff GitHub doesn't send (too
 large, or 300+ files) is never passed unread: it holds, like a finding.
+
+## Breaking changes in the community scripts
+The community-scripts project announces changes that can need something from you: an app that was renamed, a new database, a
+script that is gone. Its scripts show that when you run `update` by hand. In an unattended update they mostly write it into
+the log and go on. pve-patchpilot holds the app's update instead (`HELPER_BREAKING=1`), and the notice has what the project
+wrote: what changes, the steps to take first, and the pull request. The guest's other updates go on.
+1. Read it (`pve-patchpilot held <ID>` shows it again) and take the steps, if there are any.
+2. `pve-patchpilot approve <ID>`, or `HELPER_ACK="pr12345"` in `/etc/pve-patchpilot/guests.d/<id>.conf`. The next run
+   updates the app, with a snapshot, the health check and a rollback as always.
+
+Only changes that are new for the guest count: made after the scripts that ran on it last. A very recent one is held at once,
+so that you have time to read it; approved early, the update waits until the scripts with that change are
+`HELPER_COOLDOWN_DAYS` old. If the project's list can't be read, app updates from the community scripts wait up to three
+days for it, then they go ahead and a notice says so.
 
 ## When an update failed
 - If it was a single OS package (apt/dnf), the run usually fixed itself: the result is `updated` with `held=<package>=<version>`

@@ -32,7 +32,7 @@ version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for 
      untagged images no container uses (pulled from one of its image repositories, tag since moved on); with
      `COMPOSE_REMOVE_OLD_IMAGES=1` also the images its containers ran before, with `0` the ones this update replaced
      stay (one generation, for a quick `docker run` back). Other images in the guest are never touched.
-   - `helper`: installed version (`helper_version`: `HELPER_VERSION_FILE`, fallback `/root/.<repo-name>`; none -> notice + skip; none after a successful run -> notice) vs `gh_latest_tag HELPER_REPO`. Major guard. Then:
+   - `helper`: installed version (`helper_version`: `HELPER_VERSION_FILE`, fallback `/root/.<repo-name>`; none -> notice + skip; none after a successful run -> notice) vs `gh_latest_tag HELPER_REPO`. Major guard. Breaking changes (below). Then:
      `HELPER_SOURCE=cooldown` (default) resolves the newest commits older than `HELPER_COOLDOWN_DAYS` on
      community-scripts/ProxmoxVE and /core (cached per run), and runs `bash -c "$(curl <ProxmoxVE@sha>/ct/<app>.sh)"` with
      `COMMUNITY_SCRIPTS_URL` and `COMMUNITY_SCRIPTS_CORE_URL` pointing to those SHAs (verified: every engine module
@@ -41,6 +41,15 @@ version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for 
      rc 0 with the version unchanged = the scripts installed nothing (a version they hold back, an app they switched off,
      a guest on an older OS release than they want): no failure and no rollback; a notice repeats what they said, except
      for a version held back on purpose. A script that can't be downloaded: nothing is run, a notice, the next run tries again.
+     Breaking changes (`HELPER_BREAKING=1`, `breaking_check`, `breaking.py`): only when a new version waits. Two lists of the
+     project, once per run and whole (the site doesn't learn which apps you have): `api/breaking-changes` (JSON, the last 30
+     days, with steps) and `api/breaking-changes/rss` (the last 40 of all apps); a guest whose last run is older than that
+     list: the app's own feed (`?slug=`). A change counts when it was merged after the scripts that ran last on this guest
+     (`helper_since`: `asof=` in `helper/<id>.sha`; updated by hand since: the time of the version file) -> `hold
+     helper-breaking`, value `pr<number>...`. Not in the pinned scripts yet (younger than `HELPER_COOLDOWN_DAYS`): held at
+     once, and also after the approval until they have it, because the new version may need the new script. Approved: the
+     script runs with `var_force_breaking_update=1` (the scripts' own check would stop some unattended). Lists unreadable:
+     the update waits; after 3 days it goes ahead with a notice, and the scripts' own check stays on.
    - `pihole`: `pihole -v` "Latest" differs, then `pihole -up`.
    - `podman-auto[:USER,...]`: Podman's own updater, `podman auto-update`, for root and each user with lingering (or the
      users named), run as that user (`runuser`, its `XDG_RUNTIME_DIR` and user bus). Plan: `--dry-run --format json`.
@@ -153,6 +162,7 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `STORAGE_WARN_PCT` | 85 | The same storage: warn above this use |
 | `REHEARSE` * | 0 | Try each apt/dnf update on an offline clone first (LVM-thin or ZFS) |
 | `HELPER_REVIEW` * | 1 | Review what changed in the community scripts before a helper app runs a newer commit |
+| `HELPER_BREAKING` * | 1 | A breaking change the community scripts announced for an app holds its update until you approved it |
 | `KEEP_FAILED_STATE` * | 1 | Failed update: snapshot the broken state before rolling back (LVM-thin only) |
 | `KEEP_FAILED` * | 1 | How many of those failed states are kept per guest |
 | `KEEP_EVIDENCE` * | 5 | Diagnostics bundles kept per guest |
