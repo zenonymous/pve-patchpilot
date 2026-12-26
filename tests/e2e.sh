@@ -1380,7 +1380,8 @@ d = json.load(open(sys.argv[1])); d["end"] = int(time.time()) - 19800; d["start"
     ok  "second: all fine: no message"             "ok fine|0" "$(found)|$(($(sent) - n))"
     ok  "second: looked at once per update"        "1" "$(pp second-check 2>&1 | grep -c '0 guest(s) looked at')"
     info "now things break: a crash loop, a stopped service, memory and the disk filling up"
-    pct exec "$T" -- sh -c 'touch /root/crash; systemctl stop pp-e2e-sleep.service; fallocate -l 1500M /root/fill
+    # (random data: on ZFS fallocate takes no space at all, and zeros next to none)
+    pct exec "$T" -- sh -c 'touch /root/crash; systemctl stop pp-e2e-sleep.service; head -c 1500M /dev/urandom >/root/fill; sync
         systemd-run --quiet --unit pp-e2e-mem sh -c "(head -c 960M /dev/zero; sleep 900) | tail"'
     sleep 25
     LOGF=$W/second2.log; pp second-check --guest "$T" >"$LOGF" 2>&1
