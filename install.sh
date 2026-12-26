@@ -93,6 +93,7 @@ for f in "$SRC"/systemd/*; do
 done
 sysd daemon-reload
 sysd enable pve-patchpilot-postboot.service   # only acts after a reboot pve-patchpilot itself scheduled
+sysd try-restart pve-patchpilot-listen.service 2>/dev/null || true   # an upgrade: if the listener runs, with the new version
 if [ "$ENABLE" = 1 ]; then
     # shellcheck disable=SC2086
     sysd enable --now $TIMERS
