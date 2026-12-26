@@ -208,7 +208,7 @@ systemctl enable --now pve-patchpilot-host.timer
 
 What differs from a PVE host:
 - **Checked after boot:** Backup Server: `proxmox-backup` and `proxmox-backup-proxy`; Mail Gateway: `pmgproxy`,
-  `pmgdaemon`, `pmgpolicy`, `pmg-smtp-filter` and `postfix`; plus, as everywhere, no new failed units. A service that was
+  `pmgdaemon`, `pmgpolicy`, `pmg-smtp-filter` and `postfix`; plus, as everywhere, no new failed units and the network. A service that was
   already down before the upgrade is reported, but is no reason to roll back; one that is still starting gets 3 minutes.
 - **Reboots wait** on a Backup Server while tasks run (a backup into it, verify, garbage collection, sync), up to
   `REBOOT_BUSY_WAIT_MIN`, then the reboot moves to the next run. A Mail Gateway reboots right away (mail waits in the
@@ -239,6 +239,20 @@ Kinds: `mount:/path` (mounted and answering), `http(s)://url|text`, `tcp:host:po
 - `cmd:` runs as root on the host. It is refused when anyone but root can write the config file or its folder.
 - They are only used around a reboot by pve-patchpilot: an update without a reboot has no check, nor a reboot by hand.
 `pve-patchpilot doctor` runs them all and shows the result.
+
+## When the host comes back without network
+If the default router answered before a host update and doesn't after its reboot, the host is rolled back like after any
+other failed check, and updates go on hold. The message says what was wrong, for example `no answer from the router
+192.0.2.1 (vmbr0), network card enp1s0 is gone, new network card: enp2s0`, and whether the network works again now.
+- **The card had another name:** pin the names, reboot at a moment that suits you, then release the hold. Proxmox VE:
+  `pve-network-interface-pinning generate`; Backup Server and Mail Gateway: `proxmox-network-interface-pinning generate`.
+- **The card has no link, or the router doesn't answer after the rollback either:** look at the cable, the switch and the
+  router. The update was probably fine: `pve-patchpilot host --release-hold`.
+- The router gets 10 minutes (`HOST_NET_WAIT=600`), so that one that restarts at the same moment, or that runs as a guest
+  on this host, doesn't undo a good update. If yours is often off longer than that, raise it, or set `0` for no check.
+  A router that is a guest on encrypted storage and waits for its key after a reboot is not waited for.
+- It is only checked around a reboot by pve-patchpilot, and only if the router answered before the update. Whether it
+  does now: `pve-patchpilot doctor`.
 
 ## Data checks (CANARIES)
 Counts that must not drop during an update, measured before the update and after the health check passed. A drop of
