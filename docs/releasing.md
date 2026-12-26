@@ -3,7 +3,8 @@
 1. `make check` passes, and the `nested` workflow (real-host tests, below) is green on the commit to release; run it
    by hand (Actions → nested → Run workflow) if the weekly run is older than the last change to update, snapshot,
    rollback or boot code. Always run the suites `hostupdate:selfback,self` on `ext4` and `zfs`: there the host run
-   upgrades pve-patchpilot itself, from the published package to this commit, as on every host with the apt repository.
+   upgrades pve-patchpilot itself, from the published package to this commit, as on every host with the apt repository
+   (`self`: with the kernel trial that the published version set up).
 2. `tools/changelog.py release X.Y.Z` moves the entries from `changelog.d/` into a new section `## X.Y.Z (today)` of
    CHANGELOG.md. Read it and add an introduction. Put the new version into the install commands and the status line of
    README.md and docs/quickstart.md, and set `PP_VERSION=X.Y.Z-dev` in `bin/pve-patchpilot`. Commit. A tag with files left

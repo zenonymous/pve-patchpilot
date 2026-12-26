@@ -15,7 +15,8 @@
 #   again    (only when named; LVM) like broken, but GRUB can't be told to start the old kernel: a second reboot must do
 #   selfback, self   (only when named; before a release) the host run also upgrades pve-patchpilot itself, from the published
 #            package to this checkout's: its own files are replaced while it runs, and the new version does the check after
-#            boot. selfback: that check fails, the new version rolls back, and the old one finds itself in the old root
+#            boot. selfback: that check fails, the new version rolls back, and the old one finds itself in the old root.
+#            self: the old version set the kernel trial up too and starts it; after that a kernel pinned by hand must boot
 # After a rollback the host must be exactly what it was: kernel, modules, /boot, every package, services and guests.
 # Logs: NT_OUT/hu-PART-*.
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -116,7 +117,7 @@ hu_autopsy() { # FILE: what the last boots say. A VM that does not answer is res
         journalctl -b $b -p err -o cat --no-pager 2>/dev/null | head -n 25; echo "-- pve-patchpilot"; journalctl -b $b -t pve-patchpilot-host -o cat --no-pager 2>/dev/null | tail -n 25; done; echo "== now"; pp-state | head -n 12' >>"$1" 2>&1
 }
 hu_part() { # PART -> rc 0 and what was seen; rc 1 and what was wrong
-    local p=$1 f=$NT_OUT/hu-$1 b n new svc line hold w bad=()
+    local p=$1 f=$NT_OUT/hu-$1 b n new old pin svc line hold w bad=()
     if ! on "bash -s $p" >"$f-before.txt" 2>"$f-prepare.log" <<'EOS'; then echo "could not prepare it (log: $f-prepare.log)"; return 1; fi
 exec 3>&1 1>&2; set -ex
 old_release() { # the published package takes the place of this checkout; a local repository has this checkout's as its update
@@ -134,10 +135,10 @@ old_release() { # the published package takes the place of this checkout; a loca
     echo "deb [trusted=yes] file:/opt/pp-self ./" >/etc/apt/sources.list.d/pp-self.list; cd /
 }
 timeout 600 systemctl is-system-running --wait || true   # booted a moment ago: some services may still be starting
-if [ -d /sys/firmware/efi ] || [ -s /etc/kernel/proxmox-boot-uuids ]; then   # (as trial_ok)
-    case $1 in trial|good) [ -r /var/lib/pve-patchpilot/kernel-trial.conf ] || pve-patchpilot host --setup-kernel-trial --yes ;; esac
-fi
 case $1 in self*) old_release ;; esac
+if [ -d /sys/firmware/efi ] || { [ "$1" != self ] && [ -s /etc/kernel/proxmox-boot-uuids ]; }; then   # (as trial_ok; 0.2.0: UEFI only)
+    case $1 in trial|good|self) [ -r /var/lib/pve-patchpilot/kernel-trial.conf ] || pve-patchpilot host --setup-kernel-trial --yes ;; esac
+fi
 case $1 in nofetch) pp-offer 2; rm /opt/pp-repo/*.deb ;; halfway) pp-offer 2 halfway ;; trial|selfback) pp-offer 3 broken ;; good|self) pp-offer 4 ;; *) pp-offer 3 "$1" ;; esac
 if command -v pct >/dev/null; then for id in 100 101; do pct status $id | grep -q running || pct start $id; done; fi
 if [ "$1" = good ]; then
@@ -214,7 +215,17 @@ EOS
         for w in "kernel $new, modules there" "service $svc active" "$(grep '^failed units:' "$f-before.txt")"; do grep -qxF "$w" "$f-after.txt" || bad+=("not found: $w"); done
         w=$(on 'pve-patchpilot version') || true; [ "$w" = "pve-patchpilot 99.0.0-test" ] || bad+=("runs $w")
         [ -z "$hold" ] || bad+=("on hold: $hold")
-        line="$n packages, kernel $new, and $(on 'cat /root/pp-old-version') upgraded itself"
+        w="$n packages, kernel $new, and $(on 'cat /root/pp-old-version') upgraded itself"
+        if on 'test -d /sys/firmware/efi'; then   # the old version set the kernel trial up
+            [[ $line == *"kernel $new passed its trial boot and is now the default"* ]] || bad+=("no trial boot: $line")
+            old=$(sed -n '1s/^kernel \([^,]*\).*/\1/p' "$f-before.txt")
+            on "set -x; cat /etc/default/grub.d/pve-patchpilot.cfg; proxmox-boot-tool kernel pin $old && { [ ! -s /etc/kernel/proxmox-boot-uuids ] || proxmox-boot-tool refresh; }" >"$f-pin.log" 2>&1 ||
+                bad+=("could not pin $old")
+            plain_reboot || bad+=("no ssh after the reboot into the pinned kernel")
+            pin=$(on 'uname -r') || pin="no answer"; [ "$pin" = "$old" ] || bad+=("$old is pinned, but a reboot by hand ran $pin")
+            w+=" with a trial boot; then pinned $pin"
+        fi
+        line=$w
     else
         diff "$f-before.txt" "$f-after.txt" >"$f-diff.txt" || bad+=("$(grep -c '^[<>]' "$f-diff.txt") lines differ from before, first: $(grep -m 1 '^>' "$f-diff.txt")")
         grep -q 'rolled back to the pre-update state' "$f-notify.txt" || bad+=("no message about the rollback")
