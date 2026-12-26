@@ -1,6 +1,6 @@
 name: release
 # Pushing a tag vX.Y.Z builds the release exactly like tools/release.sh does locally (reproducible: anyone can rebuild
-# the same tag and compare SHA256SUMS) and creates a DRAFT GitHub release with the three files attached. A maintainer
+# the same tag and compare SHA256SUMS) and creates a DRAFT GitHub release with the files attached. A maintainer
 # reviews the draft and publishes it by hand: nothing reaches users without that step. Each file gets a signed build
 # provenance attestation (Sigstore, keyless): `gh attestation verify FILE -R OWNER/pve-patchpilot` proves it was built
 # by this workflow from this repository's tag.
