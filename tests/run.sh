@@ -1691,6 +1691,24 @@ printf 'CT102\t192.168.10.134\t%s\t%s\t192.168.10.130\tBC:24:11:00:00:0A\n' "$(d
 eq "doctor: unknown address mode + recent change -> warning" "!" "$(dg | awk 'NR==1{print $1}')"
 eq "doctor: unknown address mode, no change -> no address line" "1" "$(rm -f "$DG/addresses.tsv"; dg | grep -c .)"
 
+echo "== doctor: space for the root snapshot"
+dsr() { # SETTING "VG LV" DATASET VG-FREE-GB "POOL-FREE POOL-SIZE" [leftover] -> doctor's line, |, its number of warnings
+    local w="$2" z="$3" v="$4" p="$5" left="${6:-}"
+    ( HOST_ROOT_SNAPSHOT=$1; HOST_SNAP_MIN_GB=2; HOST_SNAP_MAX_GB=16; N_OK=0; N_WARN=0; N_BAD=0
+      root_lv() { [ -z "$w" ] || echo "$w"; }; root_zfs() { [ -z "$z" ] || echo "$z"; }; lvs() { [ -n "$left" ]; }
+      vgs() { [ "${!#}" = "${w% *}" ] && echo "  $v"; }; zpool() { [ "${!#}" = "${z%%/*}" ] && echo "$p"; }
+      doctor_snap_room; echo "|$N_WARN" ) 2>&1 | grep -v '^ *fix: ' | sed 's/^ *//' | paste -sd' '; }
+G=1073741824
+eq "doctor: LVM, enough free (any volume group)" "· enough space for the root snapshot before a host update: 16 GB free in volume group pbs |0" "$(dsr 1 'pbs root' '' 16.00 '')"
+eq "doctor: LVM, too little free -> warning" "! no root snapshot before a host update, so no automatic rollback of the host: only 2.99 GB free in volume group pve, it takes 3 |1" "$(dsr 1 'pve root' '' 2.99 '')"
+eq "doctor: LVM, 3 GB is enough (as host_snap_size_gb)" "0" "$(dsr 1 'pve root' '' 3.00 '' | sed 's/.*|//')"
+eq "doctor: LVM, the last update's snapshot takes the space -> no warning" "· root snapshot of the last host update still there (pve/$HOST_SNAP_NAME) |0" "$(dsr 1 'pve root' '' 0.99 '' leftover)"
+eq "doctor: ZFS, enough free" "· enough space for the root snapshot before a host update: 59 GB free in pool rpool |0" "$(dsr 1 '' rpool/ROOT/pve-1 '' "$((59 * G)) $((63 * G))")"
+eq "doctor: ZFS, pool almost full -> warning" "! no root snapshot before a host update, so no automatic rollback of the host: only 5 of 100 GB free in pool rpool, it takes 2 and 10 % of the pool |1" \
+    "$(dsr 1 '' rpool/ROOT/pve-1 '' "$((5 * G)) $((100 * G))")"
+eq "doctor: other root file systems and HOST_ROOT_SNAPSHOT=0 -> said, no warning" "· no root snapshot before a host update, so no automatic rollback of the host: / is neither on an LVM volume nor on ZFS |0 / · no root snapshot before a host update, so no automatic rollback of the host (HOST_ROOT_SNAPSHOT=0) |0" \
+    "$(dsr 1 '' '' '' '') / $(dsr 0 'pve root' '' 16.00 '')"
+
 echo "== doctor --report (categories and counts only)"
 eq "tally: most first, then by name, empty lines skipped" "debian ×2, alpine ×1, ubuntu ×1" "$(printf 'ubuntu\ndebian\n\nalpine\ndebian\n' | tally)"
 eq "tally: nothing -> nothing" "" "$(tally </dev/null)"
