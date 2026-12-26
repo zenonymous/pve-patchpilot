@@ -134,7 +134,8 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   After the reboot a one-shot service checks the running kernel, starts the guests that were running, lists failed units
   and notifies you. It gives a slow start time: up to 3 minutes for the Proxmox services, and 5 for a guest whose storage
   comes from another guest that is still booting. A unit that was failed before the update, or that failed at the previous
-  boot too (a network drive whose server starts later, say), is listed but is no reason to roll back.
+  boot too (a network drive whose server starts later, say), is listed but is no reason to roll back. Neither is a job that
+  a timer starts (a certificate renewal, a download of virus signatures): it fails for its own reasons, and runs again.
 - **The network after a host update.** A new kernel can give the network card another name, or its driver can fail. The
   host and its guests start all the same, but nobody can reach the host any more. So before an update the default router is
   asked for an answer (its hardware address: one that ignores pings counts too). If it gave one, it must do so again after

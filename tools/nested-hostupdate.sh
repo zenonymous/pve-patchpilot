@@ -11,8 +11,9 @@
 #            host any more; the check after boot finds the router silent and rolls the host back
 #   trial    like broken, with the kernel trial set up
 #   good     everything newest, the new kernel through its trial boot, and still there after one more reboot. After the boot
-#            some things are slow or broken as always, none of them a reason to roll back: the main service takes two
-#            minutes to start, CT 101 can't start for six, and pp-late.service fails (it did at the previous boot too)
+#            some things are slow or broken, none of them a reason to roll back: the main service takes two minutes to
+#            start, CT 101 can't start for six, pp-late.service fails (it did at the previous boot too), and so does
+#            pp-job.service, which never did before, but is a job with a timer
 #   again    (only when named; LVM) like broken, but GRUB can't be told to start the old kernel: a second reboot must do
 # After a rollback the host must be exactly what it was: kernel, modules, /boot, every package, services and guests.
 # Logs: NT_OUT/hu-PART-*.
@@ -122,6 +123,7 @@ hu_part() { # PART -> rc 0 and what was seen; rc 1 and what was wrong
     local p=$1 f=$NT_OUT/hu-$1 b n new svc line hold w bad=()
     if ! on "bash -s $p" >"$f-before.txt" 2>"$f-prepare.log" <<'EOS'; then echo "could not prepare it (log: $f-prepare.log)"; return 1; fi
 exec 3>&1 1>&2; set -ex
+timeout 600 systemctl is-system-running --wait || true   # booted a moment ago: some services may still be starting
 case $1 in trial|good) [ -r /var/lib/pve-patchpilot/kernel-trial.conf ] || pve-patchpilot host --setup-kernel-trial --yes ;; esac
 case $1 in nofetch) pp-offer 2; rm /opt/pp-repo/*.deb ;; halfway) pp-offer 2 halfway ;; trial) pp-offer 3 broken ;; good) pp-offer 4 ;; *) pp-offer 3 "$1" ;; esac
 if command -v pct >/dev/null; then for id in 100 101; do pct status $id | grep -q running || pct start $id; done; fi
@@ -129,6 +131,11 @@ sed -i '/^HOST_NET_WAIT=/d' /etc/pve-patchpilot/pve-patchpilot.conf
 [ "$1" != nonet ] || echo 'HOST_NET_WAIT=60' >>/etc/pve-patchpilot/pve-patchpilot.conf
 if [ "$1" = good ]; then
     systemctl reset-failed pp-late.service   # fixed by hand since the boot
+    # started at boot and by a timer, like a Mail Gateway's clamav-freshclam-once.service; fine in this boot only
+    printf '[Unit]\nDescription=test-only: a job with a timer\n[Service]\nType=oneshot\nExecStart=/bin/grep -q %s /proc/sys/kernel/random/boot_id\n[Install]\nWantedBy=multi-user.target\n' \
+        "$(cat /proc/sys/kernel/random/boot_id)" >/etc/systemd/system/pp-job.service
+    printf '[Timer]\nOnCalendar=yearly\n[Install]\nWantedBy=timers.target\n' >/etc/systemd/system/pp-job.timer
+    systemctl daemon-reload; systemctl enable --now pp-job.service pp-job.timer
     u=/etc/systemd/system/$(cat /root/pp-service).service.d; mkdir -p "$u"
     printf '[Service]\nTimeoutStartSec=400\nExecStartPre=/bin/sh -c "until pp-slow 150; do sleep 5; done"\n' >"$u/pp-slow.conf"; systemctl daemon-reload
     if command -v pct >/dev/null; then
@@ -178,12 +185,13 @@ EOS
     if [ "$p" = good ]; then
         [[ $line == *"POSTBOOT ok"*"kernel $new passed its trial boot and is now the default"* ]] || bad+=("check after boot: $line")
         grep -q "SUMMARY .*: $n package(s) upgraded, rebooting" "$f-journal.txt" || bad+=("the summary does not say $n packages")
-        for w in "kernel $new, modules there" "service $svc active" "failed units: pp-late.service"; do grep -qxF "$w" "$f-after.txt" || bad+=("not found: $w"); done
+        for w in "kernel $new, modules there" "service $svc active" "failed units: pp-job.service pp-late.service"; do grep -qxF "$w" "$f-after.txt" || bad+=("not found: $w"); done
         diff <(grep '^CT' "$f-before.txt") <(grep '^CT' "$f-after.txt") >/dev/null || bad+=("not the same guests running")   # (none on pbs/pmg)
         w=$(on "apt-get -s full-upgrade | grep -c '^Inst '") || true; [ "$w" = 0 ] || bad+=("$w packages still waiting")
         [ -z "$hold" ] || bad+=("on hold: $hold")
         [[ $line == *"failed, as before the update or after the previous boot: pp-late.service"* ]] || bad+=("pp-late.service, which fails at every boot, is not mentioned")
         sed -n '/upgraded, rebooting/,$p' "$f-journal.txt" | grep -q 'network: the router answers again' || bad+=("the network was not checked after the reboot")
+        [[ $line == *"failed, but no reason to roll back (a timer starts it again): pp-job.service"* ]] || bad+=("pp-job.service, a job with a timer, is not mentioned")
         ! grep -q '^CT' "$f-before.txt" || grep -q 'could not start 101 yet; trying again' "$f-journal.txt" || bad+=("CT 101 started at once: that check tested nothing")
         plain_reboot || bad+=("no ssh after one more reboot"); w=$(on 'uname -r') || w="no answer"; [ "$w" = "$new" ] || bad+=("one more reboot ran $w")
         line="$n packages, kernel $new"
