@@ -31,6 +31,7 @@ What pve-patchpilot supports, what has been tested, and what it refuses or skips
 | Ceph RBD | 🟡 should work (PVE snapshots) | 🟡 `pvesm status` usage (`STORAGE_MAX_PCT`) | ⛔ |
 | qcow2 on directory / NFS / CIFS | ✅ VMs: e2e `qcow2` (nested PVE 9.3.1; directory and NFS 4.2, 2026-12-21; CIFS from a Samba server, 2026-12-25); containers can't snapshot there (vzdump instead) | 🟡 `pvesm status` usage (`STORAGE_MAX_PCT`) | ⛔ |
 | Raw on directory, LVM (thick), other non-snapshot storage | ⚠️ vzdump backup to `VZDUMP_STORAGE` instead (a Proxmox Backup Server storage works); rollback is manual (the restore command is reported) | 🟡 `pvesm status` usage (`STORAGE_MAX_PCT`) | ⛔ |
+| Containers with a shared host folder (bind mount, `mp0: /host/folder,mp=...`), on any storage | ⚠️ vzdump backup instead, without the shared folder; rollback is manual (Proxmox VE can't snapshot such a container) | as for its storage | ⛔ |
 
 `pve-patchpilot doctor` says per guest whether PVE can snapshot its storage.
 
@@ -52,6 +53,7 @@ What pve-patchpilot supports, what has been tested, and what it refuses or skips
 | | Status |
 |---|---|
 | Docker Compose stacks (`compose:<dir>`) | ✅ tested (e2e `docker`) |
+| Stacks whose compose file isn't on the guest's own disk, such as those made in Portainer (it keeps them inside its own volume) | ⛔ not updated; `discover` says so |
 | Version pins in a compose `.env` (`pin:...`, Immich preset) | ✅ e2e `immich`: Immich 3.3.6 -> 3.4.3 without its machine-learning service (nested PVE 9.3.1, 2026-12-22): update, rollback with the photos intact, unreachable registry. Major versions: never tested, and never automatic |
 | community-scripts helper apps (`helper`) | ✅ e2e `helper`: Gotify 3.1.1 -> 3.2.0 (nested PVE 9.3.1, 2026-12-22): update and rollback; 🟡 other scripts: unit-tested against real script formats |
 | Pi-hole (`pihole`) | ✅ e2e `pihole`: core 6.6 -> 6.7 (nested PVE 9.3.1, 2026-12-22): update, rollback, a failing `pihole -up`; own DNS records and block rules intact |
