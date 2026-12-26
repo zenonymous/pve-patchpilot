@@ -4,7 +4,8 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 LIB=${PP_LIB_DIR:-$(cd "$HERE/../lib/pve-patchpilot" && pwd)}
 export PP_TEST=1 PP_LIB_DIR=$LIB PP_FIXTURES=$HERE/fixtures PP_TEST_PATH=$HERE/stubs PP_RESOLV_CONF=$HERE/fixtures/resolv.conf
-TMPDIR=$(mktemp -d); export TMPDIR; trap 'rm -rf "$TMPDIR"' EXIT   # every temporary file of the tests is in here
+TMPDIR=$(mktemp -d); export TMPDIR   # every temporary file of the tests is in here
+exec {ERR_FD}>&2 2>"$TMPDIR/stderr"; trap 'cat "$TMPDIR/stderr" >&$ERR_FD; rm -rf "$TMPDIR"' EXIT   # checked at the end
 PP_CONF_DIR=$(mktemp -d); PP_STATE_DIR=$(mktemp -d); PP_LOCK=$(mktemp); export PP_CONF_DIR PP_STATE_DIR PP_LOCK
 PP_PVE_DIR=$(mktemp -d); mkdir -p "$PP_PVE_DIR/qemu-server"; export PP_PVE_DIR   # g_kind: VMs = fixtures/qm/*.conf
 for f in "$HERE"/fixtures/qm/*.conf; do : >"$PP_PVE_DIR/qemu-server/${f##*/}"; done
@@ -1313,6 +1314,14 @@ zt() { # run host-snapshot code with a ZFS root; rollback readiness + ESP room s
 zr() { ( eval "$(hfn zfs_rollback_ready)"; log() { echo "$*"; }; mountpoint() { return 1; }; PBT_MODE=grub PP_CMDLINE=$(mktemp); echo "$1" >"$PP_CMDLINE"
          zfs() { case $1 in get) echo off ;; list) echo rpool/ROOT/pve-1 ;; esac; }; zfs_rollback_ready rpool/ROOT/pve-1; echo "rc=$?"; rm -f "$PP_CMDLINE" ) | paste -sd'|'; }
 HOST_ZFS_SNAP=${HOST_ZFS_SNAP:-pve-patchpilot-pre-update}
+bootl() { # LOADER ESP... -> rc of pbt_grub on a legacy BIOS host with these EFI partitions; like the real tool, one line for each
+    ( set -o pipefail; eval "$(hfn pbt_grub)"; l=$1; shift; esps=("$@"); PP_EFI_DIR=/no/efi; pbt_host() { return 0; }; grub-editenv() { :; }
+      proxmox-boot-tool() { local u; echo "System currently booted with legacy bios"; for u in "${esps[@]}"; do sleep 0.05; echo "$u is configured with: $l (versions: 7.0.14-36-pve)"; done; }
+      pbt_grub; echo $? ); }
+eq "boot loader: GRUB on one disk; on a mirror and on three disks too; not GRUB" "0 0 0 1" \
+   "$(bootl grub AAAA-0001) $(bootl grub AAAA-0001 AAAA-0002) $(bootl grub AAAA-0001 AAAA-0002 AAAA-0003) $(bootl uefi AAAA-0001 AAAA-0002)"
+eq "finds: the command before it may write on after the match; nothing found; options" "0 1 0" \
+   "$(set -o pipefail; slow() { echo one; sleep 0.05; echo two; }; for p in one three "-x two"; do slow | finds $p; echo $?; done | paste -sd' ')"
 eq "zfs_rollback_ready, GRUB: normal boot" "rc=0" "$(zr 'BOOT_IMAGE=/vmlinuz-x root=ZFS=rpool/ROOT/pve-1 ro quiet')"
 eq "zfs_rollback_ready, GRUB: still ready in the boot that rolled back (root=...@snapshot)" "rc=0|rc=0" \
    "$(zr "BOOT_IMAGE=/EFI/pp-rollback/vmlinuz root=ZFS=rpool/ROOT/pve-1@$HOST_ZFS_SNAP ro rollback=on")|$(zr "ro root=ZFS=rpool/ROOT/pve-1@$HOST_ZFS_SNAP")"
@@ -1358,7 +1367,7 @@ eq "LVM root, a part of the system on another file system: refused, nothing crea
 eq "root_whole: all on one; a folder that does not exist doesn't count; its real default list is readable" "0|0|yes" \
    "$(ROOT_PARTS="/ /no/such/folder" root_whole; echo $?)|$(ROOT_PARTS=/ root_whole; echo $?)|$( (unset ROOT_PARTS; root_whole; [[ -z $ROOT_APART || $ROOT_APART == /* ]] && echo yes) )"
 lrb() { # the LVM rollback up to its reboot; KERNEL_BEFORE from SNAPINFO; $1 = rc of grub_next_boot, $2 = rc of lvconvert
-    ( eval "$(hfn rb_why)"; eval "$(hfn host_snap_rollback)"; HOST_SNAP_NAME=pp-root-snap; log() { echo "LOG ${*%%,*}"; }; snap_vg() { echo pve; }; snap_now() { echo snapshot; }; notify() { :; }; sleep() { :; }
+    ( eval "$(hfn rb_why)"; eval "$(grep '^RB_BY_HAND=' "$LIB/host.sh")"; eval "$(hfn host_snap_rollback)"; HOST_SNAP_NAME=pp-root-snap; log() { echo "LOG ${*%%,*}"; }; snap_vg() { echo pve; }; snap_now() { echo snapshot; }; notify() { :; }; sleep() { :; }
       conf_load() { KERNEL_BEFORE=7.0.14-30-pve; }; : >"$SNAPINFO"; esp_dir() { :; }; gr=$1 lr=${2:-0}
       PP_GRUB_DIR=$(mktemp -d); : >"$PP_GRUB_DIR/grub.cfg"; exec 3>&1; lvconvert() { echo "MERGE" >&3; return "$lr"; }; grub_next_boot() { echo "NEXT $1"; return "$gr"; }; systemctl() { echo "$*"; }
       trap 'rm -rf "$PP_GRUB_DIR"' EXIT; host_snap_rollback why; echo "rc=$?" ) | paste -sd'|'; }
@@ -2371,6 +2380,12 @@ print(" ".join(sorted(k for k in {**ppconf.GLOBAL, **ppconf.GUEST_ONLY} if not r
     eq "docs: every command is in the README" "" "$(miss "$(sed -n '/^## Commands/,/^## Configure/p' "$HERE/../README.md")")"
     eq "docs: every command is in the built-in help" "" "$(miss "$(sed -n '2,/^[^#]/p' "$HERE/../bin/pve-patchpilot")")"
 fi
+
+echo "== how the scripts are written"
+eq "no pipe into grep -q on the host: finds (see common.sh)" "" \
+   "$(grep -nE '[^|]\| *grep -[a-zA-Z]*q' "$LIB"/*.sh | grep -vE 'docker --version|rc-status|apt-mark hold|\^W: Failed to fetch' | sed 's|.*/||')"
+eq "no <FILE 2>/dev/null: a missing file is still reported; 2>/dev/null <FILE" "" "$(grep -nE '<"?\$[^ |]+"? 2>/dev/null' "$LIB"/*.sh | sed 's|.*/||')"
+eq "nothing unexpected on stderr" "" "$(grep -v 'Broken pipe' "$TMPDIR/stderr")"   # (GitHub's runner ignores SIGPIPE)
 
 echo; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]

@@ -41,7 +41,7 @@ works without the GitHub CLI.
 ## Real-host tests: `tools/nested-test.sh`
 
 `tools/nested-test.sh` installs Proxmox VE from the official ISO into a throwaway VM on a PVE host (`build ext4`, `xfs`,
-`zfs`, `zfs-mirror` or `zfs-bios`: legacy BIOS with GRUB), or a Backup Server (`pbs`, `pbs-zfs`) or Mail Gateway (`pmg`),
+`zfs`, `zfs-mirror` or `zfs-bios`: a mirror on legacy BIOS, with GRUB), or a Backup Server (`pbs`, `pbs-zfs`) or Mail Gateway (`pmg`),
 copies the checkout in (`prepare`) and runs suites (`run`):
 
 - `unit`: the unit tests

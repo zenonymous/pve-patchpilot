@@ -251,7 +251,7 @@ discover_main() {
     for id in "${ids[@]}"; do
         g_cfg "$id" >/dev/null 2>&1 || { say "$id: no such guest"; continue; }
         L=$(g_label "$id")
-        if g_cfg "$id" | grep -q '^template: 1'; then say "$L$id: template, skipped"; continue; fi
+        if g_cfg "$id" | finds '^template: 1'; then say "$L$id: template, skipped"; continue; fi
         if ! g_agent_enabled "$id"; then say "$L$id $(g_name "$id"): guest agent not enabled, so it is not updated (set agent: 1 and install qemu-guest-agent)"; continue; fi
         if [ "$(g_status "$id")" != running ]; then
             say "$L$id $(g_name "$id"): stopped, not inspected (discover never starts guests); without a config it gets OS updates + the failed-unit health check"

@@ -48,7 +48,7 @@ if t: print("\n".join(x["name"] for x in sorted(s, key=lambda x: x["snaptime"]) 
 restore_points() { # id [backup content JSON] -> rp_parse lines
     local snaps backups=${2:-} dir=lxc
     [ "$(g_kind "$1")" = qemu ] && dir=qemu-server
-    snaps=$(conf_snapshots <"$PP_PVE_DIR/$dir/$1.conf" 2>/dev/null) || snaps='[]'
+    snaps=$(conf_snapshots 2>/dev/null <"$PP_PVE_DIR/$dir/$1.conf") || snaps='[]'
     [ -n "$backups" ] || backups=$(backup_content_json)
     printf '{"snapshots": %s, "backups": %s}' "${snaps:-[]}" "${backups:-[]}" | rp_parse "$1"
 }
@@ -169,14 +169,14 @@ cmd_rollback() {
         for p in "${pts[@]}"; do [ "$(cut -f2 <<<"$p")" = "$target" ] && IFS=$'\t' read -r kind target t <<<"$p"; done
         if [ -z "$kind" ]; then
             if [[ $target == *:backup/* ]]; then kind=backup
-            elif snapshot_names "$id" | grep -qFx -- "$target"; then kind=snapshot
+            elif snapshot_names "$id" | finds -Fx -- "$target"; then kind=snapshot
             else die "$target is not a snapshot or backup of $GL$id (see: pve-patchpilot status)"; fi
             log "note: $target was not made by pve-patchpilot"
         fi
     fi
     if [ "$kind" = snapshot ]; then   # ZFS rolls a volume back to its newest snapshot only: say so before PVE fails
         local s sk sn newer dir=lxc; [ "$GL" = VM ] && dir=qemu-server
-        newer=$(conf_snapshots <"$PP_PVE_DIR/$dir/$id.conf" 2>/dev/null | snaps_newer "$target")
+        newer=$(conf_snapshots 2>/dev/null <"$PP_PVE_DIR/$dir/$id.conf" | snaps_newer "$target")
         if [ -n "$newer" ]; then
             for s in $(guest_storages "$id"); do
                 read -r sk sn < <(storage_pool_spec "$s")
@@ -245,7 +245,7 @@ cmd_inspect() { # ID [FAILED-SNAPSHOT] [--yes] [--dry-run]
         target=$(failed_snaps "$id" | tail -n 1)
         [ -n "$target" ] || die "$GL$id has no $SNAP_PREFIX-failed-* snapshot (kept when an update fails on LVM-thin storage)"
     else
-        snapshot_names "$id" | grep -qFx -- "$target" || die "$GL$id has no snapshot $target"
+        snapshot_names "$id" | finds -Fx -- "$target" || die "$GL$id has no snapshot $target"
     fi
     newid=$(pvesh get /cluster/nextid 2>/dev/null) || die "could not get a free guest ID"
     strip=$(g_cfg "$id" | inspect_strip "$kind")

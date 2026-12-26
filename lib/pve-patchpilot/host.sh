@@ -100,7 +100,7 @@ SDB_VARS=/sys/firmware/efi/efivars
 SDB_GUID=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f   # systemd-boot's vendor GUID (LoaderEntryOneShot etc.)
 pbt_host() { [ -s "$PBT_UUIDS" ]; }
 pbt_sdboot() { # -> rc 0 if proxmox-boot-tool manages the ESPs and this boot came through systemd-boot (UEFI)
-    pbt_host && [ -d /sys/firmware/efi ] && command -v bootctl >/dev/null && tr -d '\0' <"$SDB_VARS/LoaderInfo-$SDB_GUID" 2>/dev/null | grep -q systemd-boot
+    pbt_host && [ -d /sys/firmware/efi ] && command -v bootctl >/dev/null && tr -d '\0' 2>/dev/null <"$SDB_VARS/LoaderInfo-$SDB_GUID" | finds systemd-boot
 }
 # esp_each FUNC [ARGS] -> FUNC runs with $ESP set to each EFI system partition: proxmox-boot-tool's (mounted for the
 # call; a root rollback must find the same files on whichever disk the firmware boots), else /boot/efi.
@@ -130,7 +130,7 @@ sdb_oneshot_set() { # ENTRY-ID (file name in loader/entries) -> rc 0 if the vari
 }
 sdb_oneshot_clear() { [ -e "$SDB_VARS/LoaderEntryOneShot-$SDB_GUID" ] && bootctl set-oneshot "" >/dev/null 2>&1; return 0; }
 # proxmox-boot-tool + GRUB on legacy BIOS (not UEFI: with Secure Boot, GRUB's files and env sit elsewhere; not supported yet)
-pbt_grub() { pbt_host && [ ! -d /sys/firmware/efi ] && command -v grub-editenv >/dev/null && proxmox-boot-tool status 2>/dev/null | grep -q 'configured with: grub'; }
+pbt_grub() { pbt_host && [ ! -d "${PP_EFI_DIR:-/sys/firmware/efi}" ] && command -v grub-editenv >/dev/null && proxmox-boot-tool status 2>/dev/null | finds 'configured with: grub'; }
 PBT_MODE=""; if pbt_host; then if pbt_sdboot; then PBT_MODE=sdboot; elif pbt_grub; then PBT_MODE=grub; fi; fi
 # one-time boot entries on proxmox-boot-tool hosts, by ID: systemd-boot: loader/entries/ID.conf + LoaderEntryOneShot;
 # GRUB: a block in custom.cfg + next_entry=ID in grubenv. Either way the boot loader uses it up before the kernel starts.
@@ -449,7 +449,7 @@ kt_ready() { # -> rc 0 if a trial boot can be armed
     [ "$KERNEL_TRIAL" = 1 ] || return 1
     if [ "$(kt_backend)" = sdboot ]; then pbt_sdboot; return; fi
     if [ "$(kt_backend)" = pbtgrub ]; then [ "$PBT_MODE" = grub ]; return; fi
-    [ -n "$n" ] && [ -n "$(esp_dir)" ] && efibootmgr 2>/dev/null | grep -q "^Boot$n"
+    [ -n "$n" ] && [ -n "$(esp_dir)" ] && efibootmgr 2>/dev/null | finds "^Boot$n"
 }
 kt_set_default() { # KERNEL -> the kernel that boots by default (GRUB saved_entry, or proxmox-boot-tool pin); rc 1 on failure
     local id
@@ -513,14 +513,14 @@ kt_arm() { # KERNEL [broken] -> files on the EFI partition + BootNext; the next 
     if [ "${2:-}" = broken ]; then head -c 1048576 "/boot/initrd.img-$k" >"$d/initrd.img"; else cp "/boot/initrd.img-$k" "$d/initrd.img"; fi || return 1
     echo "$k${2:+ ($2)}" >"$d/version"; sync
     efibootmgr -n "$n" >/dev/null 2>&1 || { log "WARN: efibootmgr --bootnext $n failed"; return 1; }
-    efibootmgr 2>/dev/null | grep -q "^BootNext: $n" || { log "WARN: BootNext not set"; return 1; }
+    efibootmgr 2>/dev/null | finds "^BootNext: $n" || { log "WARN: BootNext not set"; return 1; }
     log "kernel trial armed: the next boot (only) runs $k${2:+ ($2)} via UEFI Boot$n"
 }
 kt_clean() { # remove the trial files and a pending BootNext
     local d; d="$(esp_dir)/EFI/pp-trial"
     case $(kt_backend) in sdboot|pbtgrub) esp_each kt_pbt_clean; os_clear; return 0 ;; esac
     rm -f "$d/vmlinuz.efi" "$d/initrd.img" "$d/version" 2>/dev/null
-    efibootmgr 2>/dev/null | grep -q '^BootNext:' && efibootmgr -N >/dev/null 2>&1
+    efibootmgr 2>/dev/null | finds '^BootNext:' && efibootmgr -N >/dev/null 2>&1
     return 0
 }
 kreport() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$KT_REPORT"; log "KTEST: $*"; }
@@ -587,7 +587,7 @@ EOF
         fi
         [ -n "$(esp_dir)" ] || die "EFI partition not mounted at /boot/efi"
         command -v efibootmgr >/dev/null || die "efibootmgr missing (apt install efibootmgr)"
-        mokutil --sb-state 2>/dev/null | grep -qi 'SecureBoot enabled' && die "Secure Boot is on: a directly booted kernel would be refused"
+        mokutil --sb-state 2>/dev/null | finds -i 'SecureBoot enabled' && die "Secure Boot is on: a directly booted kernel would be refused"
         grep -q '^CONFIG_EFI_STUB=y' "/boot/config-$(uname -r)" 2>/dev/null || die "the running kernel has no EFI stub"
         if [ -n "$(kt_bootnum)" ]; then echo "already set up (UEFI Boot$(kt_bootnum))"; exit 0; fi
         espdev=$(findmnt -no SOURCE /boot/efi); disk="/dev/$(lsblk -no PKNAME "$espdev")"; part=$(lsblk -no PARTN "$espdev" | tr -d ' ')
@@ -724,7 +724,7 @@ if [ "$POST_BOOT" = 1 ]; then
                     # the boot loader must have used up the one-shot itself (checked before kt_clean clears it)
                     case $(kt_backend) in sdboot|pbtgrub) [ -n "$(os_get)" ] && { kok=0; kreport "one-shot entry still set after the boot"; } ;; esac
                     kt_clean
-                    [ "$(kt_backend)" = grub ] && efibootmgr 2>/dev/null | grep -q '^BootNext:' && { kok=0; kreport "BootNext still set after the boot"; }
+                    [ "$(kt_backend)" = grub ] && efibootmgr 2>/dev/null | finds '^BootNext:' && { kok=0; kreport "BootNext still set after the boot"; }
                     if [ "$kok" = 1 ]; then
                         kv "$KT_PLAN" "STEP=default" "TRIAL_KERNEL=$TRIAL_KERNEL" "OLD_KERNEL=$OLD_KERNEL"
                         kv "$MARKER" "EXPECTED_KERNEL=$OLD_KERNEL" "TEST=kernel" "REBOOT_AT=$(date -Is)" "RUNNING_BEFORE=$RUNNING_BEFORE"
@@ -1078,7 +1078,7 @@ if [ "$need_reboot" = 1 ]; then
         do_reboot=1; body+="REBOOTING: $why"$'\n'
         noboot=""
         for id in $(running_guest_ids); do
-            g_cfg "$id" | grep -q '^onboot: 1' || noboot+="$(g_label "$id")$id "
+            g_cfg "$id" | finds '^onboot: 1' || noboot+="$(g_label "$id")$id "
         done
         [ -n "$noboot" ] && body+="running without onboot (post-boot will start them): $noboot"$'\n'
     fi

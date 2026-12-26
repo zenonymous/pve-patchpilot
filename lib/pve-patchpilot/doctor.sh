@@ -95,10 +95,10 @@ except Exception: print("?")')"
             q=$(pvecm status 2>/dev/null | quorum_spare); read -r qv qt qq ql <<<"$q"
             if [ "$qv" = ok ]; then ok "quorum survives this node rebooting ($qt votes, $qq needed, this node $ql)"
             else warn "host reboots are deferred: the cluster would lose quorum without this node ($qt votes, $qq needed, this node $ql)" "add a node or a QDevice (pvecm qdevice setup)"; fi
-            hag=$(ha_guest_ids <"$PP_PVE_DIR/ha/resources.cfg" 2>/dev/null | paste -sd' ')
+            hag=$(ha_guest_ids 2>/dev/null <"$PP_PVE_DIR/ha/resources.cfg" | paste -sd' ')
             [ -n "$hag" ] && info "HA-managed guests are skipped: $hag"
             has=$(ha-manager status 2>/dev/null | ha_started_on "$NODE")
-            if [ -n "$has" ] && ! ha_migrates_on_shutdown <"$PP_PVE_DIR/datacenter.cfg" 2>/dev/null; then
+            if [ -n "$has" ] && ! ha_migrates_on_shutdown 2>/dev/null <"$PP_PVE_DIR/datacenter.cfg"; then
                 warn "host reboots are deferred while HA resources run here ($has)" "datacenter.cfg: ha: shutdown_policy=migrate"; fi
             if [ -r "$(CLUSTER_LOCK_DIR)/owner" ]; then info "cluster reboot lock held by: $(cut -d' ' -f1 "$(CLUSTER_LOCK_DIR)/owner")"; fi
         else bad "cluster node: every run refuses (exit 3)" "per-node mode: ALLOW_CLUSTER=1 (docs/cluster.md)"; fi
@@ -113,7 +113,7 @@ except Exception: print("?")')"
     n=$(vgs --noheadings --units g --nosuffix -o vg_free pve 2>/dev/null | tr -d ' ')
     [ -n "$n" ] && info "volume group pve: ${n%.*} GB free (room for a future host-root snapshot needs a few GB)"
     if [ -r "$PP_STATE_DIR/kernel-trial.conf" ]; then ok "kernel trial set up: new kernels boot once first ($(if grep -q '^BACKEND=.sdboot' "$PP_STATE_DIR/kernel-trial.conf"; then echo "systemd-boot one-shot"; elif grep -q '^BACKEND=.pbtgrub' "$PP_STATE_DIR/kernel-trial.conf"; then echo "GRUB next_entry"; else sed -n 's/^BOOTNUM=//p' "$PP_STATE_DIR/kernel-trial.conf" | tr -d "\"'" | sed 's/^/UEFI Boot/'; fi))"
-    elif [ -d /sys/firmware/efi ] || { [ -s /etc/kernel/proxmox-boot-uuids ] && proxmox-boot-tool status 2>/dev/null | grep -q 'configured with: grub'; }; then info "kernel trial not set up (pve-patchpilot host --setup-kernel-trial): a new kernel becomes the default right away"; fi
+    elif [ -d /sys/firmware/efi ] || { [ -s /etc/kernel/proxmox-boot-uuids ] && proxmox-boot-tool status 2>/dev/null | finds 'configured with: grub'; }; then info "kernel trial not set up (pve-patchpilot host --setup-kernel-trial): a new kernel becomes the default right away"; fi
     [ -r "$PP_STATE_DIR/kernel-held" ] && warn "kernel $(cut -d' ' -f1 "$PP_STATE_DIR/kernel-held") failed its trial boot and is held back" "wait for a newer kernel, or remove $PP_STATE_DIR/kernel-held to try it again"
     s=$(services_down | paste -sd' ')
     [ -n "$s" ] && warn "not running: $s (the check after a reboot reports these, but doesn't roll back for a service that was already down)" "systemctl status $s"

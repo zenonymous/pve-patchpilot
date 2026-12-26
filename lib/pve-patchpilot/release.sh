@@ -118,7 +118,7 @@ EOF
     n=$(gsh "$id" "$RELEASE_PREFETCH_SH" "$cur" "$next" 2>"$RUN_DIR/prefetch.err") || die "download failed: $(tail -n 3 "$RUN_DIR/prefetch.err")"
     log "  downloaded the $next packages ($n to install or upgrade)"
     snap="$SNAP_PREFIX-pre-$next-$(date +%Y%m%d)"; n2=2
-    while snapshot_names "$id" | grep -qxF "$snap"; do snap="$SNAP_PREFIX-pre-$next-$(date +%Y%m%d)-$n2"; n2=$((n2 + 1)); done
+    while snapshot_names "$id" | finds -xF "$snap"; do snap="$SNAP_PREFIX-pre-$next-$(date +%Y%m%d)-$n2"; n2=$((n2 + 1)); done
     lvm_quiet pct snapshot "$id" "$snap" --description "pve-patchpilot: before the Debian $next upgrade ($(date -Is))" 9>&- ||
         die "snapshot $snap failed (exists already? pct delsnapshot $id $snap)"
     log "  snapshot $snap"
