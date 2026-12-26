@@ -92,7 +92,8 @@ echo "deb [trusted=yes] file:$T/local ./" >/etc/apt/sources.list.d/pp-local.list
 run "apt-get update" apt-get update
 eq "the new build is the upgrade candidate" "$DV" "$(apt-cache policy pve-patchpilot | sed -n 's/^ *Candidate: //p')"
 rm -f "$T/systemctl.log"
-run "apt-get upgrade" apt-get -y upgrade; cp "$T/log" "$T/up.log"
+# (apt gives dpkg a search path of its own, without /usr/local/sbin and so without the systemctl above)
+run "apt-get upgrade" apt-get -y -o DPkg::Path=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin upgrade; cp "$T/log" "$T/up.log"
 eq "the listener for the approve buttons goes on with the new version, if it runs" 1 "$(grep -cx 'try-restart pve-patchpilot-listen.service' "$T/systemctl.log")"
 eq "new version runs" "pve-patchpilot $V" "$(pve-patchpilot version 2>&1)"
 eq "config and state unchanged" "$S0" "$(sums)"
