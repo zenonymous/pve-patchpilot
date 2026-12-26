@@ -4,6 +4,8 @@
   tools/changelog.py check                 are the files in changelog.d/ well-formed? (the unit tests run this)
   tools/changelog.py show                  the entries of the next release, put together
   tools/changelog.py release X.Y.Z [DATE]  move them into CHANGELOG.md as "## X.Y.Z (DATE)" (default: today)
+  tools/changelog.py notes X.Y.Z           that version's section for its release page, wrapped lines joined: GitHub
+                                           breaks the line there wherever the file does
   --root DIR                               another checkout than this one
 
 A file, changelog.d/NAME.md, holds a group in bold and its entries, written for users, as CHANGELOG.md will show them:
@@ -108,6 +110,20 @@ def split(log):
     return (head, m[1], rest[m.end():]) if m else (head, "", rest)
 
 
+def unwrap(text):
+    """One line per paragraph and entry; tables and code stay as they are."""
+    out, code = [], False
+    for line in text.split("\n"):
+        fence = line.lstrip().startswith("```")
+        new = code or fence or re.match(r"\s*([-*>] |\d+\. |#+ |\||$)", line)
+        if new or not out or re.match(r"\s*(```|#+ |\||$)", out[-1]) or GROUP.match(out[-1]):
+            out.append(line)
+        else:
+            out[-1] += " " + line.strip()
+        code ^= fence
+    return "\n".join(out)
+
+
 def main(argv):
     root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     if "--root" in argv[:-1]:
@@ -118,7 +134,7 @@ def main(argv):
     if cmd in ("-h", "--help", "help"):
         print(__doc__.strip())
         return 0
-    if cmd not in ("check", "show", "release") or len(argv) > (3 if cmd == "release" else 1):
+    if cmd not in ("check", "show", "release", "notes") or len(argv) > {"release": 3, "notes": 2}.get(cmd, 1):
         sys.exit(__doc__)
     if not check(root):
         return 1
@@ -131,7 +147,13 @@ def main(argv):
         print(body)
         return 0
     if len(argv) < 2 or not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", argv[1]):
-        sys.exit("changelog: which version? tools/changelog.py release X.Y.Z [YYYY-MM-DD]")
+        sys.exit(f"changelog: which version? tools/changelog.py {cmd} X.Y.Z" + " [YYYY-MM-DD]" * (cmd == "release"))
+    if cmd == "notes":
+        m = re.search(rf"^## {re.escape(argv[1])}(?: [^\n]*)?\n(.*?)(?=^## |\Z)", released, re.M | re.S)
+        if not m or not m[1].strip():
+            sys.exit(f"changelog: CHANGELOG.md has no section {argv[1]}")
+        print(unwrap(m[1].strip("\n")))
+        return 0
     version, date = argv[1], argv[2] if len(argv) > 2 else datetime.date.today().isoformat()
     datetime.date.fromisoformat(date)
     if re.search(rf"^## {re.escape(version)}( |$)", released, re.M):

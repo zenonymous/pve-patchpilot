@@ -42,8 +42,7 @@ jobs:
           v=${GITHUB_REF_NAME#v}
           sum=$(awk -v f="pve-patchpilot-$v.tar.gz" '$2==f {print $1}' dist/SHA256SUMS)
           deb="pve-patchpilot_${v/-/\~}_all.deb"
-          # the CHANGELOG section of this version, up to the next "## " heading
-          notes=$(awk -v v="$v" '$0 ~ "^## "v"( |$)" {on=1; next} on && /^## / {exit} on {print}' CHANGELOG.md)
+          notes=$(tools/changelog.py notes "$v")   # the CHANGELOG section of this version
           {
             echo "**Tarball SHA-256** (pin it when installing): \`$sum\`"
             echo
@@ -59,8 +58,7 @@ jobs:
             echo "apt install ./$deb"
             echo '```'
             echo
-            echo "Every file has a signed build provenance attestation: \`gh attestation verify FILE -R $GITHUB_REPOSITORY\`"
-            echo "shows that this repository's release workflow built it from tag $GITHUB_REF_NAME."
+            echo "Every file has a signed build provenance attestation: \`gh attestation verify FILE -R $GITHUB_REPOSITORY\` shows that this repository's release workflow built it from tag $GITHUB_REF_NAME."
             echo
             echo "$notes"
           } >dist/notes.md
