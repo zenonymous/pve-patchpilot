@@ -54,6 +54,11 @@ services_settle() {
     done
     printf '%s' "$down"
 }
+# units_timed UNIT... -> of these, the ones a timer starts: jobs for set times (a certificate, virus signatures, a report by
+# mail). One that fails says something about its server or the internet, not about the host, and it runs again
+units_timed() {
+    local u; for u; do [[ "$(systemctl show -p TriggeredBy --value "$u" 2>/dev/null) " != *".timer "* ]] || echo "$u"; done
+}
 # boot_failures < journal lines in JSON -> the units that ended up failed within 15 minutes after the boot   (pure, unit-tested)
 boot_failures() {
     python3 -I -c 'import json, sys
