@@ -5,8 +5,8 @@ the last two, and step 6 touches only the one guest you pick.
 
 ## 1. Install
 
-Take the version and the tarball's SHA-256 from the [latest release](https://github.com/zenonymous/pve-patchpilot/releases/latest)
-notes, then:
+Look up the newest version on the [release page](https://github.com/zenonymous/pve-patchpilot/releases/latest), and put
+it into these commands if it is a newer one:
 
 ```bash
 curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.2.0/pve-patchpilot_0.2.0_all.deb
@@ -99,4 +99,4 @@ Running guests are updated nightly at 03:30, stopped guests on the first Saturda
 - [Safety model](safety-model.md): exactly what is snapshotted, when it rolls back, and what a rollback loses.
 - [Operations](operations.md): logs, `held` / `approve`, away mode, troubleshooting.
 - Before trusting the host updates with an automatic rollback, run its self-test once:
-  `pve-patchpilot host --test-root-snapshot all` (it reboots the host twice).
+  `pve-patchpilot host --test-root-snapshot all` (it reboots the host three times).
