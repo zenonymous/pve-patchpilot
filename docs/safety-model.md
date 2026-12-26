@@ -134,7 +134,8 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   After the reboot a one-shot service checks the running kernel, starts the guests that were running, lists failed units
   and notifies you. It gives a slow start time: up to 3 minutes for the Proxmox services, and 5 for a guest whose storage
   comes from another guest that is still booting. A unit that was failed before the update, or that failed at the previous
-  boot too (a network drive whose server starts later, say), is listed but is no reason to roll back.
+  boot too (a network drive whose server starts later, say), is listed but is no reason to roll back. Neither is a job that
+  a timer starts (a certificate renewal, a download of virus signatures): it fails for its own reasons, and runs again.
 - **Host root snapshot** (`HOST_ROOT_SNAPSHOT=1`, root on a linear LVM volume, as on a default PVE install, with free
   space in its volume group; `/boot` not a separate partition, and no EFI partitions managed by `proxmox-boot-tool`: a
   rollback of `/` would leave the new kernel there without its modules; for the same reason `/usr`, `/etc` and `/var` not

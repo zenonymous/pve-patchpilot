@@ -210,6 +210,8 @@ What differs from a PVE host:
 - **Checked after boot:** Backup Server: `proxmox-backup` and `proxmox-backup-proxy`; Mail Gateway: `pmgproxy`,
   `pmgdaemon`, `pmgpolicy`, `pmg-smtp-filter` and `postfix`; plus, as everywhere, no new failed units. A service that was
   already down before the upgrade is reported, but is no reason to roll back; one that is still starting gets 3 minutes.
+  A failed job with a timer is no reason either, such as the Mail Gateway's download of virus signatures
+  (`clamav-freshclam-once.service`), which also runs at every boot: the server it asks may be down.
 - **Reboots wait** on a Backup Server while tasks run (a backup into it, verify, garbage collection, sync), up to
   `REBOOT_BUSY_WAIT_MIN`, then the reboot moves to the next run. A Mail Gateway reboots right away (mail waits in the
   sending servers' queues and in its own, which survives the reboot).
