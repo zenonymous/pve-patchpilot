@@ -1,7 +1,7 @@
 #!/bin/bash
 # pve-patchpilot host -- full-upgrade the PVE host, reboot only for a new kernel, detect (never perform) major upgrades.
 # With the root filesystem on LVM (free space in its volume group) or on ZFS (proxmox-boot-tool: UEFI + systemd-boot, or
-# legacy BIOS + GRUB),
+# GRUB on legacy BIOS or with Secure Boot),
 # / is snapshotted before the upgrade; if the check after the reboot fails, the host is rolled back to it (LVM: merge;
 # ZFS: rolled back by the initramfs during a one-shot boot) and host updates are put on hold until you release them.
 #
@@ -15,8 +15,9 @@
 #                       GRUB_DEFAULT=saved + panic=30 (/etc/default/grub.d/pve-patchpilot.cfg), \EFI\pp-trial\ on the
 #                       EFI partition, one UEFI boot entry outside the boot order. With proxmox-boot-tool + systemd-boot:
 #                       panic=30 in /etc/kernel/cmdline only (trials use the one-shot entry). With proxmox-boot-tool +
-#                       GRUB (legacy BIOS): nothing changes (trials use an entry in custom.cfg, booted once through
-#                       grubenv's next_entry). --remove-kernel-trial undoes it all.
+#                       GRUB (legacy BIOS, Secure Boot): nothing changes (trials use an entry in custom.cfg, booted once through
+#                       grubenv's next_entry). With Secure Boot on and GRUB on /boot/efi: no UEFI entry, but one in
+#                       /boot/grub/custom.cfg while a trial is pending. --remove-kernel-trial undoes it all.
 #   pve-patchpilot host --test-kernel-trial [--yes]     unattended test (4 boots): one-time boot of another installed
 #                       kernel, back to the default, then a trial kernel that panics -> automatic fallback
 #   pve-patchpilot host --test-root-snapshot good|fail|all [--yes]
@@ -104,6 +105,9 @@ PBT_UUIDS=/etc/kernel/proxmox-boot-uuids
 SDB_VARS=/sys/firmware/efi/efivars
 SDB_GUID=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f   # systemd-boot's vendor GUID (LoaderEntryOneShot etc.)
 pbt_host() { [ -s "$PBT_UUIDS" ]; }
+sb_on() { # -> rc 0 if the firmware enforces Secure Boot (EFI variable: 4 bytes of attributes, then the value)
+    [ "$(tail -c 1 "$SDB_VARS/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c" 2>/dev/null | od -An -tu1 | tr -d ' ')" = 1 ]
+}
 pbt_sdboot() { # -> rc 0 if proxmox-boot-tool manages the ESPs and this boot came through systemd-boot (UEFI)
     pbt_host && [ -d /sys/firmware/efi ] && command -v bootctl >/dev/null && tr -d '\0' 2>/dev/null <"$SDB_VARS/LoaderInfo-$SDB_GUID" | finds systemd-boot
 }
@@ -134,8 +138,9 @@ sdb_oneshot_set() { # ENTRY-ID (file name in loader/entries) -> rc 0 if the vari
     [ "$(sdb_oneshot_get)" = "$1" ] || { log "WARN: one-shot boot entry not set (reads '$(sdb_oneshot_get)')"; sdb_oneshot_clear; return 1; }
 }
 sdb_oneshot_clear() { [ -e "$SDB_VARS/LoaderEntryOneShot-$SDB_GUID" ] && bootctl set-oneshot "" >/dev/null 2>&1; return 0; }
-# proxmox-boot-tool + GRUB on legacy BIOS (not UEFI: with Secure Boot, GRUB's files and env sit elsewhere; not supported yet)
-pbt_grub() { pbt_host && [ ! -d "${PP_EFI_DIR:-/sys/firmware/efi}" ] && command -v grub-editenv >/dev/null && proxmox-boot-tool status 2>/dev/null | finds 'configured with: grub'; }
+# proxmox-boot-tool + GRUB: legacy BIOS, or UEFI with Secure Boot (shim + signed GRUB). Both keep grub.cfg, grubenv and the
+# kernels in the same places on the ESP; the kernels we copy there are Proxmox's signed ones, so shim accepts them.
+pbt_grub() { pbt_host && command -v grub-editenv >/dev/null && proxmox-boot-tool status 2>/dev/null | finds 'configured with: grub'; }
 PBT_MODE=""; if pbt_host; then if pbt_sdboot; then PBT_MODE=sdboot; elif pbt_grub; then PBT_MODE=grub; fi; fi
 # one-time boot entries on proxmox-boot-tool hosts, by ID: systemd-boot: loader/entries/ID.conf + LoaderEntryOneShot;
 # GRUB: a block in custom.cfg + next_entry=ID in grubenv. Either way the boot loader uses it up before the kernel starts.
@@ -327,7 +332,7 @@ ZFS_RB_ARMED=$PP_STATE_DIR/host-rollback.armed   # on /, written after the snaps
 # zfs_rollback_ready DATASET -> rc 0 if a rollback of DATASET can be booted here; else logs why and rc 1
 zfs_rollback_ready() {
     local ds=$1 why=""
-    if [ -z "$PBT_MODE" ]; then why="the ZFS root rollback needs proxmox-boot-tool with systemd-boot (UEFI) or GRUB on legacy BIOS (Secure Boot: not supported yet)"
+    if [ -z "$PBT_MODE" ]; then why="the ZFS root rollback needs proxmox-boot-tool with systemd-boot or GRUB"
     elif [ "$(zfs get -H -o value encryption "$ds" 2>/dev/null)" != off ]; then why="$ds is encrypted (not tested; not supported yet)"
     elif [ "$(zfs list -H -o name -r "$ds" 2>/dev/null | grep -cvxF "$ds")" != 0 ]; then why="$ds has child datasets (not supported yet)"
     elif [ "$PBT_MODE" = sdboot ] && ! zfs_rollback_cmdline "$ds" "$HOST_ZFS_SNAP" </etc/kernel/cmdline >/dev/null 2>&1; then why="/etc/kernel/cmdline has no root=ZFS=$ds"
@@ -470,9 +475,11 @@ kt_get() { [ -r "$KT_STATE" ] && sed -n "s/^$1='\{0,1\}\"\{0,1\}\([^'\"]*\)['\"]
 kt_bootnum() { kt_get BOOTNUM | grep -xE '[0-9A-Fa-f]+'; }
 # backend: grub = UEFI BootNext + GRUB saved_entry (/boot/efi); sdboot = proxmox-boot-tool + systemd-boot: one-shot entry
 # (LoaderEntryOneShot), the default kernel kept by a proxmox-boot-tool pin that is ours (OWN_PIN) until promotion
-# pbtgrub = proxmox-boot-tool + GRUB (legacy BIOS): our entry in custom.cfg booted once via grubenv's next_entry, the default
+# pbtgrub = proxmox-boot-tool + GRUB (legacy BIOS, Secure Boot): our entry in custom.cfg booted once via grubenv's next_entry, the default
 # kernel kept by our proxmox-boot-tool pin like sdboot
-kt_backend() { if [ -n "$(kt_bootnum)" ]; then echo grub; else case $(kt_get BACKEND) in sdboot|pbtgrub) kt_get BACKEND ;; esac; fi; }
+# efigrub = GRUB on /boot/efi with Secure Boot on: the firmware won't start a Proxmox kernel directly (BootNext), so our
+# entry in /boot/grub/custom.cfg is booted once through a flag on the EFI partition; the default stays GRUB's saved_entry
+kt_backend() { if [ -n "$(kt_bootnum)" ]; then echo grub; else case $(kt_get BACKEND) in sdboot|pbtgrub|efigrub) kt_get BACKEND ;; esac; fi; }
 kt_state_set() { # KEY=VALUE -> KT_STATE (sdboot backend) with that key changed
     local BACKEND PANIC_ADDED OWN_PIN; BACKEND=$(kt_get BACKEND) PANIC_ADDED=$(kt_get PANIC_ADDED) OWN_PIN=$(kt_get OWN_PIN)
     local "$1"; kv "$KT_STATE" "BACKEND=$BACKEND" "PANIC_ADDED=$PANIC_ADDED" "OWN_PIN=$OWN_PIN"
@@ -484,6 +491,10 @@ kt_ready() { # -> rc 0 if a trial boot can be armed
     [ "$KERNEL_TRIAL" = 1 ] || return 1
     if [ "$(kt_backend)" = sdboot ]; then pbt_sdboot; return; fi
     if [ "$(kt_backend)" = pbtgrub ]; then [ "$PBT_MODE" = grub ]; return; fi
+    if [ "$(kt_backend)" = efigrub ]; then [ -n "$(esp_dir)" ] && [ -n "$(kt_efi_uuid)" ]; return; fi
+    if [ -n "$n" ] && sb_on; then
+        log "WARN: Secure Boot was turned on after the kernel trial was set up: no trial boot (run host --remove-kernel-trial, then --setup-kernel-trial)"; return 1
+    fi
     [ -n "$n" ] && [ -n "$(esp_dir)" ] && efibootmgr 2>/dev/null | finds "^Boot$n"
 }
 kt_set_default() { # KERNEL -> the kernel that boots by default (GRUB saved_entry, or proxmox-boot-tool pin); rc 1 on failure
@@ -523,6 +534,27 @@ kt_pbg_write() { # KERNEL [broken] -> our trial entry in $ESP's custom.cfg: prox
     fi
     os_entry "$KT_ID" "$t" "$k" "$opts" "$lin" "$ini"
 }
+KT_CUSTOM=/boot/grub/custom.cfg
+kt_efi_uuid() { findmnt -no UUID /boot/efi 2>/dev/null | grep -xE '[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}'; }
+kt_efi_flag() { grub-editenv "$(esp_dir)/EFI/pp-trial/grubenv" list 2>/dev/null | sed -n 's/^pp_next=//p'; }   # 1 = armed
+kt_efi_strip() { [ ! -r "$KT_CUSTOM" ] || grub_custom_strip "$KT_ID" <"$KT_CUSTOM" | grub_custom_strip "$KT_ID-once"; }
+kt_efi_write() { # -> our two blocks in custom.cfg (the user's own lines stay); the files are in \EFI\pp-trial
+    local u opts; u=$(kt_efi_uuid)
+    [ -n "$u" ] || { log "WARN: no UUID for /boot/efi"; return 1; }
+    grep -q 'custom\.cfg' /boot/grub/grub.cfg || { log "WARN: grub.cfg doesn't read custom.cfg (/etc/grub.d/41_custom)"; return 1; }
+    opts=$(trial_cmdline </proc/cmdline | sed 's/ initrd=[^ ]*$//')
+    { kt_efi_strip; grub_custom_entry "$KT_ID" "pve-patchpilot trial" /EFI/pp-trial/vmlinuz.efi /EFI/pp-trial/initrd.img "$opts" "$u"
+      grub_once_select "$KT_ID" "$u"; } >"$KT_CUSTOM.pp-new" && grub-script-check "$KT_CUSTOM.pp-new" 2>/dev/null && mv "$KT_CUSTOM.pp-new" "$KT_CUSTOM" && return 0
+    rm -f "$KT_CUSTOM.pp-new"; log "WARN: could not write the trial entry to $KT_CUSTOM"; return 1
+}
+kt_efi_clean() { # flag first, then the entry, then the files; a custom.cfg with nothing else in it goes too
+    local d; d=$(esp_dir)
+    if [ -n "$d" ]; then rm -rf "$d/EFI/pp-trial"; fi
+    if [ -r "$KT_CUSTOM" ] && kt_efi_strip >"$KT_CUSTOM.pp-new"; then
+        if grep -q '[^[:space:]]' "$KT_CUSTOM.pp-new"; then mv "$KT_CUSTOM.pp-new" "$KT_CUSTOM"; else rm -f "$KT_CUSTOM" "$KT_CUSTOM.pp-new"; fi
+    fi
+    return 0
+}
 kt_arm() { # KERNEL [broken] -> files on the EFI partition + BootNext; the next boot (only) runs KERNEL
     local k=$1 d n; d="$(esp_dir)/EFI/pp-trial"; n=$(kt_bootnum)
     [ -r "/boot/vmlinuz-$k" ] && [ -r "/boot/initrd.img-$k" ] || { log "WARN: kernel $k files missing"; return 1; }
@@ -547,16 +579,31 @@ kt_arm() { # KERNEL [broken] -> files on the EFI partition + BootNext; the next 
     mkdir -p "$d" && cp "/boot/vmlinuz-$k" "$d/vmlinuz.efi" || return 1
     if [ "${2:-}" = broken ]; then head -c 1048576 "/boot/initrd.img-$k" >"$d/initrd.img"; else cp "/boot/initrd.img-$k" "$d/initrd.img"; fi || return 1
     echo "$k${2:+ ($2)}" >"$d/version"; sync
+    if [ "$(kt_backend)" = efigrub ]; then
+        # the flag last: only with everything else in place
+        if kt_efi_write && rm -f "$d/grubenv" && grub-editenv "$d/grubenv" create && grub-editenv "$d/grubenv" set pp_next=1 && [ "$(kt_efi_flag)" = 1 ]; then
+            sync; log "kernel trial armed: the next boot (only) runs $k${2:+ ($2)} via a one-time GRUB entry"; return 0
+        fi
+        kt_efi_clean; log "WARN: could not arm the trial"; return 1
+    fi
     efibootmgr -n "$n" >/dev/null 2>&1 || { log "WARN: efibootmgr --bootnext $n failed"; return 1; }
     efibootmgr 2>/dev/null | finds "^BootNext: $n" || { log "WARN: BootNext not set"; return 1; }
     log "kernel trial armed: the next boot (only) runs $k${2:+ ($2)} via UEFI Boot$n"
 }
 kt_clean() { # remove the trial files and a pending BootNext
     local d; d="$(esp_dir)/EFI/pp-trial"
-    case $(kt_backend) in sdboot|pbtgrub) esp_each kt_pbt_clean; os_clear; return 0 ;; esac
+    case $(kt_backend) in sdboot|pbtgrub) esp_each kt_pbt_clean; os_clear; return 0 ;; efigrub) kt_efi_clean; return 0 ;; esac
     rm -f "$d/vmlinuz.efi" "$d/initrd.img" "$d/version" 2>/dev/null
     efibootmgr 2>/dev/null | finds '^BootNext:' && efibootmgr -N >/dev/null 2>&1
     return 0
+}
+kt_dropin_write() { # GRUB boots the saved kernel from now on, and that is the running one
+    printf '%s\n' '# managed by pve-patchpilot (kernel trial); remove with: pve-patchpilot host --remove-kernel-trial' \
+        '# GRUB boots the saved (last good) kernel; a new kernel becomes the default only after a good trial boot' \
+        'GRUB_DEFAULT=saved' '# a kernel that panics reboots after 30 s instead of hanging (the firmware then boots normally)' \
+        'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT panic=30"' >"$KT_DROPIN"
+    update-grub >/dev/null 2>&1 || die "update-grub failed (remove $KT_DROPIN)"
+    kt_set_default "$(uname -r)" || die "could not set the GRUB default"
 }
 kreport() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$KT_REPORT"; log "KTEST: $*"; }
 
@@ -584,10 +631,10 @@ report() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$REPORT"; log "TEST: $*";
 case $ACTION in
     kt-setup)
         [ -d /sys/firmware/efi ] || [ "$PBT_MODE" = grub ] || die "not booted via UEFI: the kernel trial needs UEFI, or GRUB managed by proxmox-boot-tool"
-        if pbt_host && [ "$PBT_MODE" = grub ]; then   # proxmox-boot-tool + GRUB, legacy BIOS: nothing to change up front
+        if pbt_host && [ "$PBT_MODE" = grub ]; then   # proxmox-boot-tool + GRUB: nothing to change up front
             if [ "$(kt_backend)" = pbtgrub ]; then echo "already set up (GRUB next_entry)"; exit 0; fi
             cat <<EOF
-One-time boot setup for kernel trials (proxmox-boot-tool + GRUB, legacy BIOS): nothing on the system changes now.
+One-time boot setup for kernel trials (proxmox-boot-tool + GRUB): nothing on the system changes now.
   - a new kernel boots once through an entry pve-patchpilot writes to grub/custom.cfg on each EFI system partition
     (the kernel's own options plus panic=30, so a kernel that panics reboots after 30 s instead of hanging), chosen
     by next_entry in grub/grubenv there, which GRUB itself clears before it starts the kernel
@@ -598,11 +645,11 @@ EOF
             confirm "" || { echo "aborted"; exit 1; }
             take_lock 0
             kv "$KT_STATE" "BACKEND=pbtgrub" "PANIC_ADDED=0" "OWN_PIN="
-            log "kernel trial set up: GRUB next_entry (proxmox-boot-tool, legacy BIOS)"
+            log "kernel trial set up: GRUB next_entry (proxmox-boot-tool)"
             echo "done: kernel trials via GRUB's next_entry; default kernel: $(newest_kernel)"; exit 0
         fi
         if pbt_host; then   # proxmox-boot-tool (ZFS root): systemd-boot one-shot entries, no GRUB, no own UEFI entry
-            pbt_sdboot || die "this host boots through GRUB managed by proxmox-boot-tool with UEFI (Secure Boot): kernel trial not supported there yet"
+            pbt_sdboot || die "proxmox-boot-tool manages the boot here, but neither with systemd-boot nor with GRUB: no kernel trial"
             if [ "$(kt_backend)" = sdboot ]; then echo "already set up (systemd-boot one-shot)"; exit 0; fi
             [ -s /etc/kernel/cmdline ] || die "/etc/kernel/cmdline missing"
             addp=0; grep -qE '(^|[[:space:]])panic=' /etc/kernel/cmdline || addp=1
@@ -627,8 +674,28 @@ EOF
             echo "done: kernel trials via systemd-boot one-shot entries; default kernel: $(newest_kernel)"; exit 0
         fi
         [ -n "$(esp_dir)" ] || die "EFI partition not mounted at /boot/efi"
+        if [ "$(kt_backend)" = efigrub ]; then echo "already set up (one-time GRUB entry)"; exit 0; fi
+        if sb_on; then
+            [ -z "$(kt_bootnum)" ] || die "set up before Secure Boot was turned on: run pve-patchpilot host --remove-kernel-trial, then this again"
+            for c in grub-editenv grub-script-check update-grub; do command -v $c >/dev/null || die "$c missing"; done
+            [ -n "$(kt_efi_uuid)" ] || die "no UUID found for the EFI partition at /boot/efi"
+            grep -q 'custom\.cfg' /boot/grub/grub.cfg 2>/dev/null || die "/boot/grub/grub.cfg doesn't read custom.cfg (/etc/grub.d/41_custom)"
+            cat <<EOF
+One-time boot setup for kernel trials (GRUB, Secure Boot on):
+  1. $KT_DROPIN: GRUB_DEFAULT=saved, panic=30 on the kernel command line; then update-grub
+  2. GRUB default = the running kernel $(uname -r)
+  A new kernel then boots once through an entry in $KT_CUSTOM, chosen by a flag in \EFI\pp-trial\grubenv that GRUB
+  clears before it starts the kernel. The entry, the flag and the copied kernel exist only while a trial is pending.
+Undo everything: pve-patchpilot host --remove-kernel-trial
+EOF
+            confirm "" || { echo "aborted"; exit 1; }
+            take_lock 0
+            kt_dropin_write
+            kv "$KT_STATE" "BACKEND=efigrub"
+            log "kernel trial set up: one-time GRUB entry (Secure Boot), GRUB default $(uname -r)"
+            echo "done: kernel trials via a one-time GRUB entry; default kernel: $(uname -r)"; exit 0
+        fi
         command -v efibootmgr >/dev/null || die "efibootmgr missing (apt install efibootmgr)"
-        mokutil --sb-state 2>/dev/null | finds -i 'SecureBoot enabled' && die "Secure Boot is on: a directly booted kernel would be refused"
         grep -q '^CONFIG_EFI_STUB=y' "/boot/config-$(uname -r)" 2>/dev/null || die "the running kernel has no EFI stub"
         if [ -n "$(kt_bootnum)" ]; then echo "already set up (UEFI Boot$(kt_bootnum))"; exit 0; fi
         espdev=$(findmnt -no SOURCE /boot/efi); disk="/dev/$(lsblk -no PKNAME "$espdev")"; part=$(lsblk -no PARTN "$espdev" | tr -d ' ')
@@ -644,12 +711,7 @@ Undo everything: pve-patchpilot host --remove-kernel-trial
 EOF
         confirm "" || { echo "aborted"; exit 1; }
         take_lock 0
-        printf '%s\n' '# managed by pve-patchpilot (kernel trial); remove with: pve-patchpilot host --remove-kernel-trial' \
-            '# GRUB boots the saved (last good) kernel; a new kernel becomes the default only after a good trial boot' \
-            'GRUB_DEFAULT=saved' '# a kernel that panics reboots after 30 s instead of hanging (the firmware then boots normally)' \
-            'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT panic=30"' >"$KT_DROPIN"
-        update-grub >/dev/null 2>&1 || die "update-grub failed (remove $KT_DROPIN)"
-        kt_set_default "$(uname -r)" || die "could not set the GRUB default"
+        kt_dropin_write
         mkdir -p "$(esp_dir)/EFI/pp-trial"
         before=$(efibootmgr | sed -n 's/^Boot\([0-9A-F]\{4\}\).*/\1/p')
         efibootmgr -C -d "$disk" -p "$part" -L "pve-patchpilot trial" -l '\EFI\pp-trial\vmlinuz.efi' -u "$cmdl" >/dev/null 2>&1 ||
@@ -763,7 +825,8 @@ if [ "$POST_BOOT" = 1 ]; then
                     if [ "$run" = "$TRIAL_KERNEL" ]; then kreport "step 1/3 PASSED: the one-time boot ran $run"
                     else kok=0; kreport "step 1/3 FAILED: expected the trial kernel $TRIAL_KERNEL, running $run (firmware ignored BootNext / the one-shot entry?)"; fi
                     # the boot loader must have used up the one-shot itself (checked before kt_clean clears it)
-                    case $(kt_backend) in sdboot|pbtgrub) [ -n "$(os_get)" ] && { kok=0; kreport "one-shot entry still set after the boot"; } ;; esac
+                    case $(kt_backend) in sdboot|pbtgrub) [ -n "$(os_get)" ] && { kok=0; kreport "one-shot entry still set after the boot"; } ;;
+                        efigrub) [ -n "$(kt_efi_flag)" ] && { kok=0; kreport "the trial flag is still set after the boot"; } ;; esac
                     kt_clean
                     [ "$(kt_backend)" = grub ] && efibootmgr 2>/dev/null | finds '^BootNext:' && { kok=0; kreport "BootNext still set after the boot"; }
                     if [ "$kok" = 1 ]; then

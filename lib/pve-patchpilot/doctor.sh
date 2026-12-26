@@ -114,7 +114,7 @@ except Exception: print("?")')"
     done
     n=$(vgs --noheadings --units g --nosuffix -o vg_free pve 2>/dev/null | tr -d ' ')
     [ -n "$n" ] && info "volume group pve: ${n%.*} GB free (room for a future host-root snapshot needs a few GB)"
-    if [ -r "$PP_STATE_DIR/kernel-trial.conf" ]; then ok "kernel trial set up: new kernels boot once first ($(if grep -q '^BACKEND=.sdboot' "$PP_STATE_DIR/kernel-trial.conf"; then echo "systemd-boot one-shot"; elif grep -q '^BACKEND=.pbtgrub' "$PP_STATE_DIR/kernel-trial.conf"; then echo "GRUB next_entry"; else sed -n 's/^BOOTNUM=//p' "$PP_STATE_DIR/kernel-trial.conf" | tr -d "\"'" | sed 's/^/UEFI Boot/'; fi))"
+    if [ -r "$PP_STATE_DIR/kernel-trial.conf" ]; then ok "kernel trial set up: new kernels boot once first ($(if grep -q '^BACKEND=.sdboot' "$PP_STATE_DIR/kernel-trial.conf"; then echo "systemd-boot one-shot"; elif grep -q '^BACKEND=.pbtgrub' "$PP_STATE_DIR/kernel-trial.conf"; then echo "GRUB next_entry"; elif grep -q '^BACKEND=.efigrub' "$PP_STATE_DIR/kernel-trial.conf"; then echo "one-time GRUB entry"; else sed -n 's/^BOOTNUM=//p' "$PP_STATE_DIR/kernel-trial.conf" | tr -d "\"'" | sed 's/^/UEFI Boot/'; fi))"
     elif [ -d /sys/firmware/efi ] || { [ -s /etc/kernel/proxmox-boot-uuids ] && proxmox-boot-tool status 2>/dev/null | finds 'configured with: grub'; }; then info "kernel trial not set up (pve-patchpilot host --setup-kernel-trial): a new kernel becomes the default right away"; fi
     [ -r "$PP_STATE_DIR/kernel-held" ] && warn "kernel $(cut -d' ' -f1 "$PP_STATE_DIR/kernel-held") failed its trial boot and is held back" "wait for a newer kernel, or remove $PP_STATE_DIR/kernel-held to try it again"
     s=$(services_down | paste -sd' ')

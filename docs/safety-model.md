@@ -164,8 +164,8 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   configs) and files in `/var/lib/vz` made during the upgrade window (minutes). Guest disks are not on `/` and are not
   touched. Btrfs root: not supported (no snapshot, the upgrade still runs with the post-boot check).
 - **Host root snapshot on ZFS root** (`rpool/ROOT/pve-1` on `/`, booted through `proxmox-boot-tool`: UEFI with
-  systemd-boot, or legacy BIOS with GRUB, which is what the PVE installer sets up for "ZFS (RAID0/1/...)" without
-  Secure Boot). The same check after boot decides; what differs:
+  systemd-boot, or GRUB on legacy BIOS and with Secure Boot on, which is what the PVE installer sets up for
+  "ZFS (RAID0/1/...)"). The same check after boot decides; what differs:
   - Snapshot: `zfs snapshot rpool/ROOT/pve-1@pve-patchpilot-pre-update`, the **root dataset only**. `rpool/data`
     (guest disks), `rpool/var-lib-vz` (ISOs, templates, backups) and any other dataset are never snapshotted or
     rolled back. A ZFS snapshot reserves no space: it grows with every block the upgrade rewrites, so the pool needs
@@ -184,16 +184,17 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   - `-R` also destroys snapshots of the root dataset taken *after* ours (only possible in the upgrade window).
   - The failed boot's journal goes to every EFI partition (they are mounted only for that moment) and ends up in
     `/var/lib/pve-patchpilot/evidence/`, as on LVM: the rollback erases the journal on `/`.
-  - Legacy BIOS (GRUB via `proxmox-boot-tool`): the same, with GRUB's own one-time boot instead of systemd-boot's:
+  - Legacy BIOS or Secure Boot (GRUB via `proxmox-boot-tool`): the same, with GRUB's own one-time boot instead of systemd-boot's:
     the entry is a marked block in `grub/custom.cfg` on every EFI partition (grub.cfg sources it; `proxmox-boot-tool
     refresh` leaves it alone) and `next_entry` in `grub/grubenv` there selects it; GRUB clears `next_entry` before it
     starts the kernel, so the next boot after that is a normal one. The kernel options are the pre-update kernel's own
     from `grub.cfg` (`/etc/default/grub`), with `root=ZFS=...@pve-patchpilot-pre-update rollback=on`. Verified on
     nested PVE 9.3.1 VMs with SeaBIOS (ZFS RAID0, 2026-12-22; ZFS mirror with two EFI partitions, 2026-12-26):
-    `--test-root-snapshot all` ALL PASSED.
-  - Not done (no snapshot, logged; the upgrade still runs with the post-boot check): Secure Boot on (GRUB under
-    `proxmox-boot-tool` with UEFI), an encrypted root dataset, child datasets under the root dataset, a separate
-    `/boot`, `/usr`, `/etc` or `/var`, EFI partitions without room for one more kernel + initrd.
+    `--test-root-snapshot all` ALL PASSED; the same with Secure Boot on (OVMF, Microsoft's keys, 2026-12-24). The rollback
+    boots Proxmox's own signed kernel, so Secure Boot accepts it.
+  - Not done (no snapshot, logged; the upgrade still runs with the post-boot check): an encrypted root dataset, child
+    datasets under the root dataset, a separate `/boot`, `/usr`, `/etc` or `/var`, EFI partitions without room for one
+    more kernel + initrd.
   - Verified on a real host (nested PVE 9.3.1 VM, ZFS RAID0, systemd-boot 257 via `proxmox-boot-tool`, one EFI
     partition, 2026-12-20): `--check-root-snapshot`, `--test-root-snapshot all` (ALL PASSED), a real upgrade with a
     new kernel (snapshot dropped after the good boot), a real upgrade whose check failed (rolled back to the
@@ -206,7 +207,11 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   reboot) or hangs and is reset, the firmware boots normally, i.e. the old kernel: the new one is held back until a
   newer one is installed, and you get a notification. This also covers a kernel that doesn't boot at all, which the
   root rollback can't. A kernel that hangs without panicking still needs a reset (power button or a watchdog).
-  Not with Secure Boot on.
+  With Secure Boot on, the firmware doesn't start a Proxmox kernel directly, so GRUB does it: while a trial is pending,
+  `/boot/grub/custom.cfg` holds an entry for the kernel in `\EFI\pp-trial\`, chosen by a flag in `grubenv` next to it.
+  GRUB clears that flag before it starts the kernel, and boots the old kernel if it can't. Afterwards all of it is
+  removed; your own lines in `custom.cfg` stay. If you turn Secure Boot on later, run `--remove-kernel-trial` and
+  `--setup-kernel-trial` again: until then new kernels are booted without a trial, and the log says so.
 - **Kernel trial with `proxmox-boot-tool` + systemd-boot** (ZFS-root installs): the setup adds `panic=30` to
   `/etc/kernel/cmdline` and runs `proxmox-boot-tool refresh`; nothing else is installed. Before the reboot the previous
   kernel is kept as the default with `proxmox-boot-tool kernel pin <previous>` (remembered as pve-patchpilot's own pin:
@@ -217,13 +222,13 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   if the new kernel doesn't come up, the old one stays pinned and the new one is held as above.
   Verified with `--test-kernel-trial` (ALL PASSED, including the deliberately broken trial: panic, back on the default
   after 30 s) and a real upgrade on the host named above.
-- **Kernel trial with `proxmox-boot-tool` + GRUB** (ZFS-root installs on legacy BIOS): the setup changes nothing on the
+- **Kernel trial with `proxmox-boot-tool` + GRUB** (ZFS-root installs on legacy BIOS or with
+  Secure Boot on): the setup changes nothing on the
   system. The trial entry is a block in `grub/custom.cfg` on every EFI partition: `proxmox-boot-tool`'s copy of the
   new kernel with its own options from `grub.cfg` plus `panic=30`; `next_entry` in `grub/grubenv` boots it once
   (GRUB clears it first). The previous kernel stays the default through a `proxmox-boot-tool kernel pin`, as above.
   Verified with `--test-kernel-trial` on nested PVE 9.3.1 VMs with SeaBIOS (ZFS RAID0, 2026-12-22; ZFS mirror,
-  2026-12-26): ALL PASSED, including the broken trial. GRUB under `proxmox-boot-tool` with UEFI (Secure Boot): refused by
-  `--setup-kernel-trial`.
+  2026-12-26): ALL PASSED, including the broken trial; the same with Secure Boot on (OVMF, 2026-12-24).
   Undo: `pve-patchpilot host --remove-kernel-trial`. Try it: `pve-patchpilot host --check-root-snapshot` (no
   reboot), `--test-root-snapshot all` (3 reboots, unattended, reports the result).
 - **Encryption.** Recommended: leave the root unencrypted and encrypt the guest data instead, for example an encrypted
