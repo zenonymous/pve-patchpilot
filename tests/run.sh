@@ -2379,6 +2379,12 @@ if [ -r "$HERE/../tools/changelog.py" ]; then
     eq "changelog: ...and removes the files; nothing left to release" "0|1" "$(ls "$CD/changelog.d" | wc -l)|$(CL release 1.0.1 --root "$CD" | grep -c 'nothing to release')"
     printf '**Host**\n- Later.\n' >"$CD/changelog.d/c.md"
     eq "changelog: a version that exists is refused, nothing changes" "1|1|c.md" "$(CL release 1.0.0 --root "$CD" | grep -c 'already has a section 1.0.0')|$(grep -c '^## 1.0.0' "$CD/CHANGELOG.md")|$(ls "$CD/changelog.d")"
+    rm "$CD/changelog.d/c.md"; cp "$CD/CHANGELOG.md" "$CD/kept"
+    printf '# Changelog\n\n## Unreleased\n\n## 1.2.0 (2026-02-03)\n\nWords that\nwrap.\n\n**Host**\n- New: one\n  `long\n  thing`.\n  - Below it,\n    too.\n- Other.\n\n| A |\n|---|\n| 1 |\n\n```\na\n  b\n```\nafter\nit\n\n## 1.2 (2026-01-01)\n\n- Old.\n' >"$CD/CHANGELOG.md"
+    eq "changelog: notes for the release page: that version only, wrapped lines joined, tables and code as they are" \
+       'Words that wrap.~~**Host**~- New: one `long thing`.~  - Below it, too.~- Other.~~| A |~|---|~| 1 |~~```~a~  b~```~after it' "$(CL notes 1.2.0 --root "$CD" | paste -sd'~')"
+    eq "changelog: notes for a version that has no section" "changelog: CHANGELOG.md has no section 1.2.1|1" "$(CL notes 1.2.1 --root "$CD")|$(CL notes 1.2.1 --root "$CD" >/dev/null; echo $?)"
+    cp "$CD/kept" "$CD/CHANGELOG.md"
     CLB() { rm -f "$CD"/changelog.d/*; printf -- "$2" >"$CD/changelog.d/$1"; CL check --root "$CD" | sed 's/^changelog.d.//' | paste -sd'|'; }
     eq "changelog: an entry without a group" "x.md: line 1: starts without a group (**Name**)" "$(CLB x.md '- a\n')"
     eq "changelog: a blank line between entries" "x.md: line 4: no blank lines between entries" "$(CLB x.md '**G**\n- a\n\n- b\n')"

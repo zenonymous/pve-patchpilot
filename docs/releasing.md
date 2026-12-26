@@ -5,17 +5,19 @@
    rollback or boot code. Always run the suites `hostupdate:selfback,self` on `ext4` and `zfs`: there the host run
    upgrades pve-patchpilot itself, from the published package to this commit, as on every host with the apt repository.
 2. `tools/changelog.py release X.Y.Z` moves the entries from `changelog.d/` into a new section `## X.Y.Z (today)` of
-   CHANGELOG.md. Read it, add an introduction, commit. A tag with files left in `changelog.d/` is refused.
+   CHANGELOG.md. Read it and add an introduction. Put the new version into the install commands and the status line of
+   README.md and docs/quickstart.md, and set `PP_VERSION=X.Y.Z-dev` in `bin/pve-patchpilot`. Commit. A tag with files left
+   in `changelog.d/`, or whose install commands name another version, is refused.
 3. Tag: `git tag -a vX.Y.Z -m vX.Y.Z` (signed: `-s`), push the tag (`git push origin vX.Y.Z`).
 4. The `release` workflow (`.github/workflows/release.yml`) builds it with `tools/release.sh X.Y.Z` →
    `pve-patchpilot-X.Y.Z.tar.gz`, `get.sh`, `SHA256SUMS`. That builds from the tag with `git archive` (only committed
    files), stamps the version into `bin/pve-patchpilot`, runs the unit tests and shellcheck on the archive contents, and
    packs it reproducibly (sorted names, the tag's commit time, owner 0, `gzip -n`): building the same tag again gives the
    same bytes, so anyone can check a release by running `tools/release.sh X.Y.Z` themselves and comparing SHA256SUMS.
-5. The workflow creates a **draft** release with the three files attached and the tarball's SHA-256 plus the install
-   commands and the CHANGELOG section in the notes (users pass the hash to `get.sh --sha256`, so a swapped asset is
-   caught even if SHA256SUMS was swapped with it). Review the draft, then publish it. Versions with a suffix
-   (`1.0.0-rc.1`) become pre-releases.
+5. The workflow creates a **draft** release with these files and the Debian package (below) attached, and the tarball's
+   SHA-256 plus the install commands and the CHANGELOG section in the notes (users pass the hash to `get.sh --sha256`, so
+   a swapped asset is caught even if SHA256SUMS was swapped with it). Review the draft, then publish it. Versions with a
+   suffix (`1.0.0-rc.1`) become pre-releases.
 
 The workflow also builds `pve-patchpilot_X.Y.Z_all.deb` from that tarball (`tools/build-deb.sh`: same files, Debian
 layout under `/usr`, reproducible) and lists it in `SHA256SUMS`. `make deb-test` (root, in a throwaway container; CI

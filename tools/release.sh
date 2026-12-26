@@ -43,6 +43,10 @@ else
     grep -qE "^## $VERSION( |\$)" CHANGELOG.md || die "CHANGELOG.md has no '## $VERSION' section"
     grep -qE "^## $VERSION .*unreleased" CHANGELOG.md && die "CHANGELOG.md still marks $VERSION as unreleased"
     [ -z "$(git ls-tree --name-only "$TAG" changelog.d/)" ] || die "changelog.d/ still has entries: run tools/changelog.py release $VERSION, commit, and tag that"
+    # the install commands people copy; a pre-release (1.0.0-rc.1) isn't what they should install
+    other=$(for f in README.md docs/quickstart.md; do git show "$TAG:$f"; done |
+        grep -oE '(download/v|pve-patchpilot_|get\.sh |Status: \*\*)[0-9]+\.[0-9]+\.[0-9]+' | grep -oE '[0-9.]+$' | grep -vxF "$VERSION" | sort -u | paste -sd' ') || true
+    [[ $VERSION == *-* ]] || [ -z "$other" ] || die "README.md or docs/quickstart.md still names version $other: put $VERSION there, commit, and tag that"
     echo "building $NAME from tag $TAG ($(git rev-parse --short "$TAG^{commit}"))"
 fi
 
