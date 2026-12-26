@@ -453,6 +453,18 @@ eq "services_settle: it was down before: no waiting" "pveproxy|1" "$(settle "pve
 eq "boot_failures: only what failed in the first 15 minutes, once each" "mnt-nas.mount smartd.service" \
    "$(printf '%s\n' '{"UNIT":"smartd.service","__MONOTONIC_TIMESTAMP":"41000000"}' '{"UNIT":"mnt-nas.mount","__MONOTONIC_TIMESTAMP":"95000000"}' '{"UNIT":"mnt-nas.mount","__MONOTONIC_TIMESTAMP":"99000000"}' \
       '{"UNIT":"lxcfs.service","__MONOTONIC_TIMESTAMP":"603944000000"}' '{"USER_UNIT":"x","__MONOTONIC_TIMESTAMP":"1"}' 'not json' | boot_failures | paste -sd' ')"
+timers() { case ${*: -1} in clamav-freshclam-once.service) echo clamav-freshclam-once.timer ;; both.service) echo "both.socket both.timer" ;; ssh.service) echo ssh.socket ;; *) echo ;; esac; }
+eq "units_timed: the ones a timer starts; not a socket" "clamav-freshclam-once.service both.service" \
+   "$(systemctl() { timers "$@"; }; units_timed ssh.service clamav-freshclam-once.service pveproxy.service both.service | paste -sd' ')"
+eval "$(sed -n '/^failed_sort() {/,/^}/p' "$LIB/host.sh")"
+fsort() { ( systemctl() { timers "$@"; }; fnow=$2; host_failed_units() { printf '%s' "$fnow"; }; failed_sort "$1"; echo "new=$F_NEW|known=$F_KNOWN|jobs=$F_JOBS" ); }
+eq "failed_sort: nothing failed" "new=|known=|jobs=" "$(fsort "mnt-nas.mount" "")"
+eq "failed_sort: a job with a timer is no reason to roll back" "new=|known=|jobs=clamav-freshclam-once.service" "$(fsort "" "clamav-freshclam-once.service")"
+eq "failed_sort: a service that is new among them still is" "new=pmgproxy.service zed.service|known=mnt-nas.mount|jobs=both.service" \
+   "$(fsort "mnt-nas.mount ssh.service" $'both.service\nmnt-nas.mount\npmgproxy.service\nzed.service')"
+eq "failed_sort: a job that failed before too is a known one" "new=|known=clamav-freshclam-once.service|jobs=" "$(fsort "clamav-freshclam-once.service" "clamav-freshclam-once.service")"
+eq "the host run starts after the main services of a Backup Server and a Mail Gateway" "" \
+   "$(for s in $(product_info services pbs) $(product_info services pmg); do sed -n 's/^After=//p' "$HERE/../systemd/pve-patchpilot-host.service" | tr ' ' '\n' | grep -qxF "$s.service" || echo "$s"; done)"
 eval "$(sed -n '/^guests_start() {/,/^}/p' "$LIB/host.sh")"
 gst() { ( W=$(mktemp -d); g_cli() { echo fake; }; log() { echo "LOG $*"; }; GUESTS_PAUSE=0; r=$1; shift
           fake() { case $1 in status) [ -e "$W/$2" ] && echo "status: running" || echo "status: stopped" ;; start) echo x >>"$W/n$2"; [ "$(wc -l <"$W/n$2")" -ge "${r#*:}" ] || [ "$2" != "${r%:*}" ] || return 1; : >"$W/$2" ;; esac; }
