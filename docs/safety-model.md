@@ -188,8 +188,9 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
     the entry is a marked block in `grub/custom.cfg` on every EFI partition (grub.cfg sources it; `proxmox-boot-tool
     refresh` leaves it alone) and `next_entry` in `grub/grubenv` there selects it; GRUB clears `next_entry` before it
     starts the kernel, so the next boot after that is a normal one. The kernel options are the pre-update kernel's own
-    from `grub.cfg` (`/etc/default/grub`), with `root=ZFS=...@pve-patchpilot-pre-update rollback=on`. Verified on a
-    nested PVE 9.3.1 VM (SeaBIOS, ZFS RAID0, 2026-12-22): `--test-root-snapshot all` ALL PASSED.
+    from `grub.cfg` (`/etc/default/grub`), with `root=ZFS=...@pve-patchpilot-pre-update rollback=on`. Verified on
+    nested PVE 9.3.1 VMs with SeaBIOS (ZFS RAID0, 2026-12-22; ZFS mirror with two EFI partitions, 2026-12-26):
+    `--test-root-snapshot all` ALL PASSED.
   - Not done (no snapshot, logged; the upgrade still runs with the post-boot check): Secure Boot on (GRUB under
     `proxmox-boot-tool` with UEFI), an encrypted root dataset, child datasets under the root dataset, a separate
     `/boot`, `/usr`, `/etc` or `/var`, EFI partitions without room for one more kernel + initrd.
@@ -220,8 +221,8 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   system. The trial entry is a block in `grub/custom.cfg` on every EFI partition: `proxmox-boot-tool`'s copy of the
   new kernel with its own options from `grub.cfg` plus `panic=30`; `next_entry` in `grub/grubenv` boots it once
   (GRUB clears it first). The previous kernel stays the default through a `proxmox-boot-tool kernel pin`, as above.
-  Verified with `--test-kernel-trial` on a nested PVE 9.3.1 VM (SeaBIOS, ZFS RAID0, 2026-12-22): ALL PASSED,
-  including the broken trial. GRUB under `proxmox-boot-tool` with UEFI (Secure Boot): refused by
+  Verified with `--test-kernel-trial` on nested PVE 9.3.1 VMs with SeaBIOS (ZFS RAID0, 2026-12-22; ZFS mirror,
+  2026-12-26): ALL PASSED, including the broken trial. GRUB under `proxmox-boot-tool` with UEFI (Secure Boot): refused by
   `--setup-kernel-trial`.
   Undo: `pve-patchpilot host --remove-kernel-trial`. Try it: `pve-patchpilot host --check-root-snapshot` (no
   reboot), `--test-root-snapshot all` (3 reboots, unattended, reports the result).
