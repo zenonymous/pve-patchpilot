@@ -109,6 +109,7 @@ radar_app() {
 # "@@os ID VERSION_ID VERSION"
 RADAR_PKGS_APT_SH='. /etc/os-release 2>/dev/null; echo "@@os ${ID:-?} ${VERSION_ID:-?} ${VERSION:-}"
 apt-get -s full-upgrade 2>/dev/null | awk "/^Inst /{v=\$0; sub(/^[^(]*\\(/, \"\", v); split(v, a, \" \"); print \$2, a[1]}" |
+awk -v w="${1:-}" "index(w, \" \" \$1 \" \") == 0" |
 while read -r p cv; do
     s=$(apt-cache show --no-all-versions "$p=$cv" 2>/dev/null | sed -n "s/^Source: //p" | head -n 1)
     sn=${s%% *}; sv=$(printf "%s" "$s" | sed -n "s/.*(\(.*\)).*/\1/p")
@@ -124,7 +125,8 @@ radar_os() {
     FIXES=""
     [ "${SECURITY_RADAR:-1}" = 1 ] && [ "${CVE_LOOKUP:-osv}" = osv ] && [ "$pm" = apt-get ] || return 0
     w=$(mktemp -d)
-    gsh "$id" "$RADAR_PKGS_APT_SH" >"$w/raw" 2>/dev/null
+    # (not what waits for a test guest: tonight's update doesn't fix that yet)
+    gsh "$id" "$RADAR_PKGS_APT_SH" "$([ -s "$RUN_DIR/tfwait.$id" ] && echo " $(cut -f1 "$RUN_DIR/tfwait.$id" | paste -sd' ') ")" >"$w/raw" 2>/dev/null
     read -r _ a b c < <(grep '^@@os' "$w/raw")
     eco=$(python3 -I "$PP_LIB_DIR/secradar.py" ecosystem "${a:-?}" "${b:-?}" "${c:-}")
     grep -v '^@@os' "$w/raw" >"$w/pkgs"

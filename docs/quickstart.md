@@ -58,6 +58,7 @@ Easiest in the PVE GUI, as tags on the guest:
 | `patchpilot-notify` | checked and reported, never changed |
 | `patchpilot-security` | security updates only |
 | `patchpilot-last` | updated after all the others (a DNS server, say) |
+| `patchpilot-test` | updated first; the other guests with the same OS wait three days for its verdict ([how](operations.md#test-guests-first)) |
 
 ## 5. Dry run
 

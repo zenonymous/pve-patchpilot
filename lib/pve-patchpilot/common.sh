@@ -160,6 +160,9 @@ BISECT_MAX_ROUNDS=20        # test rounds (each: rollback, install a subset, hea
 BISECT_MAX_MINUTES=60
 BISECT_MAX_CULPRITS=2       # give up (plain rollback) if more packages than this are needed to explain the failure
 QUARANTINE_DAYS=14          # a package version that broke a guest is held back on all guests this long (or until a newer one)
+TEST_GUESTS=""              # test guests (IDs; or the tag <TAG_PREFIX>-test): updated first, the others wait for them (testfirst.sh)
+TEST_DAYS=3                 # ...until a test guest has run a package version this many days and is still healthy (0 = don't wait)
+TEST_SECURITY=0             # 1: security updates wait for the test guest too
 HOST_ROOT_SNAPSHOT=1        # before a host upgrade: snapshot of / (LVM with free space in its VG, or ZFS root + systemd-boot); dropped after a good boot
 HOST_SNAP_MIN_GB=2          # skip the snapshot if less than this is free in the VG (ZFS: in the pool, which must also be < 90 % full)
 HOST_SNAP_MAX_GB=16         # snapshot size: min(this, VG free - 1 GB); it only has to hold the blocks the upgrade changes

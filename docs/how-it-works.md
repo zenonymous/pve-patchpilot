@@ -7,8 +7,8 @@ Code: `bin/pve-patchpilot` (dispatcher) runs `lib/pve-patchpilot/guests.sh` (the
 `host.sh` and `discover.sh`; all source `common.sh` (defaults, config loading, notifications, locking, pool guards).
 `guests.sh` sources one file per part of a guest run: `gexec.sh` (commands in guests, the Podman shim), `checks.sh`
 (health, data canaries, fingerprint), `evidence.sh` (evidence, Notes status), `updates.sh` (OS and app updates),
-`vzdump.sh`, `bisect.sh`, `rehearse.sh`, `secondcheck.sh` (the look some hours later), and `commands.sh` (status, rollback,
-inspect, quarantine). `pinplan.py` decides
+`vzdump.sh`, `bisect.sh`, `rehearse.sh`, `testfirst.sh` (test guests first), `secondcheck.sh` (the look some hours later),
+and `commands.sh` (status, rollback, inspect, quarantine). `pinplan.py` decides
 version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for `discover`.
 
 ## Guest pipeline (`process_guest`, runs in a subshell per guest)
@@ -81,6 +81,19 @@ version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for 
     result `updated held=...`. Limits: `BISECT_MAX_CULPRITS`, `BISECT_MAX_ROUNDS`, `BISECT_MAX_MINUTES`.
     Quarantine (every run, step 5): pending versions listed in `quarantine.tsv` for the same package family (apt/rpm)
     and not older than `QUARANTINE_DAYS` are held back (`q_active`, `q_match`) and reported as `held=`.
+    `quarantine add ID NAME` puts one there by hand.
+11aa. Test guests first (`testfirst.sh`; decisions: `testfirst.py`, pure, unit-tested). A **test guest** (tag
+    `patchpilot-test` or `TEST_GUESTS`), before its own update: `tf_health` runs the health check of step 10 against its
+    last healthy night (`testguests/<id>.units`, `.fp`), with a second look after `RETRY_WAIT`. A service no longer
+    enabled or a container that no longer exists was removed on purpose and doesn't count. After its run, `tf_record`
+    writes down what is installed since when (dpkg: the time of the package's `.list` file; rpm: `INSTALLTIME`), what it
+    was offered but didn't get, and `apt-mark` holds. **Any other** apt/dnf guest, after the quarantine step: `tf_wait`
+    takes out of the pending list what waits. A version may go in when a test guest with the same OS release (`ID` and
+    `VERSION_ID`; RHEL family: the major) was healthy `TEST_DAYS` after it got it, or after it was repaired (12 h less:
+    runs don't start at the same minute). No waiting: no test guest has the package, its sources don't have that version, a security update
+    (unless `TEST_SECURITY=1`), `--no-wait`; and a package that keeps getting new versions waits `2 * TEST_DAYS` at most.
+    The rest is installed by name (`OS_ONLY`; apt `install --only-upgrade`, dnf `upgrade <names>`), with what it needs,
+    also in a rehearsal and a bisect. Reported as `waits=`, listed in `testguests/waiting.tsv`.
 11b. Every real result also updates the guest's GUI status (`gui_update`): one `pvesh set .../config` with the digest,
     writing the Notes block (`notes_block`, merged by `notes_merge` between the `[//]: # (pve-patchpilot:...)` markers)
     and adding or removing the `<TAG_PREFIX>-failed` tag (`tags_with`). A manual `rollback` does the same.
@@ -103,7 +116,7 @@ version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for 
     `secondcheck.py compare` on the samples and, for containers, on Proxmox's memory history of the last day (`rrddata`).
     `result.json` keeps the outcome (`ok|problem|skipped`); all problems of a run go into one notification.
 
-Ordering (`order_guests`): ascending, then guests tagged `patchpilot-last`, then `ORDER_LAST` in that order. The token
+Ordering (`order_guests`): test guests, the others ascending, then guests tagged `patchpilot-last`, then `ORDER_LAST` in that order. The token
 `dns` in ORDER_LAST expands to `dns_guests` (guests whose static `net*: ip=` or, for DHCP, `lxc-info -i` address is a
 nameserver in /etc/resolv.conf).
 
@@ -185,6 +198,9 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `KUMA_USER`, `KUMA_PASSWORD`, `KUMA_TOKEN` | | Its login |
 | `KUMA_HOST_MONITORS` | | Monitors or groups in maintenance while the host reboots |
 | `KUMA_WINDOW_MIN` | 120 | A window ends by itself after this many minutes |
+| `TEST_GUESTS` | | Test guests by ID, besides the ones tagged `patchpilot-test`: updated first, the others wait for them |
+| `TEST_DAYS` * | 3 | How long a test guest must have run a package version, and still be healthy, before the others get it (0: don't wait) |
+| `TEST_SECURITY` * | 0 | Security updates wait for the test guest too |
 | `METRICS_FILE` | auto | Prometheus textfile; `auto` = in node-exporter's folder if that exists, empty = off |
 
 Older names that still work: `KUMA_PUSH_URL` (now `PING_URL`) and `IMMICH_MIN_AGE_DAYS` (now `PIN_MIN_AGE_DAYS`).

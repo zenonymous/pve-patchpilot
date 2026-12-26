@@ -21,6 +21,7 @@ Major versions and distribution upgrades are never done automatically; you get t
 | **Check images first** | Before a Docker container moves to a new image, the image is checked against its compose file: is the program its healthcheck runs still there, does it still run as the same user, are its volumes and ports where the compose file expects them? If not, that service keeps its current image (the rest of the project is updated) and you are told exactly why. |
 | **Protect the data** | Data checks (`CANARIES`): counts that must not drop during an update, such as Immich's photos, Pi-hole's blocklists, Jellyfin's library or files in a folder. A "successful" update that loses data is rolled back like any other failure. |
 | **Find the culprit** | When an OS update breaks a guest (apt, dnf), it doesn't just give up: it retries with halves of the updates (~8 rounds for 100 packages) until it knows which package did it, installs all the others, and holds that one version back on **every** guest for 14 days or until a newer version appears. One bad package no longer leaves your guests unpatched. |
+| **Test guests first** | Optional: tag a guest `patchpilot-test`. It gets its OS updates first; the other guests with the same OS release install a package version once it has run there for 3 days and the guest is still healthy. That catches what no check right after an update can: the service that dies a day later, or the thing only you notice. Security updates don't wait, unless you say so. |
 | **Roll back** | Any failed check: `pct rollback` to the pre-update snapshot, restart, check again. The evidence is kept first: a diagnostics bundle (what broke, logs, package diff) and, on LVM-thin, a snapshot of the broken state that `pve-patchpilot inspect` copies into an offline guest for debugging. |
 | **Stay safe** | Refuses when the thin pool / zpool is nearly full, skips locked guests, never touches majors or distro releases, reboots cluster nodes one at a time and only with quorum to spare, updates the guests serving your DNS last. |
 | **Host** | Weekly `full-upgrade` of the PVE host, reboot only for a new kernel, post-boot verification. Protected PVE packages are never removed. On the default LVM layout and on a ZFS root (booted through `proxmox-boot-tool`) `/` is snapshotted first: if the host isn't healthy after the reboot, or has lost its network, it rolls itself back and holds further host updates. After a one-time `host --setup-kernel-trial` (UEFI, or a ZFS root), a new kernel is booted once first and only becomes the default if the host is healthy on it; a kernel that panics or doesn't boot falls back to the old one by itself. |
@@ -102,13 +103,14 @@ Uninstall: `./install.sh --uninstall` (add `--purge` to remove config and state 
 
 ## Commands
 ```
-pve-patchpilot guests [--dry-run] [--guest ID]... [--stopped] [--simulate-health-failure]
+pve-patchpilot guests [--dry-run] [--guest ID]... [--stopped] [--no-wait] [--simulate-health-failure]
 pve-patchpilot host [--dry-run]
 pve-patchpilot status                                   last runs, per guest: result + newest restore point
 pve-patchpilot rollback ID [SNAPSHOT|BACKUP] [--dry-run] [--yes]
 pve-patchpilot second-check [--guest ID]... [--dry-run]            look again at updated guests, hours later
 pve-patchpilot inspect ID [FAILED-SNAPSHOT] [--dry-run] [--yes]   copy a failed update's broken state, offline
 pve-patchpilot quarantine [list | release NAME[=VERSION]]          updates held back after breaking a guest
+pve-patchpilot quarantine add ID NAME[=VERSION]                    hold one back that you found out about yourself
 pve-patchpilot held [--all]                                        everything that waits for you, with an ID each
 pve-patchpilot approve ID | snooze ID [DAYS]                       let it go ahead | no reminders for DAYS (7)
 pve-patchpilot digest [--preview | --send]                         the weekly digest (NOTIFY_STYLE=digest)
@@ -135,7 +137,8 @@ runs share one lock.
 - Per guest: `/etc/pve-patchpilot/guests.d/<vmid>.conf` ([example](etc/guests.d/example.conf)): `MODE`, `APPS`, `CHECKS`, ...
 - Config files are parsed, never executed (plain `KEY=value`); `pve-patchpilot check-config` points at any mistake.
 - Or just tag guests in the PVE GUI: `patchpilot-exclude`, `patchpilot-notify` (report only), `patchpilot-security`
-  (security updates only), `patchpilot-last` (update at the end).
+  (security updates only), `patchpilot-last` (update at the end), `patchpilot-test` (update first; the other guests with
+  the same OS get a package version three days later, if this one is still healthy).
 
 Notifications: set `NTFY_URL` (ntfy) and/or `WEBHOOK_URL`; with neither, messages go to **Proxmox's notification system**
 (Datacenter → Notifications), so whatever targets you configured there receive them. Matchers can select them with

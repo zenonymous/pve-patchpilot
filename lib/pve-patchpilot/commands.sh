@@ -95,6 +95,7 @@ for r in rows:
     if st in ("failed", "rolled-back") and res.get("evidence"): print(f"  {'':<9}-> evidence: {res['evidence']}")
     if res.get("os"): print(f"  {'':<9}-> OS packages: {res['os']}")
     if res.get("held"): print(f"  {'':<9}-> held back: {res['held']}")
+    if res.get("waits"): print(f"  {'':<9}-> waiting: {res['waits']}")
     if res.get("majors"): print(f"  {'':<9}-> new major waiting for your OK: {res['majors']}")
     if res.get("restarted"): print(f"  {'':<9}-> to load the updated code: {res['restarted']}")
     if res.get("fixes"): print(f"  {'':<9}-> fixed: {res['fixes']}")
@@ -222,7 +223,8 @@ cmd_rollback() {
     tags=$(g_cfg "$id" | sed -n 's/^tags: //p')
     case ";$tags;" in
         *";$TAG_PREFIX-exclude;"*) ;;
-        *) echo "Note: the next nightly run updates $GL$id again. To hold it: $(g_cli "$id") set $id --tags \"${tags:+$tags;}$TAG_PREFIX-exclude\"" ;;
+        *) echo "Note: the next nightly run updates $GL$id again. To hold it: $(g_cli "$id") set $id --tags \"${tags:+$tags;}$TAG_PREFIX-exclude\""
+           echo "      If you know which package broke it, hold back only that one, on all guests: pve-patchpilot quarantine add $id NAME" ;;
     esac
 }
 
@@ -293,7 +295,28 @@ q_render() {
           printf "  %-28s %-26s %-6s %3d days left  %s: %s\n", $2, $3, $1, left, $5, $6; n++ }
         END { if (!n) print "  (nothing quarantined)" }'
 }
-cmd_quarantine() { # [list] | release NAME[=VERSION]|--all
+# quarantine_add ID NAME[=VERSION] -- you found out that it is broken, not a check: held back on all guests, as if one had
+quarantine_add() {
+    local id=${1:-} n=${2:-} v="" pm fam have pend
+    [[ $n == *=* ]] && v=${n#*=}
+    n=${n%%=*}
+    [[ $id =~ ^[0-9]+$ && $n =~ ^[A-Za-z0-9][A-Za-z0-9.+_:~-]*$ ]] || die "usage: pve-patchpilot quarantine add ID NAME[=VERSION]   (ID: a guest that has it)"
+    [ "$(g_status "$id")" = running ] || die "guest $id is not running"
+    pm=$(detect_pm "$id"); fam=$(pm_family "$pm"); [ -n "$fam" ] || die "only apt and dnf/yum packages can be held back (guest $id: ${pm:-?})"
+    # shellcheck disable=SC2016  # a script for the guest
+    have=$(gsh "$id" 'if command -v dpkg-query >/dev/null 2>&1; then dpkg-query -W -f "\${Version}\n" "$1"
+                      else rpm -q --qf "%|EPOCH?{%{EPOCH}:}|%{VERSION}-%{RELEASE}\n" "$1"; fi 2>/dev/null' "$n" | grep -v ' ' | tail -n 1)
+    [ -n "$have" ] || die "guest $id has no package $n"
+    pend=$(pending_pkgs "$id" "$pm" | awk -v n="$n" '$1 == n {print $2; exit}')
+    [ -n "$v" ] || v=${pend:-$have}
+    [[ $v =~ ^[A-Za-z0-9.+_:~^-]+$ ]] || die "not a version: $v"
+    q_add "$fam" "$n" "$v" "$(g_label "$id")$id $(g_name "$id")" "held back by hand"
+    echo "$n=$v is held back on all guests for $QUARANTINE_DAYS days or until a newer version (undo: pve-patchpilot quarantine release $n)"
+    if [ "$v" = "$have" ]; then echo "$(g_label "$id")$id has it installed; to go back to the state before its last update: pve-patchpilot rollback $id"
+    else echo "$(g_label "$id")$id has $have${pend:+; its next update would be $pend}"; fi
+    log "quarantine: added $n=$v by hand"
+}
+cmd_quarantine() { # [list] | add ID NAME[=VERSION] | release NAME[=VERSION]|--all
     local f; f=$(q_file)
     case ${1:-list} in
         list) echo "Held back on all guests (a version that broke a guest; QUARANTINE_DAYS=$QUARANTINE_DAYS):"; if [ -r "$f" ]; then q_render <"$f"; else echo "  (nothing quarantined)"; fi ;;
@@ -307,7 +330,8 @@ cmd_quarantine() { # [list] | release NAME[=VERSION]|--all
                 awk -F'\t' -v n="$rname" -v v="$rver" '!($2 == n && (v == "" || $3 == v))' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
                 echo "released $2 (the next run installs it again)"; log "quarantine: released $2"
             fi ;;
+        add) shift; quarantine_add "$@" ;;
         -h|--help) sed -n '2,/^[^#]/{/^#/p}' "$0" ;;
-        *) die "usage: pve-patchpilot quarantine [list | release NAME[=VERSION] | release --all]" ;;
+        *) die "usage: pve-patchpilot quarantine [list | add ID NAME[=VERSION] | release NAME[=VERSION] | release --all]" ;;
     esac
 }

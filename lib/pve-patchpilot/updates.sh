@@ -104,9 +104,11 @@ pp_apt_fetch() { apt-get -qq update >/dev/null 2>&1; apt-get "$@"; }
 # os_update ID PM MODE(1|security) [NAMES to hold back, space-separated (apt/dnf)] -> rc 0 done, 75 nothing installed
 # (the packages could not be downloaded), else failed. A package source that can't be refreshed doesn't stop the updates
 # from the others: os_pending has just reported it.
+# OS_ONLY (testfirst.sh: the rest waits for a test guest) = the names of the updates to install, with whatever they need
 os_update() {
-    local ex=${4:-} x xs="" pre=$PP_FETCH_SH ao=$APT_OPTS get="" iget="" upd="" sec="" c="" all="" tg=""
+    local ex=${4:-} x xs="" pre=$PP_FETCH_SH ao=$APT_OPTS get="" iget="" upd="" sec="" c="" all="" tg="" only="" clean="" awkp
     for x in $ex ${MAJOR_EXCLUDE:-}; do xs+=" --exclude=$x"; done   # (dnf) quarantined + vendor majors (majors.sh)
+    for x in ${OS_ONLY:-}; do [ "$x" = - ] || [[ " $ex ${MAJOR_EXCLUDE:-} " == *" $x "* ]] || only+="${only:+ }$x"; done
     # OS_OFFLINE=1 (rehearsal clone, which has no network): nothing is fetched, so apt installs what was downloaded
     # before the snapshot. No --no-download: apt can't fetch anything anyway, and that flag breaks local file: repos.
     if [ "${OS_OFFLINE:-0}" = 1 ]; then pre=""; c=" -C"
@@ -115,18 +117,27 @@ os_update() {
         get="pp_fetch pp_apt_fetch $ao -d full-upgrade && "; iget="pp_fetch pp_apt_fetch $ao -d install --only-upgrade \$pk && "
     fi
     case $2 in dnf|yum)
-        [ "$3" = security ] && sec=" --security"
-        all="$2 -y upgrade$sec"
+        [ "$3" = security ] && [ -z "$only" ] && sec=" --security"
+        all="$2 -y upgrade$sec${only:+ $only}"
         # MAJOR_TARGETS: the newest same-major version of held majors, before everything else
-        [ -n "${MAJOR_TARGETS:-}" ] && [ -z "$sec" ] && tg="$2 -y upgrade$c ${MAJOR_TARGETS} && "
+        [ -n "${MAJOR_TARGETS:-}" ] && [ "$3" != security ] && tg="$2 -y upgrade$c ${MAJOR_TARGETS}"
+        if [ -n "${OS_ONLY:-}" ] && [ -z "$only" ]; then   # nothing but those
+            [ -n "$tg" ] || return 0
+            gsh "$1" "$pre${pre:+pp_fetch $2 -y upgrade --downloadonly --refresh ${MAJOR_TARGETS} && }$tg"; return
+        fi
         [ -n "$pre" ] && pre+="${tg:+pp_fetch $2 -y upgrade --downloadonly --refresh ${MAJOR_TARGETS} && }pp_fetch $all --downloadonly --refresh$xs && "
-        gsh "$1" "$pre$tg$all$c$xs"; return ;;
+        gsh "$1" "$pre${tg:+$tg && }$all$c$xs"; return ;;
     esac
-    if [ "$3" = security ]; then
+    [ -z "${OS_ONLY:-}" ] || [ -n "$only" ] || return 0   # everything that isn't waiting is held back
+    if [ "$3" = security ] || [ -n "$only" ]; then
+        [ "$3" = security ] || clean=" && apt-get $ao autoremove"
+        # shellcheck disable=SC2016  # an awk program
+        if [ -n "$only" ]; then awkp='/^Inst / && index(" " only " ", " " $2 " ") {print $2}'; else awkp=$AWK_APT_SECPKGS; fi
         case $2 in
-            apt-get) gsh "$1" "awkp=\$1; $APT_HOLD_SH$pre${upd}pk=\$(apt-get -s full-upgrade 2>/dev/null | awk \"\$awkp\") &&
+            # (OS_ONLY too: what a held-back package keeps back is not in this list; asking for it by name would fail)
+            apt-get) gsh "$1" "awkp=\$1; only=\$2; shift; $APT_HOLD_SH$pre${upd}pk=\$(apt-get -s full-upgrade 2>/dev/null | awk -v only=\"\$only\" \"\$awkp\") &&
                      for p in \"\$@\"; do pk=\$(printf '%s\\n' \$pk | grep -vxF \"\$p\" || true); done &&
-                     { [ -z \"\$pk\" ] || { ${iget}apt-get $ao install --only-upgrade \$pk; }; }; rc=\$?; unhold_ours; exit \$rc" "$AWK_APT_SECPKGS" $ex ;;
+                     { [ -z \"\$pk\" ] || { ${iget}apt-get $ao install --only-upgrade \$pk$clean; }; }; rc=\$?; unhold_ours; exit \$rc" "$awkp" "$only" $ex ;;
             *) log "  security-only not supported for $2; doing a full upgrade"; os_update "$1" "$2" 1 "$ex" ;;
         esac
         return

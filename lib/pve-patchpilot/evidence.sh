@@ -150,6 +150,7 @@ label = {"ok": "up to date", "notify-only": "notify only", "rolled-back": "rolle
 osn = kv.get("os", "")   # updates may be missing: REASON | not updated: REASON (no supported package manager)
 if osn and st == "ok": label = "updates may be missing" if osn.startswith("updates may be missing") else "checked"
 if osn.startswith("updates may be missing") and st in ("ok", "updated"): icon = "⚠️"
+if kv.get("waits") and st == "ok" and not osn: label = "updates wait for a test guest"
 out = [b, "**pve-patchpilot** %s %s · %s" % (icon, label, when), ""]
 pk, sec = kv.get("pkgs"), kv.get("sec")
 if st in ("updated", "notify-only") and pk not in (None, "0"):
@@ -159,6 +160,7 @@ if osn: out.append("- OS packages: " + osn)
 apps = kv.get("apps", "").strip().rstrip(";").strip()
 if apps: out.append("- apps: " + apps)
 if kv.get("held"): out.append("- held back: " + kv["held"].replace("=", " ") + " (broke a guest; quarantined on all guests)")
+if kv.get("waits"): out.append("- waiting: " + kv["waits"])
 if kv.get("majors"): out.append("- new major version waiting for your OK: " + kv["majors"])
 if kv.get("restarted"): out.append("- to load the updated code: " + kv["restarted"])
 if kv.get("fixes"): out.append("- security: this update fixes " + kv["fixes"])

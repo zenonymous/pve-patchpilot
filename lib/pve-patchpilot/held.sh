@@ -15,6 +15,7 @@
 #   pin-major      a pinned app's release beyond its pin policy    -> the pin may move to this version
 #   preflight      a compose service kept on its image             -> like COMPOSE_PREFLIGHT_ACK="token"
 #   rehearsal      an update that broke its offline rehearsal      -> the next run updates without a rehearsal
+#   test-guest     a test guest that isn't healthy any more        -> it is meant to be as it is now (testfirst.sh)
 #   quarantine     a version that broke a guest, held everywhere   -> released (as quarantine release)
 #   host-hold      host updates paused after a rollback            -> released (as host --release-hold)
 # Settings in guests.d/ID.conf keep working; an approval here is the same thing, kept in $PP_STATE_DIR/approved.tsv.
@@ -22,7 +23,7 @@
 # summary) or each waiting item (weekly digest); quarantine and host hold stay command-line only (look first).
 # State: held.tsv (what the runs saw), approved.tsv, snoozed.tsv, command.key, commands-used.tsv.
 
-HELD_BUTTON_KINDS=pkgmajor,helper-review,helper-major,pin-notes,pin-major,preflight,rehearsal
+HELD_BUTTON_KINDS=pkgmajor,helper-review,helper-major,pin-notes,pin-major,preflight,rehearsal,test-guest
 
 held_id() { printf '%s|%s|%s' "$1" "$2" "$3" | sha1sum | cut -c1-6; }   # same as held.py hid()
 approved() { # kind guest -> the approved values, one per line (oldest first)
