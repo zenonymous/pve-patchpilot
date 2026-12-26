@@ -42,7 +42,8 @@ The full list of what is tested, what should work and what is skipped: [docs/com
 - Also on a Proxmox Backup Server 4 or Mail Gateway 9 host, for the host routine only (weekly upgrade, root snapshot,
   kernel trial, check after boot): [docs/operations.md](docs/operations.md#backup-server-and-mail-gateway-hosts).
 - Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken (to `VZDUMP_STORAGE`,
-  a Proxmox Backup Server storage works) and rollback is manual. Updates are refused when the storage is nearly full:
+  a Proxmox Backup Server storage works) and rollback is manual. That is also so for a container with a shared host
+  folder (bind mount), which Proxmox VE can't snapshot. Updates are refused when the storage is nearly full:
   thin pool / zpool limits, and `pvesm status` usage for every other storage type.
 - VMs only with the QEMU guest agent enabled and running.
 - Host root snapshot + automatic host rollback: root on LVM (the default ext4/xfs install, free space in the volume

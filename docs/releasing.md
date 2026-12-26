@@ -2,7 +2,8 @@
 
 1. `make check` passes, and the `nested` workflow (real-host tests, below) is green on the commit to release; run it
    by hand (Actions → nested → Run workflow) if the weekly run is older than the last change to update, snapshot,
-   rollback or boot code.
+   rollback or boot code. Always run the suites `hostupdate:selfback,self` on `ext4` and `zfs`: there the host run
+   upgrades pve-patchpilot itself, from the published package to this commit, as on every host with the apt repository.
 2. `tools/changelog.py release X.Y.Z` moves the entries from `changelog.d/` into a new section `## X.Y.Z (today)` of
    CHANGELOG.md. Read it and add an introduction. Put the new version into the install commands and the status line of
    README.md and docs/quickstart.md, and set `PP_VERSION=X.Y.Z-dev` in `bin/pve-patchpilot`. Commit. A tag with files left
@@ -52,7 +53,7 @@ works without the GitHub CLI.
 - `hostrun`: a host run with nothing to install, and `doctor`
 - `hostupdate`: host runs with real packages and a new kernel to install: a failed download, a failed install, a
   rollback after the reboot with and without the kernel trial, and a good one
-- `byhand`: a new kernel with `HOST_REBOOT=0`, then a reboot by hand
+- `byhand`: reboots by hand with the kernel trial set up: into a pinned kernel, then into a new one with `HOST_REBOOT=0`
 - `enc` (ZFS): a guest whose encryption key isn't loaded after a reboot
 - `kuma`: maintenance windows on a real Uptime Kuma in a container of the test host
 - `e2e:SCENARIOS`: `tests/e2e.sh` inside the VM

@@ -468,11 +468,21 @@ root_whole() {
 KT_STATE=$PP_STATE_DIR/kernel-trial.conf      # BOOTNUM of our UEFI entry (setup done)
 KT_HELD=$PP_STATE_DIR/kernel-held             # a kernel that failed its trial: not booted again until a newer one exists
 KT_DROPIN=/etc/default/grub.d/pve-patchpilot.cfg
+KT_PIN=/etc/default/grub.d/proxmox-kernel-pin.cfg   # Proxmox's: the kernel the admin pinned (proxmox-boot-tool kernel pin)
+KT_SAVED="[ -e $KT_PIN ] || GRUB_DEFAULT=saved"     # in KT_DROPIN, which grub-mkconfig reads after KT_PIN: the pin comes first
 KT_PLAN=$PP_STATE_DIR/kernel-test.plan
 KT_REPORT=$PP_STATE_DIR/kernel-test-report.txt
 # kt_get KEY -> its value in KT_STATE (written by kv: KEY='value'; older files: KEY="value" or bare)
 kt_get() { [ -r "$KT_STATE" ] && sed -n "s/^$1='\{0,1\}\"\{0,1\}\([^'\"]*\)['\"]\{0,1\}\$/\1/p" "$KT_STATE"; }
 kt_bootnum() { kt_get BOOTNUM | grep -xE '[0-9A-Fa-f]+'; }
+# until 0.2.0 KT_DROPIN said GRUB_DEFAULT=saved in any case, so a pinned kernel was not booted. rc 0 always
+kt_dropin_fix() {
+    grep -qx 'GRUB_DEFAULT=saved' "$KT_DROPIN" 2>/dev/null || return 0
+    sed -i "s#^GRUB_DEFAULT=saved\$#$KT_SAVED#" "$KT_DROPIN" || { log "WARN: could not change $KT_DROPIN: GRUB ignores a pinned kernel"; return 0; }
+    [ -e "$KT_PIN" ] || return 0   # nothing pinned: nothing changes for GRUB
+    if update-grub >/dev/null 2>&1; then log "GRUB boots the kernel pinned with proxmox-boot-tool now (the setup for kernel trials overruled it)"
+    else log "WARN: update-grub failed: GRUB still ignores the pinned kernel"; fi
+}
 # backend: grub = UEFI BootNext + GRUB saved_entry (/boot/efi); sdboot = proxmox-boot-tool + systemd-boot: one-shot entry
 # (LoaderEntryOneShot), the default kernel kept by a proxmox-boot-tool pin that is ours (OWN_PIN) until promotion
 # pbtgrub = proxmox-boot-tool + GRUB (legacy BIOS, Secure Boot): our entry in custom.cfg booted once via grubenv's next_entry, the default
@@ -599,8 +609,9 @@ kt_clean() { # remove the trial files and a pending BootNext
 }
 kt_dropin_write() { # GRUB boots the saved kernel from now on, and that is the running one
     printf '%s\n' '# managed by pve-patchpilot (kernel trial); remove with: pve-patchpilot host --remove-kernel-trial' \
-        '# GRUB boots the saved (last good) kernel; a new kernel becomes the default only after a good trial boot' \
-        'GRUB_DEFAULT=saved' '# a kernel that panics reboots after 30 s instead of hanging (the firmware then boots normally)' \
+        '# GRUB boots the saved (last good) kernel; a new kernel becomes the default only after a good trial boot.' \
+        '# A kernel you pinned yourself (proxmox-boot-tool kernel pin) comes first.' \
+        "$KT_SAVED" '# a kernel that panics reboots after 30 s instead of hanging (the firmware then boots normally)' \
         'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT panic=30"' >"$KT_DROPIN"
     update-grub >/dev/null 2>&1 || die "update-grub failed (remove $KT_DROPIN)"
     kt_set_default "$(uname -r)" || die "could not set the GRUB default"
@@ -682,7 +693,8 @@ EOF
             grep -q 'custom\.cfg' /boot/grub/grub.cfg 2>/dev/null || die "/boot/grub/grub.cfg doesn't read custom.cfg (/etc/grub.d/41_custom)"
             cat <<EOF
 One-time boot setup for kernel trials (GRUB, Secure Boot on):
-  1. $KT_DROPIN: GRUB_DEFAULT=saved, panic=30 on the kernel command line; then update-grub
+  1. $KT_DROPIN: GRUB_DEFAULT=saved (unless you pin a kernel with proxmox-boot-tool), panic=30 on the
+     kernel command line; then update-grub
   2. GRUB default = the running kernel $(uname -r)
   A new kernel then boots once through an entry in $KT_CUSTOM, chosen by a flag in \EFI\pp-trial\grubenv that GRUB
   clears before it starts the kernel. The entry, the flag and the copied kernel exist only while a trial is pending.
@@ -702,7 +714,8 @@ EOF
         cmdl=$(trial_cmdline </proc/cmdline)
         cat <<EOF
 One-time boot setup for kernel trials:
-  1. $KT_DROPIN: GRUB_DEFAULT=saved, panic=30 on the kernel command line; then update-grub
+  1. $KT_DROPIN: GRUB_DEFAULT=saved (unless you pin a kernel with proxmox-boot-tool), panic=30 on the
+     kernel command line; then update-grub
   2. GRUB default = the running kernel $(uname -r)
   3. $(esp_dir)/EFI/pp-trial/ (a new kernel + initrd are copied there for its trial boot)
   4. UEFI boot entry "pve-patchpilot trial" on $disk partition $part, NOT in the boot order:
@@ -921,6 +934,7 @@ if [ "$POST_BOOT" = 1 ]; then
         # about to roll back = another reboot: the window stays, and ends by itself
         [ $bad = 1 ] && [ "$HOST_ROLLBACK" = 1 ] && [ "$(snap_now)" = snapshot ] || kuma_stop "$KUMA_WIN" 180
         if [ $bad = 0 ]; then
+            kt_dropin_fix
             if [ -n "${KT_PROMOTE:-}" ] && kt_set_default "$KT_PROMOTE"; then
                 rm -f "$KT_HELD"; log "kernel $KT_PROMOTE passed its trial boot: now the default"
                 body+="kernel $KT_PROMOTE passed its trial boot and is now the default"$'\n'
@@ -1062,6 +1076,7 @@ export DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none
 
 started=$(date +%FT%T%z)
 log "pve-patchpilot host start: dry_run=$DRY_RUN $(product_version)"
+[ "$DRY_RUN" = 1 ] || kt_dropin_fix
 FAILED_PRE=$(host_failed_known | paste -sd' ')
 DOWN_PRE=$(services_down | paste -sd' ')
 net_measure
@@ -1146,6 +1161,8 @@ pinned=$(proxmox-boot-tool kernel list 2>/dev/null | pinned_kernel)
 [ -n "$pinned" ] && [ "$pinned" = "$(kt_get OWN_PIN)" ] && pinned=""
 newest_k=$(for k in /boot/vmlinuz-*-pve; do [ -e "$k" ] && printf '%s\n' "${k#/boot/vmlinuz-}"; done | sort -V | tail -n1)
 target_k=${pinned:-$newest_k}
+# running the kernel the admin pinned: GRUB's saved default follows, or it would boot the one from before once the pin is gone
+if [ "$DRY_RUN" != 1 ] && [ -n "$pinned" ] && [ "$pinned" = "$running_k" ]; then case $(kt_backend) in grub|efigrub) kt_set_default "$running_k" ;; esac; fi
 need_reboot=0; why=""
 [ -n "$target_k" ] && [ "$target_k" != "$running_k" ] && { need_reboot=1; why="kernel $running_k -> $target_k"; }
 # a kernel that failed its trial is not booted again (until a newer one is installed)

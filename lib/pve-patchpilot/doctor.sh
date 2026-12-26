@@ -112,8 +112,7 @@ except Exception: print("?")')"
             *) bad "${t%%:*} missing" "apt install ${t#*:}" ;;
         esac
     done
-    n=$(vgs --noheadings --units g --nosuffix -o vg_free pve 2>/dev/null | tr -d ' ')
-    [ -n "$n" ] && info "volume group pve: ${n%.*} GB free (room for a future host-root snapshot needs a few GB)"
+    doctor_snap_room
     if [ -r "$PP_STATE_DIR/kernel-trial.conf" ]; then ok "kernel trial set up: new kernels boot once first ($(if grep -q '^BACKEND=.sdboot' "$PP_STATE_DIR/kernel-trial.conf"; then echo "systemd-boot one-shot"; elif grep -q '^BACKEND=.pbtgrub' "$PP_STATE_DIR/kernel-trial.conf"; then echo "GRUB next_entry"; elif grep -q '^BACKEND=.efigrub' "$PP_STATE_DIR/kernel-trial.conf"; then echo "one-time GRUB entry"; else sed -n 's/^BOOTNUM=//p' "$PP_STATE_DIR/kernel-trial.conf" | tr -d "\"'" | sed 's/^/UEFI Boot/'; fi))"
     elif [ -d /sys/firmware/efi ] || { [ -s /etc/kernel/proxmox-boot-uuids ] && proxmox-boot-tool status 2>/dev/null | finds 'configured with: grub'; }; then info "kernel trial not set up (pve-patchpilot host --setup-kernel-trial): a new kernel becomes the default right away"; fi
     [ -r "$PP_STATE_DIR/kernel-held" ] && warn "kernel $(cut -d' ' -f1 "$PP_STATE_DIR/kernel-held") failed its trial boot and is held back" "wait for a newer kernel, or remove $PP_STATE_DIR/kernel-held to try it again"
@@ -362,6 +361,23 @@ for s in json.load(sys.stdin): print(s.get("type", "?"))' 2>/dev/null | tally)"
     [ -e "${gd[0]}" ] || gd=(); cnt() { [ $# -gt 1 ] || { echo 0; return; }; local rx=$1; shift; grep -lE "$rx" "$@" 2>/dev/null | grep -c .; }
     echo "guest configs: ${#gd[@]} in guests.d; rehearse=$(cnt '^REHEARSE=1' "${gd[@]}") security-only=$(( $(cnt '^OS_UPDATE=security' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-security" "${pv[@]}") )) test-guests=$(test_guests | grep -c .) notify-only=$(( $(cnt '^MODE=notify' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-notify" "${pv[@]}") )) excluded=$(( $(cnt '^MODE=exclude' "${gd[@]}") + $(cnt "^tags:.*$TAG_PREFIX-exclude" "${pv[@]}") ))"
     echo '```'
+}
+
+doctor_snap_room() { # -> one line: is there enough free space for the root snapshot of the next host update?
+    local vg="" lv="" ds pool free="" size="" g none="no root snapshot before a host update, so no automatic rollback of the host"
+    if [ "$HOST_ROOT_SNAPSHOT" != 1 ]; then info "$none (HOST_ROOT_SNAPSHOT=0)"; return; fi
+    read -r vg lv < <(root_lv); ds=$(root_zfs)
+    if [ -n "$lv" ]; then
+        # one that is still there takes its space from the volume group; the next host update replaces it
+        if lvs "$vg/$HOST_SNAP_NAME" >/dev/null 2>&1; then info "root snapshot of the last host update still there ($vg/$HOST_SNAP_NAME)"; return; fi
+        free=$(vgs --noheadings --units g --nosuffix -o vg_free "$vg" 2>/dev/null | tr -d ' ')
+        if [ -n "$(host_snap_size_gb "${free:-0}")" ]; then info "enough space for the root snapshot before a host update: ${free%.*} GB free in volume group $vg"
+        else warn "$none: only ${free:-?} GB free in volume group $vg, it takes $((HOST_SNAP_MIN_GB + 1))" "add a disk or partition to it (vgextend), or remove a volume you no longer need (lvs $vg)"; fi
+    elif [ -n "$ds" ]; then
+        pool=${ds%%/*}; read -r free size < <(zpool list -Hp -o free,size "$pool" 2>/dev/null); g=$(zfs_snap_room "${free:-0}" "${size:-0}")
+        if [ -n "$g" ]; then info "enough space for the root snapshot before a host update: $g GB free in pool $pool"
+        else warn "$none: only $((${free:-0} / 1073741824)) of $((${size:-0} / 1073741824)) GB free in pool $pool, it takes $HOST_SNAP_MIN_GB and 10 % of the pool" "free some space in it (zfs list -o space)"; fi
+    else info "$none: / is neither on an LVM volume nor on ZFS"; fi
 }
 
 doctor_guest() { # id -> one line per guest, sub-lines for issues
