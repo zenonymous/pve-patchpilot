@@ -146,3 +146,5 @@ RESTORE_DRILL=0             # 1: monthly, restore each guest's newest backup off
 RESTORE_DRILL_MAX_GB=50     # ...for backups up to this size
 IP_WATCH=1                  # notice when a guest's address changed since the last nightly run (DHCP); doctor lists DHCP guests
 HELPER_REVIEW=1             # review community-scripts changes before a helper app runs a newer commit
+HELPER_BREAKING=1           # a breaking change the community scripts announced for an app (community-scripts.org) holds its
+                            # update until you approved it: pve-patchpilot held

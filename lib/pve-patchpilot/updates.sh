@@ -328,11 +328,21 @@ normalise_app() {
 helper_cooldown_urls() {
     local c="$RUN_DIR/helper-urls-$HELPER_COOLDOWN_DAYS" a b
     if [ ! -s "$c" ]; then
+        helper_asof >/dev/null   # noted before the look-up: what was merged before it is in these commits
         a=$(gh_commit_before community-scripts/ProxmoxVE "$HELPER_COOLDOWN_DAYS") || return 1
         b=$(gh_commit_before community-scripts/core "$HELPER_COOLDOWN_DAYS") || return 1
         echo "$GH_RAW/community-scripts/ProxmoxVE/$a $GH_RAW/community-scripts/core/$b" >"$c"
     fi
     cat "$c"
+}
+
+# helper_asof -> epoch: community-scripts changes merged before it are in the scripts this run uses (one moment per run and delay)
+helper_asof() {
+    local d=0 f
+    [ "$HELPER_SOURCE" = cooldown ] && d=$HELPER_COOLDOWN_DAYS
+    f=$RUN_DIR/helper-asof-$d
+    [ -s "$f" ] || echo $(($(date +%s) - d * 86400)) >"$f"
+    cat "$f"
 }
 
 # pihole_state < "pihole -v" output -> current | outdated | unknown   (pure, unit-tested)
@@ -445,12 +455,30 @@ app_step() {
         fi
         latest=$(gh_latest_tag "$HELPER_REPO") || { APP_LOG+="helper: GitHub API error; "; return 2; }
         if ver_ge "$inst" "$latest"; then APP_LOG+="helper: $inst current; "; return 0; fi
+        local upd ctscript names urls="" why wait="" checked=0; HR_INFO=""   # (helper_review sets it; HELPER_SOURCE=upstream runs without one)
         if [ "$APP_MAJOR_GUARD" = 1 ] && [ "$(semver_major "$latest")" != "$(semver_major "$inst")" ] && ! is_approved helper-major "$id" "$latest"; then
             hold helper-major "$id" "$latest" "helper:$id:$latest" "$GL$id $name: $HELPER_REPO $latest (new major) available, installed $inst (notify-only, APP_MAJOR_GUARD)"
-            APP_LOG+="helper: $inst -> $latest blocked (major); "; return 0
+            wait=major
         fi
-        local ctscript urls="" why; HR_INFO=""   # (helper_review sets it; HELPER_SOURCE=upstream runs without one)
-        ctscript=$(gsh "$id" 'cat /usr/bin/update 2>/dev/null' | parse_update_entrypoint)
+        upd=$(gsh "$id" 'cat /usr/bin/update 2>/dev/null'); ctscript=$(parse_update_entrypoint <<<"$upd"); names=$(update_names <<<"$upd")
+        BRK_STATE=""
+        if [ "$HELPER_BREAKING" = 1 ] && [ -n "$names" ]; then
+            if breaking_check "$id" "$names"; then
+                checked=1
+                case $BRK_STATE in
+                    hold) hold helper-breaking "$id" "$BRK_TOKENS" "helper-breaking:$id:${BRK_TOKENS// /-}" "$GL$id $name: $BRK_HEAD. Have a look before $HELPER_REPO $latest is installed (installed: $inst)."$'\n'"$BRK_TEXT"
+                          wait+="${wait:+, }breaking change $BRK_TOKENS" ;;
+                    later) wait+="${wait:+, }$BRK_TOKENS approved, in the scripts from $BRK_FROM on" ;;
+                esac
+            elif breaking_wait; then wait+="${wait:+, }the list of breaking changes is not readable, next run tries again"
+            else notice helper-nolist "The community scripts' list of breaking changes ($CS_SITE) can't be read for days now. Their app updates go ahead without that check (HELPER_BREAKING=0 turns it off)."
+            fi
+        fi
+        # nothing but a breaking change waits, and the scripts have it already: review them now too, so that you decide about both at once
+        if [ "$phase" = apply ] && [ "$HELPER_SOURCE" = cooldown ] && [ -n "$ctscript" ] && [ "$BRK_STATE" = hold ] && [ -z "$BRK_FROM" ] && [[ $wait != major* ]]; then
+            urls=$(helper_cooldown_urls) && ! helper_review_ok "$id" "$ctscript" "$urls" "$latest" && wait+=", script changes to review"
+        fi
+        if [ -n "$wait" ]; then APP_LOG+="helper: $inst -> $latest blocked ($wait); "; return 0; fi
         if [ "$HELPER_SOURCE" = cooldown ]; then
             [ -n "$ctscript" ] || { APP_LOG+="helper: cannot find ct/<app>.sh in /usr/bin/update; "; return 2; }
             urls=$(helper_cooldown_urls) || { APP_LOG+="helper: cannot resolve cooldown commits; "; return 2; }
@@ -460,8 +488,7 @@ app_step() {
             APP_LOG+="helper: $inst -> $latest (would run ${ctscript:-update} via ${HELPER_SOURCE}${urls:+ @${sha:0:12}}); "
             return 0
         fi
-        if [ "$HELPER_SOURCE" = cooldown ] && ! helper_review "$id" "$ctscript" "$urls"; then
-            hold helper-review "$id" "$(helper_review_ack)" "helper-review:$id:$(helper_review_ack | tr ' ' '-')" "$GL$id $name: the community scripts changed in a way that needs a look before $HELPER_REPO $latest is installed:"$'\n'"$HR_SUMMARY""Not run. To allow it: HELPER_ACK=\"$(helper_review_ack)\" in guests.d/$id.conf"
+        if [ "$HELPER_SOURCE" = cooldown ] && ! helper_review_ok "$id" "$ctscript" "$urls" "$latest"; then
             APP_LOG+="helper: $inst -> $latest held for review (script changes); "; return 0
         fi
         [ -n "$HR_INFO" ] && notice "helper-info:$id:$(md5sum <<<"$HR_INFO" | cut -c1-10)" "$GL$id $name: for information, the community scripts used for this update now also download from:"$'\n'"$HR_INFO"
@@ -470,10 +497,11 @@ app_step() {
             out=$(GSH_SHELL=bash gsh "$id" '
                 [ -f /etc/profile.d/90-http-proxy.sh ] && { set -a; . /etc/profile.d/90-http-proxy.sh; set +a; }
                 export COMMUNITY_SCRIPTS_URL="$1" COMMUNITY_SCRIPTS_CORE_URL="$2"
+                [ "$4" = 1 ] && export var_force_breaking_update=1
                 s=$(curl -fsSL "$1/$3") || { echo pp-no-script; exit 90; }
-                bash -c "$s"' "${urls%% *}" "${urls##* }" "$ctscript" 2>&1); rc=$?
+                bash -c "$s"' "${urls%% *}" "${urls##* }" "$ctscript" "$checked" 2>&1); rc=$?
         else
-            out=$(gsh "$id" 'bash /usr/bin/update' 2>&1); rc=$?
+            out=$(gsh "$id" '[ "$1" = 1 ] && export var_force_breaking_update=1; bash /usr/bin/update' "$checked" 2>&1); rc=$?
         fi
         printf '%s\n' "$out" | tail -n 15 | sed "s/^/  [$GL$id update] /"
         if [ $rc = 90 ] && [ "${out##*$'\n'}" = pp-no-script ]; then   # the script itself was not there: nothing was run
@@ -500,7 +528,8 @@ app_step() {
             now="? (version file not found)"
         fi
         if [ "$HELPER_SOURCE" = cooldown ] && [ "$DRY_RUN" != 1 ]; then
-            mkdir -p "$PP_STATE_DIR/helper"; echo "$HR_NEW" >"$PP_STATE_DIR/helper/$id.sha"   # the reviewed baseline for next time
+            # the baseline for next time: the reviewed commits, and which moment's scripts they are
+            mkdir -p "$PP_STATE_DIR/helper"; printf '%s\nasof=%s\n' "$HR_NEW" "$(helper_asof)" >"$PP_STATE_DIR/helper/$id.sha"
         fi
         APP_LOG+="helper: $inst -> $now; "; APP_CHANGED=1 ;;
     podman-auto|podman-auto:*)
@@ -546,7 +575,81 @@ app_step() {
     return 0
 }
 
+# ---------- breaking changes of the community scripts ----------
+# The project lists the changes that can need something from the user (community-scripts.org/api/breaking-changes). Its scripts
+# show them for 30 days, and mostly just warn in an unattended run. Here a change that is new for a guest holds the app's update until
+# you approved it. The lists are fetched once per run, and whole: the site doesn't learn which apps you have.
+CS_SITE=${PP_SCRIPTS_SITE:-https://community-scripts.org}   # (PP_SCRIPTS_SITE: environment, tests only)
+breaking_get() { # NAME QUERY -> $RUN_DIR/breaking.NAME; rc 1 = not readable (tried once per run)
+    local f=$RUN_DIR/breaking.$1
+    [ -s "$f" ] && return 0
+    [ ! -e "$f.failed" ] || return 1
+    if curl -fsSL -m 20 --retry 2 --max-filesize 5000000 -A pve-patchpilot "$CS_SITE/api/breaking-changes$2" -o "$f.tmp" 2>/dev/null && [ -s "$f.tmp" ]; then
+        mv "$f.tmp" "$f"
+    else rm -f "$f.tmp"; : >"$f.failed"; return 1; fi
+}
+# breaking_check ID NAMES -> BRK_STATE none|ok|later|hold, BRK_TOKENS (pr12345 ...), BRK_FROM (when the scripts have it, if they
+# don't yet), BRK_HEAD, BRK_TEXT; rc 1 = the lists can't be read
+breaking_check() {
+    local id=$1 names=$2 since now out n acks feeds=()
+    BRK_STATE="" BRK_TOKENS="" BRK_FROM="" BRK_HEAD="" BRK_TEXT=""
+    since=$(helper_since "$id"); now=$(date +%s)
+    acks="${HELPER_ACK:-} $(approved helper-breaking "$id" | paste -sd' ')"
+    breaking_get list "" && breaking_get feed /rss &&
+        out=$(python3 -I "$PP_LIB_DIR/breaking.py" check "$names" "$since" "$(helper_asof)" "$now" "$acks" "$RUN_DIR/breaking.list" "$RUN_DIR/breaking.feed" 2>&1) ||
+        { log "  helper: the list of breaking changes can't be read${out:+ ($out)}"; return 1; }
+    if [[ $out == feed$'\t'* ]]; then   # the last run is longer ago than the list goes back: the app's own one has everything
+        for n in ${names//,/ }; do breaking_get "feed-$n" "/rss?slug=$n" && feeds+=("$RUN_DIR/breaking.feed-$n") || { log "  helper: the list of breaking changes of $n can't be read"; return 1; }; done
+        out=$(python3 -I "$PP_LIB_DIR/breaking.py" check "$names" "$since" "$(helper_asof)" "$now" "$acks" "$RUN_DIR/breaking.list" --own "${feeds[@]}" 2>&1) ||
+            { log "  helper: the list of breaking changes can't be read ($out)"; return 1; }
+    fi
+    [ "$DRY_RUN" = 1 ] || rm -f "$PP_STATE_DIR/helper/list-unreadable"
+    { IFS=$'\t' read -r BRK_STATE BRK_TOKENS BRK_FROM; IFS= read -r BRK_HEAD; BRK_TEXT=$(cat); } <<<"$out"
+    log "  helper: breaking changes of ${names%%,*} since $(date -d "@$since" '+%F %H:%M'): $BRK_STATE${BRK_HEAD:+ $BRK_TOKENS}"
+    if [ "$BRK_FROM" = - ]; then BRK_FROM=""
+    else BRK_FROM=$(date -d "@$BRK_FROM" '+%F %H:%M')
+        BRK_TEXT+="${BRK_TEXT:+$'\n'}  The scripts are used with a delay of $HELPER_COOLDOWN_DAYS days (HELPER_COOLDOWN_DAYS) and $BRK_SINCE_WHEN $BRK_FROM on. The update waits until then, also once you approved it."
+    fi
+}
+# helper_since ID -> epoch: community-scripts changes merged before it were in the scripts that ran on this guest last time
+helper_since() {
+    local st=$PP_STATE_DIR/helper/$1.sha t t_st asof
+    t=$(gsh "$1" 'for f in "$1" "$2"; do [ -n "$f" ] && [ -s "$f" ] && { stat -Lc %Y "$f"; exit 0; }; done' "$HELPER_VERSION_FILE" "/root/.${HELPER_REPO##*/}")
+    [[ $t =~ ^[0-9]+$ ]] || t=0
+    if [ -s "$st" ]; then
+        t_st=$(stat -c %Y "$st")
+        if [ "$t" -le $((t_st + 600)) ]; then   # (else: updated by hand since then)
+            asof=$(sed -n '2s/^asof=\([0-9][0-9]*\)$/\1/p' "$st"); echo "${asof:-$((t_st - HELPER_COOLDOWN_DAYS * 86400))}"; return
+        fi
+    fi
+    # installed or updated by hand (or with HELPER_SOURCE=upstream): with the scripts of that hour. A version file without a real
+    # date (before 2020): the last 30 days, like the project's own check
+    if [ "$t" -ge 1577836800 ]; then echo $((t - 3600)); else echo $(($(date +%s) - 30 * 86400)); fi
+}
+breaking_wait() { # after a failed breaking_check -> rc 0: wait for the next run; rc 1: it has failed for 3 days, go on without it
+    local f=$PP_STATE_DIR/helper/list-unreadable first="" last="" now
+    now=$(date +%s); [ -s "$f" ] && read -r first last <"$f"
+    [ $((now - ${last:-0})) -lt $((8 * 86400)) ] || first=$now   # the last time is long ago: not in a row
+    [ "$DRY_RUN" = 1 ] || { mkdir -p "${f%/*}"; echo "$first $now" >"$f"; }
+    [ $((now - first)) -lt $((3 * 86400 - 3600)) ]
+}
+# update_names < /usr/bin/update -> the names its script has in the project's lists: its slug and its file name (nearly always
+# the same), both also without "alpine-"; separated by commas   (pure, unit-tested)
+update_names() {
+    local t slug f n out=,
+    t=$(cat); slug=$(sed -nE 's/^export SCRIPT_SLUG="([A-Za-z0-9._-]+)".*/\1/p' <<<"$t" | head -n 1)
+    f=$(parse_update_entrypoint <<<"$t"); f=${f#ct/}; f=${f%.sh}
+    for n in "$slug" "$f" "${slug#alpine-}" "${f#alpine-}"; do [ -z "$n" ] || [[ $out == *",$n,"* ]] || out+="$n,"; done
+    out=${out#,}; printf '%s' "${out%,}"
+}
+
 # ---------- helper-script review: what changed in the community scripts since this guest's last successful run ----------
+# helper_review_ok ID CTSCRIPT URLS LATEST -> rc 0 = may run; rc 1 = held for you
+helper_review_ok() {
+    helper_review "$1" "$2" "$3" && return 0
+    hold helper-review "$1" "$(helper_review_ack)" "helper-review:$1:$(helper_review_ack | tr ' ' '-')" "$GL$1 $name: the community scripts changed in a way that needs a look before $HELPER_REPO $4 is installed:"$'\n'"$HR_SUMMARY""Not run. To allow it: HELPER_ACK=\"$(helper_review_ack)\" in guests.d/$1.conf"
+    return 1
+}
 # helper_review ID CTSCRIPT URLS -> rc 0 = may run; rc 1 = held (HR_SUMMARY says why). Sets HR_NEW ("pvesha coresha"),
 # HR_INFO (info-only findings). State: PP_STATE_DIR/helper/<id>.sha = the commits of the last successful run.
 helper_review() {

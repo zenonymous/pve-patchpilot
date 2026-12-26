@@ -171,6 +171,7 @@ HOST_CHECK_WAIT=180         # seconds a failing one gets to recover after the re
 HOST_NET_WAIT=600           # seconds the default router gets to answer again after a host update's reboot, else rollback; 0 = no check (hostnet.sh)
 HOST_ROLLBACK=1             # post-boot check failed and a valid root snapshot exists: merge it back and reboot (then: hold)
 HELPER_REVIEW=1             # helper apps: review what changed in the community scripts before running a newer commit
+HELPER_BREAKING=1           # helper apps: a breaking change the project announced for the app holds its update until you approved it
 METRICS_FILE=auto           # Prometheus textfile: auto = /var/lib/prometheus/node-exporter/pve-patchpilot.prom if that dir exists; "" = off
 PATCH_DEBT_DAYS=14          # security updates pending this long on a guest that isn't updated (notify-only, excluded, held) -> notice
 POOL_FORECAST_DAYS=21       # notice when a thin pool is on course to reach THIN_MAX_DATA_PCT within this many days (0 = off)
