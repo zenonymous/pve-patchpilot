@@ -1,6 +1,9 @@
 [Unit]
 Description=pve-patchpilot: PVE host full-upgrade (+ reboot on new kernel)
 After=network-online.target pve-guests.service
+# Backup Server, Mail Gateway (on PVE, pve-guests.service comes after its main services)
+After=proxmox-backup.service proxmox-backup-proxy.service
+After=pmgproxy.service pmgdaemon.service pmgpolicy.service pmg-smtp-filter.service postfix.service
 Wants=network-online.target
 
 [Service]

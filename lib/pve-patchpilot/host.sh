@@ -400,6 +400,18 @@ host_failed_known() {
         journalctl -b 0 -o json --output-fields=UNIT MESSAGE_ID=d9b373ed55a64feb8242e02dbe79a49c --no-pager 2>/dev/null | boot_failures
     } | sort -u
 }
+# failed_sort "KNOWN..." -> the units that are failed now, in three lists: F_KNOWN (they were in KNOWN, see above), F_JOBS (new,
+# but jobs with a timer: a Mail Gateway fetches its virus signatures at every boot, and their server may be down) and F_NEW
+# (all others: a reason to roll back)
+failed_sort() {
+    local u; F_KNOWN="" F_JOBS="" F_NEW=""
+    for u in $(host_failed_units); do
+        if [[ " $1 " == *" $u "* ]]; then F_KNOWN+=" $u"
+        elif [ -n "$(units_timed "$u")" ]; then F_JOBS+=" $u"
+        else F_NEW+=" $u"; fi
+    done
+    F_KNOWN=${F_KNOWN# } F_JOBS=${F_JOBS# } F_NEW=${F_NEW# }
+}
 # guests_start ID... -> starts them. One that can't start is tried again for 5 minutes: its storage may come from another
 # guest that is still booting. GS_BAD: the ones that still don't run
 guests_start() {
@@ -794,10 +806,10 @@ if [ "$POST_BOOT" = 1 ]; then
             if [[ " $GS_BAD " == *" $id "* ]]; then bad=1; why+="$(g_label "$id")$id failed to start; "
             else body+="$(g_label "$id")$id: was not auto-started (no onboot?), started it"$'\n'; fi
         done
-        now=$(host_failed_units); known=$(tr ' ' '\n' <<<"$FAILED_BEFORE" | sed '/^$/d' | sort -u)
-        new=$(comm -13 <(echo "$known") <(echo "$now") | paste -sd' '); old=$(comm -12 <(echo "$known") <(echo "$now") | sed '/^$/d' | paste -sd' ')
-        [ -n "$new" ] && { bad=1; why+="new failed units: $new; "; }
-        [ -n "$old" ] && body+="failed, as before the update or after the previous boot: $old"$'\n'
+        failed_sort "$FAILED_BEFORE"
+        [ -n "$F_NEW" ] && { bad=1; why+="new failed units: $F_NEW; "; }
+        [ -n "$F_KNOWN" ] && body+="failed, as before the update or after the previous boot: $F_KNOWN"$'\n'
+        [ -n "$F_JOBS" ] && body+="failed, but no reason to roll back (a timer starts it again): $F_JOBS"$'\n'
         [ "$TEST" = fail ] && { bad=1; why+="test: simulated failed check; "; }
         why=${why%; }
         if [ $bad = 0 ]; then
