@@ -814,7 +814,7 @@ if [ "$POST_BOOT" = 1 ]; then
             id=$(net_guest "$NET_BEFORE" "${locked[@]}")
             if [ -n "$id" ]; then body+="network: not checked, the router is $(g_label "$id")$id, which waits for its encryption key"$'\n'
             elif net_after "$NET_BEFORE"; then log "network: the router answers again ($NET_ROUTER${NET_CARDS:+, $NET_CARDS})"
-            else net_lost=1; bad=1; why+="no network: $NET_WHY; "; fi
+            else net_lost=1; bad=1; why="no network: $NET_WHY; $why"; fi   # first: a unit that needs it fails because of it
         fi
         # the admin's own checks, last: they may need the guests and the network
         if [ ${#HOST_CHECKS[@]} -gt 0 ] && [ "$net_lost" = 0 ]; then

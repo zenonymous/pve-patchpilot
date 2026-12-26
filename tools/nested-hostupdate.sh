@@ -192,7 +192,7 @@ EOS
         grep -q 'rolled back to the pre-update state' "$f-notify.txt" || bad+=("no message about the rollback")
         [[ $hold == *"rolled back"* ]] || bad+=("not on hold after the rollback: ${hold:-nothing}")
         if [ "$p" != halfway ]; then
-            if [ "$p" = nonet ]; then
+            if [ "$p" = nonet ]; then   # units that need the network may be named after it
                 [[ $hold == *"rolled back: no network: "*" is gone, new network card: ppnet0"* ]] || bad+=("other reason: $hold")
                 grep -q 'The router answers again: the update had broken the network' "$f-notify.txt" || bad+=("the message does not say that the network is back")
             else [[ $hold == *"$svc not running"* ]] || bad+=("other reason: $hold"); fi
