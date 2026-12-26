@@ -58,6 +58,7 @@ HOLD=$PP_STATE_DIR/host-hold                  # host updates paused (after a rol
 RB_AGAIN=$PP_STATE_DIR/host-rollback.again    # after a rollback (LVM): one more reboot was needed, and is done only once
 ESP_NOTE=pve-patchpilot-rollback.txt          # on the EFI partition, which a root rollback does not touch
 ESP_LOG=pve-patchpilot-rollback.log           # the failed boot's journal etc.: the rollback erases it from /
+RB_LV=pp-rollback-log                         # LVM without an EFI partition (legacy BIOS): a volume that takes both
 [ "$POST_BOOT" = 1 ] || cluster_guard || exit 3
 case ${ACTION:-} in   # the self-tests reboot several times, unattended
     test|kt-test) if root_unlock_prompt; then die "$UNLOCK_WHY: the self-test's reboots would wait at that prompt (ROOT_UNLOCK_UNATTENDED=1 if it unlocks by itself)"; fi ;;
@@ -258,7 +259,7 @@ host_snap_rollback() {
             tar -C "$esp" -xf "$ESP_BACKUP" 2>/dev/null && log "EFI partition restored from the pre-update backup" || log "WARN: EFI partition restore failed"
         fi
         ESP=$esp esp_evidence "$reason" || log "WARN: could not write the rollback log to the EFI partition"
-    fi
+    else rb_lv_save "$vg" "$reason" || log "WARN: could not keep the rollback log: no EFI partition, and no room for a volume in $vg"; fi
     log "ROLLBACK host root: merging $vg/$HOST_SNAP_NAME at the next boot ($reason)"
     notify "$PT host: ROLLING BACK ($(hostname))" high rotating_light \
         "$(rb_why "$reason")"$'\n'"The root filesystem is merged back to its pre-update state; rebooting now. Host updates will be on hold afterwards."
@@ -282,6 +283,23 @@ esp_evidence() {
         esac
         echo; echo "--- journal of this boot (last 2000 lines)"; journalctl -b --no-pager 2>&1 | tail -n 2000
     } | head -c 2000000 >"$ESP/$ESP_LOG" 2>/dev/null
+    [ -s "$ESP/$ESP_LOG" ]   # (not the pipe's own result: that is a failure if there was more than head takes)
+}
+# On LVM a host with legacy BIOS has no EFI partition mounted. There a small volume beside the root's takes the note and the
+# log, as a tar file without a file system: merging the root's snapshot doesn't touch it.
+rb_lv_save() { # VG REASON
+    local d rc=1; d=$(mktemp -d) || return 1
+    ESP=$d esp_evidence "$2"
+    if lvchange -ay "$1/$RB_LV" >/dev/null 2>&1 || lvcreate -y -n "$RB_LV" -L 4M "$1" >/dev/null 2>&1; then   # (an old one is used again)
+        tar -C "$d" -cf "${PP_DEV:-/dev}/$1/$RB_LV" "$ESP_NOTE" "$ESP_LOG" 2>/dev/null && rc=0
+    fi
+    rm -rf "$d"; return $rc
+}
+rb_lv_take() { # VG -> rc 0: both are in $PP_STATE_DIR/evidence now, and the volume is gone; rc 1: there is none
+    lvchange -ay "$1/$RB_LV" >/dev/null 2>&1 && mkdir -p "$PP_STATE_DIR/evidence" || return 1
+    tar -C "$PP_STATE_DIR/evidence" -xf "${PP_DEV:-/dev}/$1/$RB_LV" "$ESP_NOTE" "$ESP_LOG" 2>/dev/null
+    lvremove -y "$1/$RB_LV" >/dev/null 2>&1 || log "WARN: could not remove the volume $1/$RB_LV"
+    return 0
 }
 # esp_evidence_take -> REASON (and KERNEL_BEFORE, REBOOT_AT) from the note, the failed boot's log moved to $EVD_DIR; both
 # removed from the EFI partition. Called through esp_each: the first ESP with a note wins, the others are cleaned.
@@ -869,6 +887,7 @@ if [ "$POST_BOOT" = 1 ]; then
                 KEEP_CLUSTER_LOCK=1; sleep 5; systemctl reboot; exit 0
             fi
             rm -f "$RB_AGAIN"
+            if [ -z "$esp" ] && [ "$rb" != rolled ] && rb_lv_take "$SNAP_VG"; then esp=$PP_STATE_DIR/evidence; fi
             [ -n "$esp" ] && [ -r "$esp/$ESP_NOTE" ] && { conf_load marker "$esp/$ESP_NOTE" || true; rm -f "$esp/$ESP_NOTE"; }
             if [ -n "$esp" ] && [ -s "$esp/$ESP_LOG" ]; then
                 evd="$PP_STATE_DIR/evidence/host-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$evd" && mv "$esp/$ESP_LOG" "$evd/failed-boot.log" || evd=""
@@ -889,7 +908,7 @@ if [ "$POST_BOOT" = 1 ]; then
                 report "${merged:-snapshot state after the rollback boot: $st}"
                 [ "$st" = none ] || ok=0
                 if [ -n "$evd" ]; then report "failed boot's log kept: $evd/failed-boot.log ($(grep -c . "$evd/failed-boot.log") lines; it was erased from / by the rollback)"
-                else ok=0; report "no log of the failed boot found on the EFI partition"; fi
+                else ok=0; report "no log of the failed boot found"; fi
                 report "running kernel $(uname -r) (before: $KERNEL_BEFORE); guests running: $(running_guest_ids | paste -sd' ')"
                 if [ "$ok" = 1 ]; then
                     rm -f "$HOLD"; report "test 2/2 PASSED; hold released (it was a test). ALL PASSED"
