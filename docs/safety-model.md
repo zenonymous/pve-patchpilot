@@ -198,13 +198,13 @@ no automatic rollback (see [Snapshot](#snapshot)).
     pre-update kernel and root, hold, notifications), and `--rollback-root` / `--drop-root-snapshot` by hand. A ZFS
     mirror, with an EFI partition on each disk, passed the same self-tests (nested, 2026-12-21).
 - **Kernel trial boot** (UEFI, after the one-time `pve-patchpilot host --setup-kernel-trial`): a new kernel is not
-  made the default by the upgrade. GRUB keeps booting the last good kernel (`GRUB_DEFAULT=saved`); the reboot after the
-  upgrade uses the firmware's one-time `BootNext` to start the new kernel directly (its EFI stub, copied with its initrd
-  to `\EFI\pp-trial\`). If the check after boot passes, it becomes GRUB's default. If it panics (`panic=30` makes it
-  reboot) or hangs and is reset, the firmware boots normally, i.e. the old kernel: the new one is held back until a
-  newer one is installed, and you get a notification. This also covers a kernel that doesn't boot at all, which the
-  root rollback can't. A kernel that hangs without panicking still needs a reset (power button or a watchdog).
-  Not with Secure Boot on.
+  made the default by the upgrade. GRUB keeps booting the last good kernel (`GRUB_DEFAULT=saved`), or the one you pinned
+  with `proxmox-boot-tool kernel pin`; the reboot after the upgrade uses the firmware's one-time `BootNext` to start the
+  new kernel directly (its EFI stub, copied with its initrd to `\EFI\pp-trial\`). If the check after boot passes, it
+  becomes GRUB's default. If it panics (`panic=30` makes it reboot) or hangs and is reset, the firmware boots normally,
+  i.e. the old kernel: the new one is held back until a newer one is installed, and you get a notification. This also
+  covers a kernel that doesn't boot at all, which the root rollback can't. A kernel that hangs without panicking still
+  needs a reset (power button or a watchdog). Not with Secure Boot on.
 - **Kernel trial with `proxmox-boot-tool` + systemd-boot** (ZFS-root installs): the setup adds `panic=30` to
   `/etc/kernel/cmdline` and runs `proxmox-boot-tool refresh`; nothing else is installed. Before the reboot the previous
   kernel is kept as the default with `proxmox-boot-tool kernel pin <previous>` (remembered as pve-patchpilot's own pin:

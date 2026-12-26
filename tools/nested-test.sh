@@ -17,8 +17,10 @@
 #                                    enc: (ZFS hosts) a running container on an encrypted dataset whose key is not
 #                                    loaded after a reboot: the root snapshot self-test must still pass (not roll back),
 #                                    the guest run skips it, doctor names the dataset
-#                                    byhand: HOST_REBOOT=0 with the kernel trial set up, on the older kernel: after a host
-#                                    run, a plain reboot must boot the newest kernel (2 reboots, then rolled back)
+#                                    byhand: reboots by hand with the kernel trial set up: a kernel pinned with
+#                                    proxmox-boot-tool must boot, and a host run must leave it alone; then, unpinned and
+#                                    with HOST_REBOOT=0, a host run must make a plain reboot boot the newest kernel
+#                                    (2 reboots, then rolled back)
 #                                    e2e:...qcow2... also runs on a network share of the test VM itself, added for the run
 #                                    only: CIFS on hosts with an LVM root, NFS on ZFS hosts (the scenario is the same);
 #                                    e2e:...pbs... installs Proxmox Backup Server in the test VM (a datastore and a
@@ -585,33 +587,44 @@ EOS
                 on 'grep -q "enc guest running before: yes" /var/lib/vz/enc-root-snapshot.log' || { result enc-root-snapshot-guest "FAILED: the guest was not running before the test"; rc=1; }
                 on 'echo pp-nested-passphrase | zfs load-key rpool/pp-enc 2>/dev/null; pct stop 9950 >/dev/null 2>&1; pct destroy 9950 --purge >/dev/null 2>&1; pvesm remove pp-enc; zfs destroy -r rpool/pp-enc; rm -f /root/pp-enc-go' >/dev/null 2>&1 || true ;;
             byhand)
-                # HOST_REBOOT=0 with the kernel trial set up: on the older kernel, as its saved default, a host run must make
-                # the newest kernel the default, so that a plain reboot boots it
+                # reboots by hand with the kernel trial set up. 1: the admin pins the older kernel. It must boot, and a host run
+                # must leave it alone. 2: no pin any more and HOST_REBOOT=0, that older kernel is still the saved default: a host
+                # run must make the newest kernel the default, so that a plain reboot boots it
                 trial_ok || { result byhand "skipped: no kernel trial on this layout"; continue; }
                 [ "$(on 'ls /boot/vmlinuz-*-pve | wc -l')" -ge 2 ] || { result byhand "skipped: only one kernel installed"; continue; }
                 snap pre-byhand "before byhand"
                 if ! on 'bash -s' >"$NT_OUT/byhand-setup.log" 2>&1 <<'EOS'; then result byhand "FAILED: setup (log: $NT_OUT/byhand-setup.log)"; rc=1; continue; fi
 set -ex
 pve-patchpilot host --setup-kernel-trial --yes
-old=$(ls /boot/vmlinuz-*-pve | sed 's|.*/vmlinuz-||' | sort -V | head -n 1); st=/var/lib/pve-patchpilot/kernel-trial.conf
-if grep -qE "sdboot|pbtgrub" "$st"; then   # proxmox-boot-tool keeps the default kernel (legacy BIOS too)
-    proxmox-boot-tool kernel pin "$old"; proxmox-boot-tool refresh
-    sed -i '/^OWN_PIN=/d' "$st"; echo "OWN_PIN='$old'" >>"$st"
-else
-    id=$(. /root/pve-patchpilot/lib/pve-patchpilot/common.sh; grub_entry_id "$old" </boot/grub/grub.cfg)
-    [ -n "$id" ]; grub-set-default "$id"
-fi
+old=$(ls /boot/vmlinuz-*-pve | sed 's|.*/vmlinuz-||' | sort -V | head -n 1)
+[ "$old" != "$(uname -r)" ]
+proxmox-boot-tool kernel pin "$old"
+if [ -s /etc/kernel/proxmox-boot-uuids ]; then proxmox-boot-tool refresh; else grep "set default=" /boot/grub/grub.cfg; fi
 c=/etc/pve-patchpilot/pve-patchpilot.conf; sed -i '/^HOST_REBOOT=/d' "$c"; echo HOST_REBOOT=0 >>"$c"
 echo "$old" >/root/byhand-old
 EOS
-                local bo b1 b2 bn
-                plain_reboot || { result byhand "FAILED: no ssh after the reboot into the older kernel"; rc=1; rollback pre-byhand; continue; }
+                local bo b1 b2 bn bp
+                plain_reboot || { result byhand "FAILED: no ssh after the reboot into the pinned kernel"; rc=1; rollback pre-byhand; continue; }
                 bo=$(on 'cat /root/byhand-old'); b1=$(on 'uname -r')
+                [ "$b1" = "$bo" ] || { result byhand "FAILED ($bo is pinned, but a reboot by hand ran $b1; log: $NT_OUT/byhand-setup.log)"; rc=1; rollback pre-byhand; continue; }
+                on 'pve-patchpilot host' >"$NT_OUT/byhand-pinned.log" 2>&1 || true
+                bp=$(grep -c "pinned=$bo need_reboot=0" "$NT_OUT/byhand-pinned.log") || true
+                if [ "$bp" != 1 ] || ! on 'bash -s' >>"$NT_OUT/byhand-setup.log" 2>&1 <<'EOS'; then result byhand "FAILED: on the pinned kernel (logs: $NT_OUT/byhand-pinned.log, byhand-setup.log)"; rc=1; rollback pre-byhand; continue; fi
+set -ex
+old=$(cat /root/byhand-old); st=/var/lib/pve-patchpilot/kernel-trial.conf
+proxmox-boot-tool kernel unpin
+if grep -qE "sdboot|pbtgrub" "$st"; then   # proxmox-boot-tool keeps the default kernel (legacy BIOS too): our own pin, as after a trial that failed
+    proxmox-boot-tool kernel pin "$old"; proxmox-boot-tool refresh
+    sed -i '/^OWN_PIN=/d' "$st"; echo "OWN_PIN='$old'" >>"$st"
+else   # GRUB: the pinned kernel has become the saved default
+    grub-editenv - list; grub-editenv - list | grep "^saved_entry=.*>gnulinux-$old-advanced-"
+fi
+EOS
                 on 'pve-patchpilot host' >"$NT_OUT/byhand-host.log" 2>&1 || true
                 bn=$(on "ls /boot/vmlinuz-*-pve | sed 's|.*/vmlinuz-||' | sort -V | tail -n 1")
                 plain_reboot || { result byhand "FAILED: no ssh after the reboot by hand"; rc=1; rollback pre-byhand; continue; }
                 b2=$(on 'uname -r')
-                if [ "$b1" = "$bo" ] && [ "$bn" != "$bo" ] && [ "$b2" = "$bn" ]; then result byhand "passed ($b1 -> $b2)"
+                if [ "$b1" = "$bo" ] && [ "$bn" != "$bo" ] && [ "$b2" = "$bn" ]; then result byhand "passed (pinned $b1, then $b2)"
                 else result byhand "FAILED (older $bo, ran $b1; newest $bn, a reboot by hand ran $b2; log: $NT_OUT/byhand-host.log)"; rc=1; fi
                 rollback pre-byhand ;;
             e2e:*)

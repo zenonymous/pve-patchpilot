@@ -53,7 +53,7 @@ or Mail Gateway (`pmg`), copies the checkout in (`prepare`) and runs suites (`ru
 - `hostrun`: a host run with nothing to install, and `doctor`
 - `hostupdate`: host runs with real packages and a new kernel to install: a failed download, a failed install, a
   rollback after the reboot with and without the kernel trial, and a good one
-- `byhand`: a new kernel with `HOST_REBOOT=0`, then a reboot by hand
+- `byhand`: reboots by hand with the kernel trial set up: into a pinned kernel, then into a new one with `HOST_REBOOT=0`
 - `enc` (ZFS): a guest whose encryption key isn't loaded after a reboot
 - `e2e:SCENARIOS`: `tests/e2e.sh` inside the VM
 
