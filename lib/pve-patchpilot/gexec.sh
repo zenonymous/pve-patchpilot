@@ -239,7 +239,7 @@ order_guests() {
     ol=" $(expand_order_last) "
     for id in "$@"; do
         if [[ $ol == *" $id "* ]]; then continue
-        elif g_tags "$id" | grep -qx "$TAG_PREFIX-last"; then tagged+=("$id")
+        elif g_tags "$id" | finds -x "$TAG_PREFIX-last"; then tagged+=("$id")
         else normal+=("$id"); fi
     done
     for l in $ol; do [[ " $* " == *" $l "* ]] && last+=("$l"); done
@@ -275,7 +275,7 @@ for s in json.load(sys.stdin):
 snap_create() { # id -> prints snapshot name
     local id=$1 base name n=2
     base="$SNAP_PREFIX-$(date +%Y%m%d-%H%M)"; name=$base
-    while snap_list "$id" | grep -qx "$name"; do name="$base-$n"; n=$((n + 1)); done
+    while snap_list "$id" | finds -x "$name"; do name="$base-$n"; n=$((n + 1)); done
     local vm=(); [ "$(g_kind "$id")" = qemu ] && vm=(--vmstate 0)   # disk-only: the agent freezes/thaws the FS
     lvm_quiet "$(g_cli "$id")" snapshot "$id" "$name" --description "pve-patchpilot pre-update snapshot $(date -Is)" "${vm[@]}" 9>&- || return 1
     printf '%s' "$name"

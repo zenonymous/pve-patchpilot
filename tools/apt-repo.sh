@@ -58,7 +58,7 @@ gpg --batch --yes --quiet --local-user "$FPR!" --digest-algo SHA512 --clearsign 
 gpg --batch --yes --quiet --local-user "$FPR!" --digest-algo SHA512 --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
 # check against the published key only: a gpg home of its own that holds nothing else; a good signature by exactly $FPR
 mkdir -m 700 "$W/v"; GNUPGHOME=$W/v gpg --batch --quiet --import "$W/keyring.gpg" 2>/dev/null
-vfy() { GNUPGHOME=$W/v gpg --batch --status-fd 1 --verify "$@" 2>/dev/null | grep -q "^\[GNUPG:\] VALIDSIG $FPR "; }
+vfy() { GNUPGHOME=$W/v gpg --batch --status-fd 1 --verify "$@" 2>/dev/null | grep "^\[GNUPG:\] VALIDSIG $FPR " >/dev/null; }
 vfy dists/stable/InRelease || die "InRelease does not verify against $PUB"
 vfy dists/stable/Release.gpg dists/stable/Release || die "Release.gpg does not verify against $PUB"
 cp "$W/keyring.gpg" pve-patchpilot.gpg; cp "$PUB" pve-patchpilot.asc

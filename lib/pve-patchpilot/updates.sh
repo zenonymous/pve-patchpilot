@@ -234,7 +234,7 @@ compose_update() {
         repos=$(docker compose config --images 2>/dev/null | sed -E "s#:[^:/@]*(@.*)?\$##" | norm | sort -u)
         mine=""
         [ -n "$repos" ] && mine=$(docker images -q --no-trunc -f dangling=true 2>/dev/null | sort -u | while read -r i; do
-                docker image inspect -f "{{range .RepoDigests}}{{println .}}{{end}}" "$i" 2>/dev/null | norm | grep -qxF -f <(echo "$repos") && echo "$i"
+                docker image inspect -f "{{range .RepoDigests}}{{println .}}{{end}}" "$i" 2>/dev/null | norm | grep -xF -f <(echo "$repos") >/dev/null && echo "$i"
             done)
         if [ "$2" = 1 ]; then old=$(printf "%s\n%s\n" "$before_imgs" "$mine" | sed "/^\$/d" | sort -u)
         else old=$(comm -23 <(echo "$mine" | sed "/^\$/d" | sort -u) <(echo "$before_imgs")); fi
@@ -617,7 +617,7 @@ detect_unconfigured() { # id -> warn about app installs not covered by APPS
     done < <(gsh "$id" 'command -v docker >/dev/null && docker compose ls -a --format json 2>/dev/null | python3 -c "import json,sys,os
 for p in json.load(sys.stdin):
     print(os.path.dirname(p[\"ConfigFiles\"].split(\",\")[0]))" 2>/dev/null')
-    gsh "$id" '[ -x /usr/bin/update ]' && ! printf '%s\n' "${APPS[@]}" | grep -qx helper &&
+    gsh "$id" '[ -x /usr/bin/update ]' && ! printf '%s\n' "${APPS[@]}" | finds -x helper &&
         log "  note: helper-script /usr/bin/update present but 'helper' not configured"
     return 0
 }

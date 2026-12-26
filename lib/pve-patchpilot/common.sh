@@ -37,6 +37,9 @@ product_info() {
         *:tag) echo host ;;
     esac
 }
+# finds GREP-ARGS < input -> rc 0 if grep finds it. For pipes, instead of `grep -q`: that one stops at the first match, the
+# command before it is killed if it still writes, and with pipefail this counts as "not found"
+finds() { grep "$@" >/dev/null; }
 # services_down -> the product's services that are not running, one per line
 services_down() { local s; for s in $(product_info services); do systemctl is-active --quiet "$s" || echo "$s"; done; }
 # services_lost DOWN-BEFORE [DOWN-NOW] -> of those down now, the ones that were not down before   (pure with both, unit-tested)
@@ -830,13 +833,13 @@ ha_guest_ids() { awk -F'[: \t]+' '/^(vm|ct):/{print $2}'; }
 ha_started_on() { awk -v n="$1" '$1=="service" && $3=="("n"," && $4 ~ /^started\)/{printf "%s%s", s, $2; s=" "} END{print ""}'; }
 # ha_migrates_on_shutdown < datacenter.cfg -> rc 0 if HA moves services away when a node shuts down   (pure)
 ha_migrates_on_shutdown() { grep -qE '^ha:.*shutdown_policy=migrate'; }
-is_ha_guest() { [ -r "$PP_PVE_DIR/ha/resources.cfg" ] && ha_guest_ids <"$PP_PVE_DIR/ha/resources.cfg" | grep -qx "$1"; }
+is_ha_guest() { [ -r "$PP_PVE_DIR/ha/resources.cfg" ] && ha_guest_ids <"$PP_PVE_DIR/ha/resources.cfg" | finds -x "$1"; }
 CLUSTER_LOCK_DIR() { echo "$PP_PVE_DIR/pve-patchpilot/reboot-lock"; }
 # cluster_lock_take -> rc 0 with this node holding the reboot lock; rc 1 + CLUSTER_WHY otherwise
 cluster_lock_take() {
     local d owner at age; d=$(CLUSTER_LOCK_DIR); mkdir -p "${d%/*}" 2>/dev/null
     if ! mkdir "$d" 2>/dev/null; then
-        IFS=' ' read -r owner at <"$d/owner" 2>/dev/null || true
+        IFS=' ' read -r owner at 2>/dev/null <"$d/owner" || true
         [ "$owner" = "$NODE" ] && return 0
         age=$(( ($(date +%s) - ${at:-0}) / 3600 ))
         if [ -n "$at" ] && [ "$age" -lt "$CLUSTER_LOCK_MAX_H" ]; then
@@ -850,7 +853,7 @@ cluster_lock_take() {
 }
 cluster_lock_release() { # only our own lock
     local d owner _; d=$(CLUSTER_LOCK_DIR); [ -d "$d" ] || return 0
-    IFS=' ' read -r owner _ <"$d/owner" 2>/dev/null || true
+    IFS=' ' read -r owner _ 2>/dev/null <"$d/owner" || true
     [ "${owner:-}" = "$NODE" ] || [ -z "${owner:-}" ] || return 0
     rm -f "$d/owner"; rmdir "$d" 2>/dev/null && log "cluster reboot lock released"
 }
@@ -871,7 +874,7 @@ cluster_reboot_check_once() {
         CLUSTER_WHY="the cluster would lose quorum while this node reboots ($t votes now, $qn needed, this node has $l), or is not quorate"; return 1
     fi
     ha=$(ha-manager status 2>/dev/null | ha_started_on "$NODE")
-    if [ -n "$ha" ] && ! ha_migrates_on_shutdown <"$PP_PVE_DIR/datacenter.cfg" 2>/dev/null; then
+    if [ -n "$ha" ] && ! ha_migrates_on_shutdown 2>/dev/null <"$PP_PVE_DIR/datacenter.cfg"; then
         CLUSTER_WHY="HA resources run on this node ($ha) and datacenter.cfg has no ha: shutdown_policy=migrate; migrate them or set that policy"; return 1
     fi
     [ "$DRY_RUN" = 1 ] && return 0

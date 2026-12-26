@@ -1,9 +1,10 @@
 #!/bin/bash
 # tools/nested-test.sh -- real-host tests in a throwaway nested Proxmox VE VM.
 #
-#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | zfs-mirror | zfs-bios | ext4 | xfs), a Proxmox Backup
-#                                    Server (pbs: ext4, pbs-zfs) or a Mail Gateway (pmg: ext4) into a new test VM from an
-#                                    auto-install ISO (zfs-bios: legacy BIOS, so GRUB managed by proxmox-boot-tool),
+#   nested-test.sh build LAYOUT      install PVE (LAYOUT: zfs | zfs-mirror | zfs-bios | ext4 | ext4-bios | xfs), a
+#                                    Proxmox Backup Server (pbs: ext4, pbs-zfs) or a Mail Gateway (pmg: ext4) into a new
+#                                    test VM from an auto-install ISO (-bios: legacy BIOS; zfs-bios is a mirror of two
+#                                    disks like zfs-mirror, with GRUB managed by proxmox-boot-tool),
 #                                    switch it to the no-subscription repo, upgrade, snapshot `clean-install`
 #   nested-test.sh prepare           copy THIS checkout into it, install, add test guests, snapshot `prepared`
 #   nested-test.sh run SUITE...      unit | host | hostrun | hostupdate | enc | kuma | byhand | e2e:SCENARIOS (e.g. e2e:debian,rehearse);
@@ -171,9 +172,10 @@ trap 'serial_stop; [ -z "$NET_PID" ] || kill "$NET_PID" 2>/dev/null' EXIT
 
 # ---------- build ----------
 lay_product() { case $1 in pbs*) echo pbs ;; pmg*) echo pmg ;; *) echo pve ;; esac; }   # LAYOUT -> pve | pbs | pmg
-lay_fs() { case $1 in ext4|pbs|pmg) echo ext4 ;; xfs) echo xfs ;; *) echo zfs ;; esac; }   # LAYOUT -> ext4 | xfs | zfs
+lay_fs() { case $1 in ext4|ext4-bios|pbs|pmg) echo ext4 ;; xfs) echo xfs ;; *) echo zfs ;; esac; }   # LAYOUT -> ext4 | xfs | zfs
+lay_mirror() { [[ $1 == zfs-mirror || $1 == zfs-bios ]]; }   # LAYOUT -> rc 0: two disks, two ESPs kept in sync by proxmox-boot-tool
 answer() { # LAYOUT PASSWORD PUBKEY -> answer.toml for the automated installer
-    local fs disks='"sda"'; fs=$(lay_fs "$1"); [ "$1" = zfs-mirror ] && disks='"sda", "sdb"' 
+    local fs disks='"sda"'; fs=$(lay_fs "$1"); lay_mirror "$1" && disks='"sda", "sdb"'
     cat <<EOF
 [global]
 keyboard = "en-us"
@@ -196,8 +198,7 @@ filter.ID_NET_NAME = "en*"
 filesystem = "$fs"
 disk-list = [$disks]
 EOF
-    [ "$fs" = zfs ] && [ "$1" != zfs-mirror ] && echo 'zfs.raid = "raid0"'
-    [ "$1" = zfs-mirror ] && echo 'zfs.raid = "raid1"'      # two ESPs kept in sync by proxmox-boot-tool
+    if lay_mirror "$1"; then echo 'zfs.raid = "raid1"'; elif [ "$fs" = zfs ]; then echo 'zfs.raid = "raid0"'; fi
     [ "$fs" != zfs ] && echo 'lvm.minfree = 16'      # free space in the VG: the host root snapshot needs it
     return 0
 }
@@ -210,17 +211,17 @@ iso_upload() { # LOCAL-FILE NAME
         sleep 5
     fi
 }
-iso_present() { api get "/nodes/$NODE/storage/$NT_ISO_STORAGE/content" content=iso | grep -q "\"$NT_ISO_STORAGE:iso/$1\""; }
+iso_present() { api get "/nodes/$NODE/storage/$NT_ISO_STORAGE/content" content=iso | grep "\"$NT_ISO_STORAGE:iso/$1\"" >/dev/null; }
 
 build() {
     local layout=$1 disk2=() fw prod url
-    [[ $layout =~ ^(zfs|zfs-mirror|zfs-bios|ext4|xfs|pbs|pbs-zfs|pmg)$ ]] || die "LAYOUT is zfs, zfs-mirror, zfs-bios, ext4, xfs, pbs, pbs-zfs or pmg"
+    [[ $layout =~ ^(zfs|zfs-mirror|zfs-bios|ext4|ext4-bios|xfs|pbs|pbs-zfs|pmg)$ ]] || die "LAYOUT is zfs, zfs-mirror, zfs-bios, ext4, ext4-bios, xfs, pbs, pbs-zfs or pmg"
     prod=$(lay_product "$layout"); case $prod in pbs) url=$NT_PBS_ISO_URL ;; pmg) url=$NT_PMG_ISO_URL ;; *) url=$NT_ISO_URL ;; esac
     # ext4, xfs: the guests get only what root, swap and the free VG space leave (a thin pool that all e2e scenarios fill)
-    [ -n "$NT_DISK_GB" ] || { NT_DISK_GB=64; [[ $layout != ext4 && $layout != xfs ]] || NT_DISK_GB=96; }
-    [ "$layout" = zfs-mirror ] && disk2=(scsi1="$NT_STORAGE:$NT_DISK_GB,discard=on")
+    [ -n "$NT_DISK_GB" ] || { NT_DISK_GB=64; [[ $layout != ext4* && $layout != xfs ]] || NT_DISK_GB=96; }
+    lay_mirror "$layout" && disk2=(scsi1="$NT_STORAGE:$NT_DISK_GB,discard=on")
     fw=(bios=ovmf efidisk0="$NT_STORAGE:1,efitype=4m,pre-enrolled-keys=0")
-    [ "$layout" = zfs-bios ] && fw=(bios=seabios)   # legacy BIOS: the installer puts GRUB under proxmox-boot-tool
+    [[ $layout == *-bios ]] && fw=(bios=seabios)   # legacy BIOS: GRUB, on ZFS managed by proxmox-boot-tool
     need proxmox-auto-install-assistant curl ssh python3
     [ -n "${NT_IP:-}" ] && [ -n "${NT_GW:-}" ] && [ -n "${NT_DNS:-}" ] || die "NT_IP, NT_GW and NT_DNS must be set (see $CONF)"
     [ -r "$NT_SSH_KEY.pub" ] || die "no public key $NT_SSH_KEY.pub"
@@ -495,6 +496,7 @@ host_checks_test() { # a HOST_CHECKS entry that only passes in the boot before t
     fi
     result host-checks "FAILED (log: $NT_OUT/host-checks.log, serial-host-checks.log)"; [ -n "$h" ] || rollback pre-host-checks; return 1
 }
+trial_ok() { on '[ -d /sys/firmware/efi ] || [ -s /etc/kernel/proxmox-boot-uuids ]'; }   # -> rc 0: this host can do the kernel trial
 plain_reboot() { # reboot the VM the ordinary way -> rc 0 once it is up again (a new boot ID), rc 1 after 10 minutes
     local b; b=$(on 'cat /proc/sys/kernel/random/boot_id'); on systemctl reboot || true
     new_boot "$b"
@@ -555,7 +557,10 @@ run() {
                     && result check-after-rollback "ok" || { result check-after-rollback "FAILED (log: $NT_OUT/check-after-rollback.log)"; rc=1; }
                 host_checks_test || rc=1
                 on 'mv /root/pp-conf-keep /etc/pve-patchpilot/pve-patchpilot.conf'
-                if [ "$(on 'ls /boot/vmlinuz-* | wc -l')" -ge 2 ]; then
+                if ! trial_ok; then   # nothing there can boot a kernel just once: the setup must say so
+                    if ! on 'pve-patchpilot host --setup-kernel-trial --yes' >"$NT_OUT/setup-kernel-trial.log" 2>&1 && grep -q 'not booted via UEFI' "$NT_OUT/setup-kernel-trial.log"
+                    then result kernel-trial "refused, as it must be on this layout"; else result kernel-trial "FAILED: not refused (log: $NT_OUT/setup-kernel-trial.log)"; rc=1; fi
+                elif [ "$(on 'ls /boot/vmlinuz-* | wc -l')" -ge 2 ]; then
                     on 'pve-patchpilot host --setup-kernel-trial --yes' >"$NT_OUT/setup-kernel-trial.log" 2>&1 \
                         || { result kernel-trial "FAILED: setup (log: $NT_OUT/setup-kernel-trial.log)"; rc=1; continue; }
                     host_test kernel-trial "pve-patchpilot host --test-kernel-trial" /var/lib/pve-patchpilot/kernel-test-report.txt || rc=1
@@ -656,6 +661,7 @@ EOS
             byhand)
                 # HOST_REBOOT=0 with the kernel trial set up: on the older kernel, as its saved default, a host run must make
                 # the newest kernel the default, so that a plain reboot boots it
+                trial_ok || { result byhand "skipped: no kernel trial on this layout"; continue; }
                 [ "$(on 'ls /boot/vmlinuz-*-pve | wc -l')" -ge 2 ] || { result byhand "skipped: only one kernel installed"; continue; }
                 snap pre-byhand "before byhand"
                 if ! on 'bash -s' >"$NT_OUT/byhand-setup.log" 2>&1 <<'EOS'; then result byhand "FAILED: setup (log: $NT_OUT/byhand-setup.log)"; rc=1; continue; fi

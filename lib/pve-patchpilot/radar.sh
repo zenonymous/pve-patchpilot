@@ -78,7 +78,7 @@ radar_sev_counts() { # severities, one per line -> "2 critical, 4 high, ..." (mo
 }
 radar_severe() { # REPO VERSION -> rc 0 if a high/critical advisory affects VERSION (no notices; for the pin fast lane)
     local f; f=$(radar_ghsa "$1") || return 1
-    python3 -I "$PP_LIB_DIR/secradar.py" ghsa "$2" <"$f" 2>/dev/null | awk -F'\t' '$2=="high"||$2=="critical"{f=1} END{exit !f}'
+    python3 -I "$PP_LIB_DIR/secradar.py" ghsa "$2" 2>/dev/null <"$f" | awk -F'\t' '$2=="high"||$2=="critical"{f=1} END{exit !f}'
 }
 host_eol_lines() { # the host's own release lines for radar_eol
     local v; v=$(pveversion 2>/dev/null | sed -n 's|^pve-manager/\([0-9]*\)\..*|\1|p')
@@ -91,7 +91,7 @@ radar_app() {
     local id=$1 name=$2 repo=$3 v=$4 label=$5 f rows n top sev ghsa patched cve sum crit=1 comp=""
     f=$(radar_ghsa "$repo") || return 1
     [[ $repo == pi-hole/* ]] && comp=${label##* }   # Pi-hole's advisories name fixes per component (Core/Web/FTL)
-    rows=$(python3 -I "$PP_LIB_DIR/secradar.py" ghsa "$v" ${comp:+"$comp"} <"$f" 2>/dev/null)
+    rows=$(python3 -I "$PP_LIB_DIR/secradar.py" ghsa "$v" ${comp:+"$comp"} 2>/dev/null <"$f")
     [ -n "$rows" ] || return 1
     n=$(grep -c . <<<"$rows")
     top=$(cut -f2 <<<"$rows" | radar_sev_counts)

@@ -119,7 +119,7 @@ process_guest() { # id
     log "== $GL$id $name ($state, mode=$MODE, os=$([ "$OS_UPDATE" = 1 ] && echo full || echo "$OS_UPDATE"))"
 
     if [ "$MODE" = exclude ]; then result "$RK=$id name=$name status=excluded"; return; fi
-    if g_cfg "$id" | grep -qE '^template: 1'; then result "$RK=$id name=$name status=skipped reason=template"; return; fi
+    if g_cfg "$id" | finds '^template: 1'; then result "$RK=$id name=$name status=skipped reason=template"; return; fi
     if [ "$GL" = VM ] && g_cfg "$id" | is_windows; then
         notice "os-windows:$id" "VM$id $name: a Windows VM; pve-patchpilot doesn't update Windows (that's Windows Update's job), so it is skipped. Tag it $TAG_PREFIX-exclude to silence this"
         result "$RK=$id name=$name status=skipped reason=windows"; return; fi

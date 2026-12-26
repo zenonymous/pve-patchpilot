@@ -58,7 +58,7 @@ fi
 
 bad=$(tar -tzf "$W/$NAME.tar.gz" | grep -vE "^$NAME/" | head -n 1 || true)
 [ -z "$bad" ] || die "unexpected path in the archive: $bad"
-tar -tzf "$W/$NAME.tar.gz" | grep -qE '(^|/)\.\.(/|$)' && die "archive contains '..' paths"
+tar -tzf "$W/$NAME.tar.gz" | grep -E '(^|/)\.\.(/|$)' >/dev/null && die "archive contains '..' paths"
 D=${KEEP:-$W/src}
 mkdir -p "$D"
 tar -xzf "$W/$NAME.tar.gz" -C "$D" --no-same-owner

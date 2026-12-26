@@ -85,7 +85,7 @@ net_after() {
 net_guest() {
     local mac id; read -r _ _ _ mac _ <<<"$1"; shift
     [[ $mac == *:* ]] || return 0
-    for id in "$@"; do if g_cfg "$id" | grep -qiF -- "$mac"; then echo "$id"; return 0; fi; done
+    for id in "$@"; do if g_cfg "$id" | finds -iF -- "$mac"; then echo "$id"; return 0; fi; done
 }
 # net_verdict REASON NET_BEFORE -> after a rollback because of the network: does it work again? (for the message)
 net_verdict() {

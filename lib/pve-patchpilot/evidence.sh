@@ -125,7 +125,7 @@ for s in json.load(sys.stdin):
 keep_failed_state() { # id -> snapshot of the broken state (prints its name); prunes to KEEP_FAILED
     local id=$1 name n=2 base vm=() s
     base="$SNAP_PREFIX-failed-$(date +%Y%m%d-%H%M)"; name=$base
-    while failed_snaps "$id" | grep -qx "$name"; do name="$base-$n"; n=$((n + 1)); done
+    while failed_snaps "$id" | finds -x "$name"; do name="$base-$n"; n=$((n + 1)); done
     [ "$(g_kind "$id")" = qemu ] && vm=(--vmstate 0)
     lvm_quiet "$(g_cli "$id")" snapshot "$id" "$name" --description "pve-patchpilot: state after a failed update ($(date -Is))" "${vm[@]}" 9>&- || return 1
     mapfile -t s < <(failed_snaps "$id")
@@ -200,7 +200,7 @@ gui_update() { # id result-line -> write the Notes block and the failed tag (bes
     [ "$NOTES_STATUS" = 1 ] || [ "$TAG_STATUS" = 1 ] || return 0
     st=$(sed -nE 's/.* status=([^ ]+).*/\1/p' <<<"$line")
     case $st in updated|ok|notify-only|rolled-back|failed|rehearsal-failed) ;; *) return 0 ;; esac
-    g_cfg "$id" 2>/dev/null | grep -q '^template: 1' && return 0
+    g_cfg "$id" 2>/dev/null | finds '^template: 1' && return 0
     path="/nodes/$NODE/$(g_kind "$id")/$id/config"
     cfg=$(pvesh get "$path" --output-format json 2>/dev/null) && [ -n "$cfg" ] || return 0
     read -r digest < <(python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("digest",""))' <<<"$cfg")

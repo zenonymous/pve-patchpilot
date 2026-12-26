@@ -123,10 +123,10 @@ cleanup() {
     [ -n "${NTFYPID:-}" ] && kill "$NTFYPID" 2>/dev/null
     if [ "$KEEP" = 1 ]; then info "--keep: leaving guests ${CREATED[*]:-none}, storage $DIRSTORE, $W"; return; fi
     for id in "${CREATED[@]}"; do
-        if pct config "$id" 2>/dev/null | grep -qE '^tags:.*patchpilot-(e2e|inspect)'; then
+        if pct config "$id" 2>/dev/null | grep -E '^tags:.*patchpilot-(e2e|inspect)' >/dev/null; then
             pct unlock "$id" 2>/dev/null; pct stop "$id" >/dev/null 2>&1; pct destroy "$id" --purge >/dev/null 2>&1 &&
                 info "destroyed CT $id"
-        elif qm config "$id" 2>/dev/null | grep -qE '^tags:.*patchpilot-(e2e|rehearsal)'; then
+        elif qm config "$id" 2>/dev/null | grep -E '^tags:.*patchpilot-(e2e|rehearsal)' >/dev/null; then
             qm unlock "$id" 2>/dev/null; qm stop "$id" >/dev/null 2>&1
             qm destroy "$id" --purge --destroy-unreferenced-disks 1 >/dev/null 2>&1 && info "destroyed VM $id"
         fi
@@ -338,8 +338,8 @@ echo "DPkg::Post-Invoke {\"systemctl disable --now pp-e2e-sleep.service pp-e2e.s
     ev=$(field "$RES" evidence)
     ok  "evidence: summary lists what was lost"   "yes" "$(grep -q 'port 8088' "$ev/summary.txt" && echo yes)"
     okm "reason names what is new (moved port)"   "new: port 8089" "$(field "$RES" reason)"
-    ok  "evidence: summary lists what is new"     "yes" "$(grep -A3 '^new since the update' "$ev/summary.txt" | grep -q 'port 8089' && echo yes)"
-    ok  "evidence: guest journal since the update" "yes" "$(grep -A200 -E '^--- journal (since the update began|from the update until)' "$ev/guest.txt" | grep -q 'pp-e2e-sleep' && echo yes)"
+    ok  "evidence: summary lists what is new"     "yes" "$(grep -A3 '^new since the update' "$ev/summary.txt" | grep 'port 8089' >/dev/null && echo yes)"
+    ok  "evidence: guest journal since the update" "yes" "$(grep -A200 -E '^--- journal (since the update began|from the update until)' "$ev/guest.txt" | grep 'pp-e2e-sleep' >/dev/null && echo yes)"
     okm "evidence: package diff recorded"         '^[-+]' "$(head -n 1 "$ev/packages.diff" 2>/dev/null)"
     att=$(ntfy_att)
     ok  "details: what was lost; the logged secret masked" "yes|0" "$(grep -q 'port 8088' "$att" && grep -q 'password=<masked:' "$att" && echo yes)|$(grep -c 'e2e-hunter2-secret' "$att")"

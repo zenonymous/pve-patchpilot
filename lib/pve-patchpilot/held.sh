@@ -119,7 +119,7 @@ cmd_approve() { # ID [--via phone]
                     cmd_quarantine release "$value" ;;
         host-hold)  [ "$via" = phone ] && die "the host hold is released on the command line only"
                     bash "$PP_LIB_DIR/host.sh" --release-hold ;;
-        *)  if approved "$kind" "$g" | grep -qxF -- "$value"; then echo "already approved: $label: $first"
+        *)  if is_approved "$kind" "$g" "$value"; then echo "already approved: $label: $first"
             else
                 { flock -w 10 8; printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$kind" "$g" "$value" "$via" >>"$PP_STATE_DIR/approved.tsv"; } 8>"$PP_STATE_DIR/.held.lock"
                 echo "approved: $label: $first"

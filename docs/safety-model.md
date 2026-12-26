@@ -152,6 +152,9 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   - failed (`HOST_ROLLBACK=1`): the EFI partition is restored, the failed boot's journal is saved to the EFI partition,
     the snapshot is merged back and the host reboots into its pre-update state. Then host updates are **on hold**
     until `pve-patchpilot host --release-hold`; the failed boot's log is kept in `/var/lib/pve-patchpilot/evidence/`.
+    With legacy BIOS there is no EFI partition in use: the journal waits in a 4 MB volume next to the root
+    (`pve/pp-rollback-log`, removed again after that boot). GRUB at the start of the disk stays the updated one; it can
+    load the older modules in `/boot/grub` (compared for GRUB 2.06 to 2.14).
     That reboot starts the kernel from before the update (`grub-reboot`). GRUB runs before the merge and still sees the
     updated `/boot`; by itself it would start the new kernel, whose modules the merge then takes away. Should another
     kernel start anyway, the check after boot finds its modules missing and reboots once more, by then from the old `/boot`.
