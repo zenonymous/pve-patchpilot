@@ -157,6 +157,11 @@ except Exception: print("?")')"
             warn "$u is not enabled: the ${t#*:} run never happens" "systemctl enable --now $u"
         fi
     done
+    if [ "$PRODUCT" = pve ] && [ "${SECOND_CHECK:-1}" = 1 ] && [ "$(systemctl is-active "$UNIT_PREFIX-guests.timer" 2>/dev/null)" = active ]; then
+        u="$UNIT_PREFIX-second-check.timer"   # not enabled by itself: the nightly timer starts it
+        if [ "$(systemctl is-active "$u" 2>/dev/null)" = active ]; then ok "$u running (a second look at updated guests; next: $(systemctl show -p NextElapseUSecRealtime --value "$u" 2>/dev/null))"
+        else warn "$u is not running: updated guests get no second look" "systemctl start $u (after a reboot it starts along with the nightly timer), or SECOND_CHECK=0"; fi
+    fi
     [ "$(systemctl is-enabled "$UNIT_PREFIX-postboot.service" 2>/dev/null)" = enabled ] && ok "post-boot check enabled" ||
         warn "$UNIT_PREFIX-postboot.service not enabled: no verification after a host reboot" "systemctl enable $UNIT_PREFIX-postboot.service"
     for t in $([ "$PRODUCT" = pve ] && echo guests) host; do

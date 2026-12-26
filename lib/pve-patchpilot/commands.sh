@@ -101,6 +101,8 @@ for r in rows:
     if res.get("advisories"): print(f"  {'':<9}-> open security advisories: {res['advisories']}")
     if res.get("eol"): print(f"  {'':<9}-> end of life: {res['eol']}")
     if res.get("secrepo"): print(f"  {'':<9}-> no security fixes: {res['secrepo']}")
+    sc = load(os.path.join(sd, "second", gid, "result.json")) or {}
+    if sc.get("result") == "problem": print(f"  {'':<9}-> second check {hm(sc.get('at'))}: {sc.get('text')}")
 g = load(os.path.join(sd, "last-run-guests.json")) or {}
 if g.get("notices"):
     print("\nNotices (last guests run):")
@@ -215,6 +217,7 @@ cmd_rollback() {
     done < <(rollback_plan "$id" "$kind" "$target" "$run" "$st")
     if [ -n "$POST_UPDATE" ]; then wait_booted "$id" || true; HOOK_OPEN=1; hook_post "$id" quiet; fi
     log "manual rollback done: $GL$id is now $(g_status "$id")"
+    rm -rf "${SECOND_DIR:?}/$id"   # that update is gone: no second look, and what one found is over
     gui_update "$id" "$RK=$id name=$name status=rolled-back reason=\"rolled back by hand to $target\""
     tags=$(g_cfg "$id" | sed -n 's/^tags: //p')
     case ";$tags;" in

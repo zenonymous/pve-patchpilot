@@ -17,7 +17,7 @@ collect_evidence() {
     d="$PP_STATE_DIR/evidence/$id-$(date +%Y%m%d-%H%M%S)"
     mkdir -p "$d" || return 1
     {
-        echo "$GL$id $name -- update failed at $(date -Is)"
+        echo "$GL$id $name -- ${EVIDENCE_OF:-update failed} at $(date -Is)"
         echo "reason: $reason"
         echo "pre-update restore point: ${snap:-none}"
         [ -s "$RUN_DIR/fpdiff.$id" ] && { echo; echo "lost since the update:"; sed 's/^/  - /' "$RUN_DIR/fpdiff.$id"; }

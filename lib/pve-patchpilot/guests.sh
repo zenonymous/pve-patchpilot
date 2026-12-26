@@ -78,6 +78,7 @@ notice() { # key text [urgent] -> deduplicated notify-only item; "urgent" ones a
 . "$PP_LIB_DIR/bisect.sh"
 . "$PP_LIB_DIR/rehearse.sh"
 . "$PP_LIB_DIR/commands.sh"
+. "$PP_LIB_DIR/secondcheck.sh"
 
 # backup_gate ID -> rc 0 if ID has a backup to come back to (BACKUP_GATE_DAYS, BACKUP_GATE_VERIFIED), else rc 1;
 # GATE_MSG says which. The backup list is read once per run; a failure to read it blocks (it can't be shown safe).
@@ -177,6 +178,7 @@ process_guest() { # id
     [ -s "$base" ] && log "  baseline failed units: $(tr '\n' ' ' <"$base")"
     failed_before_notice "$id" "$name" "$base"
     disk_check "$id" "$name"
+    second_before "$id"
     if [ "$FINGERPRINT" = 1 ]; then
         fp_take "$id" "$(g_ip "$id")" >"$RUN_DIR/fp.$id"
         log "  fingerprint: $(fp_summary "$RUN_DIR/fp.$id")"
@@ -414,6 +416,7 @@ main() {
         space)    shift; cmd_space "$@"; exit ;;
         away)     shift; cmd_away "$@"; exit ;;
         links)    shift; cmd_links "$@"; exit ;;
+        second-check) shift; cmd_second_check "$@"; exit ;;
         history)  shift; cmd_history "$@"; exit ;;
         backups)  shift; cmd_backups "$@"; exit ;;
         restore-drill) shift; cmd_drill "$@"; exit ;;
@@ -478,6 +481,7 @@ main() {
         major_pin_remove "$id"
         [ -e "$RUN_DIR/histpending.$id" ] &&
             history_after "$id" "$(grep -E "^(ct|vm)=$id " "$RUN_DIR/results" | tail -n 1 | grep -oE 'status=[a-z-]+' | cut -d= -f2)"
+        second_note "$id"   # (secondcheck.sh)
     done
     not_looked_notice
 

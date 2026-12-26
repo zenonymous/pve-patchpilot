@@ -92,7 +92,8 @@ systemctl enable --now pve-patchpilot-guests.timer pve-patchpilot-guests-stopped
 ```
 
 Running guests are updated nightly at 03:30, stopped guests on the first Saturday of the month, the host on Sundays at
-05:00. The next morning there is one notification with what happened: [what each one means](notifications.md).
+05:00. The next morning there is one notification with what happened: [what each one means](notifications.md). At 09:30 the
+updated guests are looked at once more; you only hear about that if something is wrong.
 
 ## Next
 

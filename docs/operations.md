@@ -4,6 +4,7 @@
 | unit | when | what |
 |---|---|---|
 | `pve-patchpilot-guests.timer` | daily 03:30 (+0-30 min) | running guests: snapshot, update, health check, rollback on failure |
+| `pve-patchpilot-second-check.timer` | daily 09:30 (+0-15 min) | the guests updated since the last time: a [second look](#the-second-check). Runs along with the nightly timer: nothing to enable |
 | `pve-patchpilot-guests-stopped.timer` | first Saturday of the month 02:00 (+0-15 min) | stopped guests: snapshot, start, update, check, stop |
 | `pve-patchpilot-host.timer` | Sunday 05:00 (+0-30 min) | host full-upgrade; reboot only for a new kernel |
 | `pve-patchpilot-postboot.service` | after a reboot pve-patchpilot scheduled | checks kernel, restarts guests, notifies |
@@ -20,6 +21,8 @@ pve-patchpilot guests --guest 102 --guest 103  # several guests now (in the usua
 pve-patchpilot guests --guest 106 --simulate-health-failure   # real update + forced rollback (to test the safety net)
 pve-patchpilot rollback 102 --dry-run          # show the rollback plan
 pve-patchpilot rollback 102                    # roll back (asks you to type the ID)
+pve-patchpilot second-check --dry-run          # look again at the guests updated last night, without a message
+pve-patchpilot second-check --guest 102        # look again at one guest, for example after you repaired it
 pve-patchpilot held                            # everything that waits for you, with an ID each
 pve-patchpilot approve 3f4d9f                  # let it go ahead with the next run
 pve-patchpilot snooze 3f4d9f 14                # no reminders about it for 14 days
@@ -44,6 +47,8 @@ journalctl -t pve-patchpilot-guests | grep -E 'RESULT|SUMMARY|NOTICE'
 ```
 - `/var/lib/pve-patchpilot/last-run-{guests,stopped-guests,host}.json`: the last full run of each kind.
 - `/var/lib/pve-patchpilot/guests/<id>.json`: the last result per guest.
+- `/var/lib/pve-patchpilot/second/<id>/`: how the guest was before and after its last update, for the second check;
+  `result.json`: what that found.
 - `/var/lib/pve-patchpilot/notified.tsv`: when each notify-only item (release upgrade, major version, pool warning) was last sent;
   they repeat at most every `NOTIFY_REPEAT_DAYS`.
 
@@ -463,6 +468,27 @@ naming exactly the findings listed. Read the lines (the notice names the files;
 it. The token stays valid while the cooldown commit
 moves on, until a new finding turns up (then you get a new notice with a new token). A diff GitHub doesn't send (too
 large, or 300+ files) is never passed unread: it holds, like a finding.
+
+## The second check
+The health check runs right after an update. Some problems need hours to show. So at 09:30 each guest that was updated
+and left running is looked at once more (`pve-patchpilot-second-check.timer`). It finds:
+
+- what the health check finds, only later: a port, service, container or web page that is gone, a newly failed unit, one of
+  your `CHECKS` or `CANARIES`;
+- a service or container that **keeps crashing**: restarted by itself 3 times or more since the update, and more often
+  than with the old version. Between two crashes it looks healthy;
+- **memory**: processes killed because it ran out; nearly full (90 %) in a guest that stayed below 80 % before; or higher
+  every hour since the update and full within a day at that rate;
+- **disks**: over `GUEST_DISK_WARN_PCT` since the update, or full within a day at the rate since then;
+- a guest that is no longer running although nobody stopped it, or in which commands no longer finish.
+
+It only looks, it never rolls back: by then the guest holds hours of new data. The message says what is wrong, and gives
+the command to go back and what that loses. `status` shows the problem until the guest's next update, or until
+`second-check --guest ID` finds it fine. A guest you rolled back, restored or stopped in the meantime is left alone.
+
+Another time: `systemctl edit pve-patchpilot-second-check.timer`. Off: `SECOND_CHECK=0`, for all guests or one.
+Updates less than 2 hours old wait for the next day. VMs: memory growth is not judged, because the host can't tell a VM's
+file cache from memory in use.
 
 ## When an update failed
 - If it was a single OS package (apt/dnf), the run usually fixed itself: the result is `updated` with `held=<package>=<version>`

@@ -124,6 +124,7 @@ POOL_FORECAST_DAYS=21       # notice when a thin pool is on course to hit THIN_M
 SNAP_BUDGET_GB=0            # >0: per guest, older update snapshots may hold at most this many GiB alone (oldest dropped first)
 LINK_CHECK=1                # notice when a config reference to a LAN address stops answering (pve-patchpilot links)
 LINK_IGNORE=""              # file globs or host[:port] the link check leaves out, e.g. "/home/*/backup*.yml 10.0.0.9"
+SECOND_CHECK=1              # look at updated guests once more, hours later (09:30): crash loops, memory, disks; only reports. 0 = off
 GUEST_DISK_WARN_PCT=90      # notice when a filesystem in a guest is this full (98%+: urgent, sent at once); 0 = off
 FAILED_UNITS_IGNORE=""      # unit globs left out of the "had already failed before the update" notice, e.g. "netplan-*"
 CANARY_MAX_DROP_PCT=5       # data checks (CANARIES in guests.d): a count that drops more than this during an update -> rollback

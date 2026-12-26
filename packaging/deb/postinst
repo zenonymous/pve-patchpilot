@@ -28,7 +28,11 @@ if [ "$1" = configure ]; then
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true
         systemctl enable pve-patchpilot-postboot.service >/dev/null 2>&1 || true   # acts only after its own reboots
-        # an upgrade: timers that were enabled keep running the new version (nothing to restart: oneshot services)
+        # an upgrade: timers that were enabled keep running the new version (nothing to restart: oneshot services). The
+        # second check's timer runs along with the nightly one, which starts it at boot; here it may be new
+        if systemctl is-active --quiet pve-patchpilot-guests.timer; then
+            systemctl start pve-patchpilot-second-check.timer >/dev/null 2>&1 || true
+        fi
     fi
     if [ -z "$2" ]; then
         if command -v pveversion >/dev/null 2>&1; then
