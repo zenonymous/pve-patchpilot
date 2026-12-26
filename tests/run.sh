@@ -1446,6 +1446,28 @@ eq "grub next boot: unknown kernel -> rc 1, nothing chosen" "1|" "$(gnb 9.9.9-pv
 eq "grub next boot: not taken over -> rc 1" "1|" "$(gnb 7.0.14-3-pve no)"
 eq "grub next boot: no grub.cfg -> rc 1" "1" "$(PP_GRUB_DIR=$GD/none grub_next_boot 7.0.14-3-pve 2>&1; echo $?)"
 rm -rf "$GD"; unset -f gnb
+# GRUB's default with the kernel trial set up: a kernel pinned by the admin comes first. Read as grub-mkconfig does it
+KTD=$(mktemp -d); eval "$(hfn kt_dropin_fix)"
+KT_DROPIN=$KTD/pve-patchpilot.cfg KT_PIN=$KTD/proxmox-kernel-pin.cfg; eval "$(grep '^KT_SAVED=' "$LIB/host.sh")"
+ktd() { # COMMAND... -> what it logs, "update-grub" if it ran that, then "GRUB_DEFAULT|GRUB_CMDLINE_LINUX_DEFAULT"
+    ( log() { echo "LOG ${1%% now*}"; }; update-grub() { echo update-grub >"$KTD/ran"; }; "$@"
+      cat "$KTD/ran" 2>/dev/null; rm -f "$KTD/ran"
+      sh -ec 'GRUB_DEFAULT=0; for x in "$1"/*.cfg; do [ -e "$x" ] && . "$x"; done; echo "$GRUB_DEFAULT|$GRUB_CMDLINE_LINUX_DEFAULT"' _ "$KTD" ) | paste -sd' '; }
+kt_pin() { echo 'GRUB_DEFAULT="gnulinux-advanced-5b49>gnulinux-7.0.14-3-pve-advanced-5b49"' >"$KT_PIN"; }
+kt_old() { printf '%s\n' '# managed by pve-patchpilot (kernel trial)' 'GRUB_DEFAULT=saved' 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT panic=30"' >"$KT_DROPIN"; }
+eq "kernel trial, GRUB: no setup -> no file, nothing done" "0|" "$(ktd kt_dropin_fix)"
+eval "$(awk '/# managed by pve-patchpilot \(kernel trial\)/ { p = 1 } p { print } p && /KT_DROPIN"$/ { exit }' "$LIB/host.sh")"   # what the setup writes
+eq "kernel trial, GRUB: the setup boots the saved kernel" "saved| panic=30" "$(ktd kt_dropin_fix)"
+kt_pin; eq "kernel trial, GRUB: a pinned kernel comes first" "gnulinux-advanced-5b49>gnulinux-7.0.14-3-pve-advanced-5b49| panic=30" "$(ktd kt_dropin_fix)"
+kt_old; eq "kernel trial, GRUB: the file of 0.2.0 overruled the pin" "saved| panic=30" "$(ktd true)"
+eq "kernel trial, GRUB: ... until the next host run" \
+   "LOG GRUB boots the kernel pinned with proxmox-boot-tool update-grub gnulinux-advanced-5b49>gnulinux-7.0.14-3-pve-advanced-5b49| panic=30" \
+   "$(ktd kt_dropin_fix)"
+rm -f "$KT_PIN"; eq "kernel trial, GRUB: unpinned -> the saved kernel again" "saved| panic=30" "$(ktd kt_dropin_fix)"
+kt_old; echo 'GRUB_TIMEOUT=9' >>"$KT_DROPIN"
+eq "kernel trial, GRUB: the file of 0.2.0 without a pin: no update-grub, own lines stay" "saved| panic=30|GRUB_TIMEOUT=9" \
+   "$(ktd kt_dropin_fix)|$(tail -n 1 "$KT_DROPIN")"
+rm -rf "$KTD"; unset -f ktd kt_pin kt_old kt_dropin_fix; unset KTD KT_DROPIN KT_PIN KT_SAVED
 eq "trial cmdline" 'root=/dev/mapper/pve-root ro quiet panic=30 initrd=\EFI\pp-trial\initrd.img' "$(echo 'BOOT_IMAGE=/boot/vmlinuz-7.0.14-31-pve root=/dev/mapper/pve-root ro quiet' | trial_cmdline)"
 eq "trial cmdline keeps an existing panic=" 'root=/dev/x ro panic=10 initrd=\EFI\pp-trial\initrd.img' "$(echo 'BOOT_IMAGE=/x root=/dev/x ro panic=10 initrd=/old' | trial_cmdline)"
 
