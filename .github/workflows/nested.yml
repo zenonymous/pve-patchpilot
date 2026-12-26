@@ -9,8 +9,8 @@ on:
   workflow_dispatch:
     inputs:
       layouts:
-        description: "host layouts to test (JSON list: zfs, zfs-mirror, zfs-bios, ext4, xfs; Backup Server: pbs, pbs-zfs; Mail Gateway: pmg)"
-        default: '["zfs", "zfs-mirror", "zfs-bios", "ext4", "pbs", "pmg"]'
+        description: "host layouts to test (JSON list: zfs, zfs-mirror, zfs-bios, ext4, ext4-bios, xfs; Backup Server: pbs, pbs-zfs; Mail Gateway: pmg)"
+        default: '["zfs", "zfs-mirror", "zfs-bios", "ext4", "ext4-bios", "pbs", "pmg"]'
       suites:
         description: "suites (unit host hostrun hostupdate enc byhand e2e:SCENARIOS; guest suites are skipped on pbs/pmg)"
         default: "unit host hostrun hostupdate enc byhand e2e:debian,bisect,sources,rehearse,alpine,vm,qcow2,podman,quadlet,pbs"
@@ -29,10 +29,11 @@ jobs:
       fail-fast: false
       max-parallel: 1             # one test VM at a time
       matrix:
-        layout: ${{ fromJSON(github.event.inputs.layouts || '["zfs", "zfs-mirror", "zfs-bios", "ext4", "pbs", "pmg"]') }}
+        layout: ${{ fromJSON(github.event.inputs.layouts || '["zfs", "zfs-mirror", "zfs-bios", "ext4", "ext4-bios", "pbs", "pmg"]') }}
     env:
       NT_OUT: ${{ github.workspace }}/../../nested-out/${{ github.run_id }}-${{ matrix.layout }}
-      SUITES: ${{ github.event.inputs.suites || 'unit host hostrun hostupdate enc byhand e2e:debian,bisect,sources,rehearse,alpine,vm,qcow2,podman,quadlet,pbs' }}
+      # (ext4-bios, weekly: the host only; its guests would be the same as on ext4)
+      SUITES: ${{ github.event.inputs.suites || matrix.layout == 'ext4-bios' && 'unit host hostrun hostupdate' || 'unit host hostrun hostupdate enc byhand e2e:debian,bisect,sources,rehearse,alpine,vm,qcow2,podman,quadlet,pbs' }}
     steps:
       - name: Wait for the internet connection    # the checkout below gives up after a minute
         run: |

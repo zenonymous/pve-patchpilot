@@ -146,6 +146,9 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   - failed (`HOST_ROLLBACK=1`): the EFI partition is restored, the failed boot's journal is saved to the EFI partition,
     the snapshot is merged back and the host reboots into its pre-update state. Then host updates are **on hold**
     until `pve-patchpilot host --release-hold`; the failed boot's log is kept in `/var/lib/pve-patchpilot/evidence/`.
+    With legacy BIOS there is no EFI partition in use: the journal waits in a 4 MB volume next to the root
+    (`pve/pp-rollback-log`, removed again after that boot). GRUB at the start of the disk stays the updated one; it can
+    load the older modules in `/boot/grub` (compared for GRUB 2.06 to 2.14).
     That reboot starts the kernel from before the update (`grub-reboot`). GRUB runs before the merge and still sees the
     updated `/boot`; by itself it would start the new kernel, whose modules the merge then takes away. Should another
     kernel start anyway, the check after boot finds its modules missing and reboots once more, by then from the old `/boot`.
@@ -179,8 +182,9 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
     the entry is a marked block in `grub/custom.cfg` on every EFI partition (grub.cfg sources it; `proxmox-boot-tool
     refresh` leaves it alone) and `next_entry` in `grub/grubenv` there selects it; GRUB clears `next_entry` before it
     starts the kernel, so the next boot after that is a normal one. The kernel options are the pre-update kernel's own
-    from `grub.cfg` (`/etc/default/grub`), with `root=ZFS=...@pve-patchpilot-pre-update rollback=on`. Verified on a
-    nested PVE 9.3.1 VM (SeaBIOS, ZFS RAID0, 2026-12-22): `--test-root-snapshot all` ALL PASSED.
+    from `grub.cfg` (`/etc/default/grub`), with `root=ZFS=...@pve-patchpilot-pre-update rollback=on`. Verified on
+    nested PVE 9.3.1 VMs with SeaBIOS (ZFS RAID0, 2026-12-22; ZFS mirror with two EFI partitions, 2026-12-26):
+    `--test-root-snapshot all` ALL PASSED.
   - Not done (no snapshot, logged; the upgrade still runs with the post-boot check): Secure Boot on (GRUB under
     `proxmox-boot-tool` with UEFI), an encrypted root dataset, child datasets under the root dataset, a separate
     `/boot`, `/usr`, `/etc` or `/var`, EFI partitions without room for one more kernel + initrd.
@@ -211,8 +215,8 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
   system. The trial entry is a block in `grub/custom.cfg` on every EFI partition: `proxmox-boot-tool`'s copy of the
   new kernel with its own options from `grub.cfg` plus `panic=30`; `next_entry` in `grub/grubenv` boots it once
   (GRUB clears it first). The previous kernel stays the default through a `proxmox-boot-tool kernel pin`, as above.
-  Verified with `--test-kernel-trial` on a nested PVE 9.3.1 VM (SeaBIOS, ZFS RAID0, 2026-12-22): ALL PASSED,
-  including the broken trial. GRUB under `proxmox-boot-tool` with UEFI (Secure Boot): refused by
+  Verified with `--test-kernel-trial` on nested PVE 9.3.1 VMs with SeaBIOS (ZFS RAID0, 2026-12-22; ZFS mirror,
+  2026-12-26): ALL PASSED, including the broken trial. GRUB under `proxmox-boot-tool` with UEFI (Secure Boot): refused by
   `--setup-kernel-trial`.
   Undo: `pve-patchpilot host --remove-kernel-trial`. Try it: `pve-patchpilot host --check-root-snapshot` (no
   reboot), `--test-root-snapshot all` (3 reboots, unattended, reports the result).

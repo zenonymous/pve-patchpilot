@@ -7,7 +7,7 @@
 #   nofetch  pp-probe's file is missing on its server: nothing installed, no hold, no root snapshot left, no reboot
 #   halfway  pp-probe's install script fails: on hold, root snapshot kept, no reboot; then back by hand (--rollback-root)
 #   broken   pp-probe breaks a main service from the next boot on: the check after boot rolls the host back
-#   trial    the same with the kernel trial set up
+#   trial    the same with the kernel trial set up (skipped where there is none: ext4-bios)
 #   good     everything newest, the new kernel through its trial boot, and still there after one more reboot. After the boot
 #            some things are slow or broken, none of them a reason to roll back: the main service takes two minutes to
 #            start, CT 101 can't start for six, pp-late.service fails (it did at the previous boot too), and so does
@@ -74,6 +74,7 @@ echo "kernel $k, modules $([ -d "/lib/modules/$k/kernel" ] && echo there || echo
 echo "service $s $(systemctl is-active "$s")"
 echo "failed units: $(systemctl --failed --plain --no-legend | awk '{print $1}' | paste -sd' ')"
 if command -v pct >/dev/null; then pct list | awk 'NR > 1 {print "CT" $1, $2}'; fi
+lvs --noheadings -o vg_name,lv_name 2>/dev/null | awk '{print "volume " $1 "/" $2}' | sort
 echo "kernels in /boot: $(ls /boot | sed -n 's/^vmlinuz-//p' | sort -V | paste -sd' ')"
 echo "module folders: $(ls /lib/modules | sort -V | paste -sd' ')"
 proxmox-boot-tool status 2>/dev/null | grep -i 'configured with'
@@ -116,7 +117,9 @@ hu_part() { # PART -> rc 0 and what was seen; rc 1 and what was wrong
     if ! on "bash -s $p" >"$f-before.txt" 2>"$f-prepare.log" <<'EOS'; then echo "could not prepare it (log: $f-prepare.log)"; return 1; fi
 exec 3>&1 1>&2; set -ex
 timeout 600 systemctl is-system-running --wait || true   # booted a moment ago: some services may still be starting
-case $1 in trial|good) [ -r /var/lib/pve-patchpilot/kernel-trial.conf ] || pve-patchpilot host --setup-kernel-trial --yes ;; esac
+if [ -d /sys/firmware/efi ] || [ -s /etc/kernel/proxmox-boot-uuids ]; then   # (as trial_ok)
+    case $1 in trial|good) [ -r /var/lib/pve-patchpilot/kernel-trial.conf ] || pve-patchpilot host --setup-kernel-trial --yes ;; esac
+fi
 case $1 in nofetch) pp-offer 2; rm /opt/pp-repo/*.deb ;; halfway) pp-offer 2 halfway ;; trial) pp-offer 3 broken ;; good) pp-offer 4 ;; *) pp-offer 3 "$1" ;; esac
 if command -v pct >/dev/null; then for id in 100 101; do pct status $id | grep -q running || pct start $id; done; fi
 if [ "$1" = good ]; then
@@ -172,7 +175,8 @@ EOS
     on 'tail -n 6 /var/lib/vz/pp-notify.log' >"$f-notify.txt" || true
     hold=$(on 'cat /var/lib/pve-patchpilot/host-hold 2>/dev/null') || hold=""
     if [ "$p" = good ]; then
-        [[ $line == *"POSTBOOT ok"*"kernel $new passed its trial boot and is now the default"* ]] || bad+=("check after boot: $line")
+        w="kernel $new passed its trial boot and is now the default"; trial_ok || w=""
+        [[ $line == *"POSTBOOT ok"*"$w"* ]] || bad+=("check after boot: $line")
         grep -q "SUMMARY .*: $n package(s) upgraded, rebooting" "$f-journal.txt" || bad+=("the summary does not say $n packages")
         for w in "kernel $new, modules there" "service $svc active" "failed units: pp-job.service pp-late.service"; do grep -qxF "$w" "$f-after.txt" || bad+=("not found: $w"); done
         diff <(grep '^CT' "$f-before.txt") <(grep '^CT' "$f-after.txt") >/dev/null || bad+=("not the same guests running")   # (none on pbs/pmg)
@@ -202,6 +206,7 @@ hostupdate() { # hostupdate[:PART,PART...] -> results; rc 1 if anything failed
     local p out rc=0 list=${1#hostupdate}; local -a parts; list=${list#:}; IFS=, read -r -a parts <<<"${list:-$HU_ALL}"
     hu_setup >"$NT_OUT/hu-setup.log" 2>&1 || { result hostupdate "FAILED: setup (log: $NT_OUT/hu-setup.log)"; rollback prepared; return 1; }
     for p in "${parts[@]}"; do
+        if [ "$p" = trial ] && ! trial_ok; then result "hostupdate $p" "skipped: no kernel trial on this layout"; continue; fi
         if out=$(hu_part "$p"); then result "hostupdate $p" "passed ($out)"
         else result "hostupdate $p" "FAILED: $out"; rc=1; rollback pre-hostupdate; fi
     done

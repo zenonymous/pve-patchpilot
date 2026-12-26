@@ -16,7 +16,7 @@ cfg_disk_gb() {
 }
 snapshot_names() { # id -> names of all snapshots of the guest (from its config file)
     local dir=lxc; [ "$(g_kind "$1")" = qemu ] && dir=qemu-server
-    conf_snapshots <"$PP_PVE_DIR/$dir/$1.conf" 2>/dev/null | python3 -I -c 'import json,sys
+    conf_snapshots 2>/dev/null <"$PP_PVE_DIR/$dir/$1.conf" | python3 -I -c 'import json,sys
 for s in json.load(sys.stdin): print(s["name"])' 2>/dev/null
 }
 # vzdump_filter ID < storage content JSON -> our backup volids for ID, oldest first   (pure, unit-tested)
