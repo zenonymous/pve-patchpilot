@@ -13,6 +13,9 @@
 #            start, CT 101 can't start for six, pp-late.service fails (it did at the previous boot too), and so does
 #            pp-job.service, which never did before, but is a job with a timer
 #   again    (only when named; LVM) like broken, but GRUB can't be told to start the old kernel: a second reboot must do
+#   selfback, self   (only when named; before a release) the host run also upgrades pve-patchpilot itself, from the published
+#            package to this checkout's: its own files are replaced while it runs, and the new version does the check after
+#            boot. selfback: that check fails, the new version rolls back, and the old one finds itself in the old root
 # After a rollback the host must be exactly what it was: kernel, modules, /boot, every package, services and guests.
 # Logs: NT_OUT/hu-PART-*.
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -116,11 +119,26 @@ hu_part() { # PART -> rc 0 and what was seen; rc 1 and what was wrong
     local p=$1 f=$NT_OUT/hu-$1 b n new svc line hold w bad=()
     if ! on "bash -s $p" >"$f-before.txt" 2>"$f-prepare.log" <<'EOS'; then echo "could not prepare it (log: $f-prepare.log)"; return 1; fi
 exec 3>&1 1>&2; set -ex
+old_release() { # the published package takes the place of this checkout; a local repository has this checkout's as its update
+    [ ! -e /opt/pp-self/Packages ] || return 0
+    cd /root/pve-patchpilot; ./install.sh --uninstall; mkdir /root/pp-keep; mv /etc/pve-patchpilot /root/pp-keep/etc; mv /var/lib/pve-patchpilot /root/pp-keep/lib
+    u=https://zenonymous.github.io/pve-patchpilot/apt k=/usr/share/keyrings/pve-patchpilot.gpg
+    pp-again curl -fsSL "$u/pve-patchpilot.gpg" -o $k
+    printf 'Types: deb\nURIs: %s\nSuites: stable\nComponents: main\nSigned-By: %s\n' "$u" "$k" >/etc/apt/sources.list.d/pve-patchpilot.sources
+    pp-again apt-get -q -o APT::Update::Error-Mode=any update; pp-again apt-get -q -y install pve-patchpilot
+    c=/etc/pve-patchpilot/pve-patchpilot.conf; sed -i 's|^WEBHOOK_URL=.*|WEBHOOK_URL="http://127.0.0.1:8099/"|; s|^NOTIFY_BACKENDS=.*|NOTIFY_BACKENDS=webhook|' $c
+    grep -q '^WEBHOOK_URL="http://127' $c; grep -q '^NOTIFY_BACKENDS=webhook' $c; pve-patchpilot check-config; pve-patchpilot version >/root/pp-old-version
+    tools/release.sh 99.0.0-test --from-index --out /root/pp-dist --skip-checks; tools/build-deb.sh 99.0.0-test --dist /root/pp-dist
+    mkdir -p /opt/pp-self; cd /opt/pp-self; cp /root/pp-dist/pve-patchpilot_99.0.0~test_all.deb .
+    for f in *.deb; do dpkg-deb -f "$f"; echo "Filename: ./$f"; echo "Size: $(stat -c %s "$f")"; echo "SHA256: $(sha256sum "$f" | cut -d" " -f1)"; done >Packages
+    echo "deb [trusted=yes] file:/opt/pp-self ./" >/etc/apt/sources.list.d/pp-self.list; cd /
+}
 timeout 600 systemctl is-system-running --wait || true   # booted a moment ago: some services may still be starting
 if [ -d /sys/firmware/efi ] || [ -s /etc/kernel/proxmox-boot-uuids ]; then   # (as trial_ok)
     case $1 in trial|good) [ -r /var/lib/pve-patchpilot/kernel-trial.conf ] || pve-patchpilot host --setup-kernel-trial --yes ;; esac
 fi
-case $1 in nofetch) pp-offer 2; rm /opt/pp-repo/*.deb ;; halfway) pp-offer 2 halfway ;; trial) pp-offer 3 broken ;; good) pp-offer 4 ;; *) pp-offer 3 "$1" ;; esac
+case $1 in self*) old_release ;; esac
+case $1 in nofetch) pp-offer 2; rm /opt/pp-repo/*.deb ;; halfway) pp-offer 2 halfway ;; trial|selfback) pp-offer 3 broken ;; good|self) pp-offer 4 ;; *) pp-offer 3 "$1" ;; esac
 if command -v pct >/dev/null; then for id in 100 101; do pct status $id | grep -q running || pct start $id; done; fi
 if [ "$1" = good ]; then
     systemctl reset-failed pp-late.service   # fixed by hand since the boot
@@ -139,6 +157,7 @@ if [ "$1" = good ]; then
 fi
 apt-get -qq update; apt-get -s full-upgrade | awk '/^Inst / {print $2}' >/root/pp-pending
 grep -qx pp-probe /root/pp-pending; grep -q "^proxmox-kernel-$(cat /root/pp-new-kernel)" /root/pp-pending
+[[ $1 != self* ]] || grep -qx pve-patchpilot /root/pp-pending
 pp-state >&3
 EOS
     n=$(on 'wc -l </root/pp-pending'); new=$(on 'cat /root/pp-new-kernel'); svc=$(on 'cat /root/pp-service'); b=$(on 'cat /proc/sys/kernel/random/boot_id')
@@ -187,6 +206,15 @@ EOS
         ! grep -q '^CT' "$f-before.txt" || grep -q 'could not start 101 yet; trying again' "$f-journal.txt" || bad+=("CT 101 started at once: that check tested nothing")
         plain_reboot || bad+=("no ssh after one more reboot"); w=$(on 'uname -r') || w="no answer"; [ "$w" = "$new" ] || bad+=("one more reboot ran $w")
         line="$n packages, kernel $new"
+    elif [ "$p" = self ]; then
+        [[ $line == *"POSTBOOT ok"* ]] || bad+=("check after boot: $line")
+        grep -q "SUMMARY .*: $n package(s) upgraded, rebooting" "$f-journal.txt" || bad+=("the summary does not say $n packages")
+        # sent by the old version after its files had been replaced, then by the new one
+        for w in 'package(s) upgraded, rebooting' 'reboot OK'; do grep -qF "$w" "$f-notify.txt" || bad+=("no message: $w"); done
+        for w in "kernel $new, modules there" "service $svc active" "$(grep '^failed units:' "$f-before.txt")"; do grep -qxF "$w" "$f-after.txt" || bad+=("not found: $w"); done
+        w=$(on 'pve-patchpilot version') || true; [ "$w" = "pve-patchpilot 99.0.0-test" ] || bad+=("runs $w")
+        [ -z "$hold" ] || bad+=("on hold: $hold")
+        line="$n packages, kernel $new, and $(on 'cat /root/pp-old-version') upgraded itself"
     else
         diff "$f-before.txt" "$f-after.txt" >"$f-diff.txt" || bad+=("$(grep -c '^[<>]' "$f-diff.txt") lines differ from before, first: $(grep -m 1 '^>' "$f-diff.txt")")
         grep -q 'rolled back to the pre-update state' "$f-notify.txt" || bad+=("no message about the rollback")
@@ -198,15 +226,20 @@ EOS
         fi
         on 'pve-patchpilot host --release-hold && pve-patchpilot host --check-root-snapshot' >"$f-release.log" 2>&1 || bad+=("no new root snapshot possible")
         line="$n packages with kernel $new gone again, all as before on $(sed -n '1s/^kernel \([^,]*\).*/\1/p' "$f-after.txt")"
+        [ "$p" != selfback ] || line+=", $(on 'pve-patchpilot version') too"
     fi
     [ ${#bad[@]} = 0 ] && { echo "$line"; return 0; }
     hu_autopsy "$f-autopsy.txt" || true; (IFS=';'; echo "${bad[*]} (logs: $f-*)"); return 1
 }
 hostupdate() { # hostupdate[:PART,PART...] -> results; rc 1 if anything failed
-    local p out rc=0 list=${1#hostupdate}; local -a parts; list=${list#:}; IFS=, read -r -a parts <<<"${list:-$HU_ALL}"
+    local p was="" out rc=0 list=${1#hostupdate}; local -a parts; list=${list#:}; IFS=, read -r -a parts <<<"${list:-$HU_ALL}"
     hu_setup >"$NT_OUT/hu-setup.log" 2>&1 || { result hostupdate "FAILED: setup (log: $NT_OUT/hu-setup.log)"; rollback prepared; return 1; }
     for p in "${parts[@]}"; do
         if [ "$p" = trial ] && ! trial_ok; then result "hostupdate $p" "skipped: no kernel trial on this layout"; continue; fi
+        if [[ $p == self* ]] && [ "$(prod_on)" != pve ]; then result "hostupdate $p" "skipped: no published package for this host yet (0.3.0 is the first)"; continue; fi
+        # the self parts bring their own installation: they start from the snapshot, and so does a part after them
+        if [ -n "$was" ] && [[ $was$p == *self* ]]; then rollback pre-hostupdate; fi
+        was=$p
         if out=$(hu_part "$p"); then result "hostupdate $p" "passed ($out)"
         else result "hostupdate $p" "FAILED: $out"; rc=1; rollback pre-hostupdate; fi
     done

@@ -28,7 +28,9 @@ if [ "$1" = configure ]; then
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true
         systemctl enable pve-patchpilot-postboot.service >/dev/null 2>&1 || true   # acts only after its own reboots
-        # an upgrade: timers that were enabled keep running the new version (nothing to restart: oneshot services)
+        # an upgrade: timers that were enabled keep running the new version (nothing to restart: oneshot services). Only the
+        # listener for the approve buttons stays running: if it does, it goes on with the new version
+        [ -z "$2" ] || systemctl try-restart pve-patchpilot-listen.service >/dev/null 2>&1 || true
     fi
     if [ -z "$2" ]; then
         if command -v pveversion >/dev/null 2>&1; then
