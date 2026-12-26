@@ -1544,6 +1544,28 @@ eq "grub next boot: unknown kernel -> rc 1, nothing chosen" "1|" "$(gnb 9.9.9-pv
 eq "grub next boot: not taken over -> rc 1" "1|" "$(gnb 7.0.14-3-pve no)"
 eq "grub next boot: no grub.cfg -> rc 1" "1" "$(PP_GRUB_DIR=$GD/none grub_next_boot 7.0.14-3-pve 2>&1; echo $?)"
 rm -rf "$GD"; unset -f gnb
+# GRUB's default with the kernel trial set up: a kernel pinned by the admin comes first. Read as grub-mkconfig does it
+KTD=$(mktemp -d); eval "$(hfn kt_dropin_fix)"
+KT_DROPIN=$KTD/pve-patchpilot.cfg KT_PIN=$KTD/proxmox-kernel-pin.cfg; eval "$(grep '^KT_SAVED=' "$LIB/host.sh")"
+ktd() { # COMMAND... -> what it logs, "update-grub" if it ran that, then "GRUB_DEFAULT|GRUB_CMDLINE_LINUX_DEFAULT"
+    ( log() { echo "LOG ${1%% now*}"; }; update-grub() { echo update-grub >"$KTD/ran"; }; "$@"
+      cat "$KTD/ran" 2>/dev/null; rm -f "$KTD/ran"
+      sh -ec 'GRUB_DEFAULT=0; for x in "$1"/*.cfg; do [ -e "$x" ] && . "$x"; done; echo "$GRUB_DEFAULT|$GRUB_CMDLINE_LINUX_DEFAULT"' _ "$KTD" ) | paste -sd' '; }
+kt_pin() { echo 'GRUB_DEFAULT="gnulinux-advanced-5b49>gnulinux-7.0.14-3-pve-advanced-5b49"' >"$KT_PIN"; }
+kt_old() { printf '%s\n' '# managed by pve-patchpilot (kernel trial)' 'GRUB_DEFAULT=saved' 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT panic=30"' >"$KT_DROPIN"; }
+eq "kernel trial, GRUB: no setup -> no file, nothing done" "0|" "$(ktd kt_dropin_fix)"
+eval "$(awk '/# managed by pve-patchpilot \(kernel trial\)/ { p = 1 } p { print } p && /KT_DROPIN"$/ { exit }' "$LIB/host.sh")"   # what the setup writes
+eq "kernel trial, GRUB: the setup boots the saved kernel" "saved| panic=30" "$(ktd kt_dropin_fix)"
+kt_pin; eq "kernel trial, GRUB: a pinned kernel comes first" "gnulinux-advanced-5b49>gnulinux-7.0.14-3-pve-advanced-5b49| panic=30" "$(ktd kt_dropin_fix)"
+kt_old; eq "kernel trial, GRUB: the file of 0.2.0 overruled the pin" "saved| panic=30" "$(ktd true)"
+eq "kernel trial, GRUB: ... until the next host run" \
+   "LOG GRUB boots the kernel pinned with proxmox-boot-tool update-grub gnulinux-advanced-5b49>gnulinux-7.0.14-3-pve-advanced-5b49| panic=30" \
+   "$(ktd kt_dropin_fix)"
+rm -f "$KT_PIN"; eq "kernel trial, GRUB: unpinned -> the saved kernel again" "saved| panic=30" "$(ktd kt_dropin_fix)"
+kt_old; echo 'GRUB_TIMEOUT=9' >>"$KT_DROPIN"
+eq "kernel trial, GRUB: the file of 0.2.0 without a pin: no update-grub, own lines stay" "saved| panic=30|GRUB_TIMEOUT=9" \
+   "$(ktd kt_dropin_fix)|$(tail -n 1 "$KT_DROPIN")"
+rm -rf "$KTD"; unset -f ktd kt_pin kt_old kt_dropin_fix; unset KTD KT_DROPIN KT_PIN KT_SAVED
 eq "trial cmdline" 'root=/dev/mapper/pve-root ro quiet panic=30 initrd=\EFI\pp-trial\initrd.img' "$(echo 'BOOT_IMAGE=/boot/vmlinuz-7.0.14-31-pve root=/dev/mapper/pve-root ro quiet' | trial_cmdline)"
 eq "trial cmdline keeps an existing panic=" 'root=/dev/x ro panic=10 initrd=\EFI\pp-trial\initrd.img' "$(echo 'BOOT_IMAGE=/x root=/dev/x ro panic=10 initrd=/old' | trial_cmdline)"
 
@@ -1802,6 +1824,24 @@ dg_cfg='net0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:0A,ip=manual,type=vet
 printf 'CT102\t192.168.10.134\t%s\t%s\t192.168.10.130\tBC:24:11:00:00:0A\n' "$(date +%s)" "$(( $(date +%s) - 86400 ))" >"$DG/addresses.tsv"
 eq "doctor: unknown address mode + recent change -> warning" "!" "$(dg | awk 'NR==1{print $1}')"
 eq "doctor: unknown address mode, no change -> no address line" "1" "$(rm -f "$DG/addresses.tsv"; dg | grep -c .)"
+
+echo "== doctor: space for the root snapshot"
+dsr() { # SETTING "VG LV" DATASET VG-FREE-GB "POOL-FREE POOL-SIZE" [leftover] -> doctor's line, |, its number of warnings
+    local w="$2" z="$3" v="$4" p="$5" left="${6:-}"
+    ( HOST_ROOT_SNAPSHOT=$1; HOST_SNAP_MIN_GB=2; HOST_SNAP_MAX_GB=16; N_OK=0; N_WARN=0; N_BAD=0
+      root_lv() { [ -z "$w" ] || echo "$w"; }; root_zfs() { [ -z "$z" ] || echo "$z"; }; lvs() { [ -n "$left" ]; }
+      vgs() { [ "${!#}" = "${w% *}" ] && echo "  $v"; }; zpool() { [ "${!#}" = "${z%%/*}" ] && echo "$p"; }
+      doctor_snap_room; echo "|$N_WARN" ) 2>&1 | grep -v '^ *fix: ' | sed 's/^ *//' | paste -sd' '; }
+G=1073741824
+eq "doctor: LVM, enough free (any volume group)" "· enough space for the root snapshot before a host update: 16 GB free in volume group pbs |0" "$(dsr 1 'pbs root' '' 16.00 '')"
+eq "doctor: LVM, too little free -> warning" "! no root snapshot before a host update, so no automatic rollback of the host: only 2.99 GB free in volume group pve, it takes 3 |1" "$(dsr 1 'pve root' '' 2.99 '')"
+eq "doctor: LVM, 3 GB is enough (as host_snap_size_gb)" "0" "$(dsr 1 'pve root' '' 3.00 '' | sed 's/.*|//')"
+eq "doctor: LVM, the last update's snapshot takes the space -> no warning" "· root snapshot of the last host update still there (pve/$HOST_SNAP_NAME) |0" "$(dsr 1 'pve root' '' 0.99 '' leftover)"
+eq "doctor: ZFS, enough free" "· enough space for the root snapshot before a host update: 59 GB free in pool rpool |0" "$(dsr 1 '' rpool/ROOT/pve-1 '' "$((59 * G)) $((63 * G))")"
+eq "doctor: ZFS, pool almost full -> warning" "! no root snapshot before a host update, so no automatic rollback of the host: only 5 of 100 GB free in pool rpool, it takes 2 and 10 % of the pool |1" \
+    "$(dsr 1 '' rpool/ROOT/pve-1 '' "$((5 * G)) $((100 * G))")"
+eq "doctor: other root file systems and HOST_ROOT_SNAPSHOT=0 -> said, no warning" "· no root snapshot before a host update, so no automatic rollback of the host: / is neither on an LVM volume nor on ZFS |0 / · no root snapshot before a host update, so no automatic rollback of the host (HOST_ROOT_SNAPSHOT=0) |0" \
+    "$(dsr 1 '' '' '' '') / $(dsr 0 'pve root' '' 16.00 '')"
 
 echo "== doctor --report (categories and counts only)"
 eq "tally: most first, then by name, empty lines skipped" "debian ×2, alpine ×1, ubuntu ×1" "$(printf 'ubuntu\ndebian\n\nalpine\ndebian\n' | tally)"
@@ -2525,6 +2565,12 @@ if [ -r "$HERE/../tools/changelog.py" ]; then
     eq "changelog: ...and removes the files; nothing left to release" "0|1" "$(ls "$CD/changelog.d" | wc -l)|$(CL release 1.0.1 --root "$CD" | grep -c 'nothing to release')"
     printf '**Host**\n- Later.\n' >"$CD/changelog.d/c.md"
     eq "changelog: a version that exists is refused, nothing changes" "1|1|c.md" "$(CL release 1.0.0 --root "$CD" | grep -c 'already has a section 1.0.0')|$(grep -c '^## 1.0.0' "$CD/CHANGELOG.md")|$(ls "$CD/changelog.d")"
+    rm "$CD/changelog.d/c.md"; cp "$CD/CHANGELOG.md" "$CD/kept"
+    printf '# Changelog\n\n## Unreleased\n\n## 1.2.0 (2026-02-03)\n\nWords that\nwrap.\n\n**Host**\n- New: one\n  `long\n  thing`.\n  - Below it,\n    too.\n- Other.\n\n| A |\n|---|\n| 1 |\n\n```\na\n  b\n```\nafter\nit\n\n## 1.2 (2026-01-01)\n\n- Old.\n' >"$CD/CHANGELOG.md"
+    eq "changelog: notes for the release page: that version only, wrapped lines joined, tables and code as they are" \
+       'Words that wrap.~~**Host**~- New: one `long thing`.~  - Below it, too.~- Other.~~| A |~|---|~| 1 |~~```~a~  b~```~after it' "$(CL notes 1.2.0 --root "$CD" | paste -sd'~')"
+    eq "changelog: notes for a version that has no section" "changelog: CHANGELOG.md has no section 1.2.1|1" "$(CL notes 1.2.1 --root "$CD")|$(CL notes 1.2.1 --root "$CD" >/dev/null; echo $?)"
+    cp "$CD/kept" "$CD/CHANGELOG.md"
     CLB() { rm -f "$CD"/changelog.d/*; printf -- "$2" >"$CD/changelog.d/$1"; CL check --root "$CD" | sed 's/^changelog.d.//' | paste -sd'|'; }
     eq "changelog: an entry without a group" "x.md: line 1: starts without a group (**Name**)" "$(CLB x.md '- a\n')"
     eq "changelog: a blank line between entries" "x.md: line 4: no blank lines between entries" "$(CLB x.md '**G**\n- a\n\n- b\n')"

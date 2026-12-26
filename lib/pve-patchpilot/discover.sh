@@ -102,7 +102,7 @@ discover_guest() { # id -> draft on stdout
             [ -z "$pname" ] && continue
             dir=${pfile%/*}
             if ! gsh "$id" 'test -f "$1"' "$pfile"; then
-                notes+=("compose project '$pname' ($pstatus): $pfile no longer exists, so it can't be pulled; left out")
+                notes+=("compose project '$pname' ($pstatus): not updated, because its compose file $pfile isn't on this guest's disk (deleted, or kept inside another container, as Portainer does)")
                 continue
             fi
             managed+="$pname "

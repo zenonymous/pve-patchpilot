@@ -109,8 +109,8 @@ nameserver in /etc/resolv.conf).
    The host run also pings `PING_URL_HOST` (start, success|fail), counts security updates, and writes `last-run-host.json`.
 6. Reboot (if update OK, `HOST_REBOOT=1`, no vzdump running):
    - writes `/var/lib/pve-patchpilot/host-reboot.pending` (expected kernel, running CTs), notifies, then `systemctl reboot`;
-   - with the kernel trial set up, the new kernel boots once (UEFI `BootNext` + GRUB, or systemd-boot's one-shot entry with
-     `proxmox-boot-tool`) while the old one stays the default;
+   - with the kernel trial set up, the new kernel boots once (UEFI `BootNext` + GRUB; with `proxmox-boot-tool`
+     systemd-boot's one-shot entry, or GRUB's on legacy BIOS) while the old one stays the default;
    - after boot, `pve-patchpilot-postboot.service` (60 s delay) checks the kernel and the product's services (waits up to 3
      minutes for one that is still starting), starts missing guests (tried again for 5 minutes), lists failed units,
      waits for the default router to answer if it did before the update (up to 10 minutes), notifies;

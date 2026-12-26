@@ -1,6 +1,6 @@
 name: release
 # Pushing a tag vX.Y.Z builds the release exactly like tools/release.sh does locally (reproducible: anyone can rebuild
-# the same tag and compare SHA256SUMS) and creates a DRAFT GitHub release with the three files attached. A maintainer
+# the same tag and compare SHA256SUMS) and creates a DRAFT GitHub release with the files attached. A maintainer
 # reviews the draft and publishes it by hand: nothing reaches users without that step. Each file gets a signed build
 # provenance attestation (Sigstore, keyless): `gh attestation verify FILE -R OWNER/pve-patchpilot` proves it was built
 # by this workflow from this repository's tag.
@@ -42,8 +42,7 @@ jobs:
           v=${GITHUB_REF_NAME#v}
           sum=$(awk -v f="pve-patchpilot-$v.tar.gz" '$2==f {print $1}' dist/SHA256SUMS)
           deb="pve-patchpilot_${v/-/\~}_all.deb"
-          # the CHANGELOG section of this version, up to the next "## " heading
-          notes=$(awk -v v="$v" '$0 ~ "^## "v"( |$)" {on=1; next} on && /^## / {exit} on {print}' CHANGELOG.md)
+          notes=$(tools/changelog.py notes "$v")   # the CHANGELOG section of this version
           {
             echo "**Tarball SHA-256** (pin it when installing): \`$sum\`"
             echo
@@ -59,8 +58,7 @@ jobs:
             echo "apt install ./$deb"
             echo '```'
             echo
-            echo "Every file has a signed build provenance attestation: \`gh attestation verify FILE -R $GITHUB_REPOSITORY\`"
-            echo "shows that this repository's release workflow built it from tag $GITHUB_REF_NAME."
+            echo "Every file has a signed build provenance attestation: \`gh attestation verify FILE -R $GITHUB_REPOSITORY\` shows that this repository's release workflow built it from tag $GITHUB_REF_NAME."
             echo
             echo "$notes"
           } >dist/notes.md

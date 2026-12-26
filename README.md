@@ -22,7 +22,7 @@ Major versions and distribution upgrades are never done automatically; you get t
 | **Find the culprit** | When an OS update breaks a guest (apt, dnf), it doesn't just give up: it retries with halves of the updates (~8 rounds for 100 packages) until it knows which package did it, installs all the others, and holds that one version back on **every** guest for 14 days or until a newer version appears. One bad package no longer leaves your guests unpatched. |
 | **Roll back** | Any failed check: `pct rollback` to the pre-update snapshot, restart, check again. The evidence is kept first: a diagnostics bundle (what broke, logs, package diff) and, on LVM-thin, a snapshot of the broken state that `pve-patchpilot inspect` copies into an offline guest for debugging. |
 | **Stay safe** | Refuses when the thin pool / zpool is nearly full, skips locked guests, never touches majors or distro releases, reboots cluster nodes one at a time and only with quorum to spare, updates the guests serving your DNS last. |
-| **Host** | Weekly `full-upgrade` of the PVE host, reboot only for a new kernel, post-boot verification. Protected PVE packages are never removed. On the default LVM layout and on a ZFS root (booted through `proxmox-boot-tool`) `/` is snapshotted first: if the host isn't healthy after the reboot, or has lost its network, it rolls itself back and holds further host updates. On UEFI, a new kernel is booted once first (firmware `BootNext` with GRUB, systemd-boot's one-shot entry with `proxmox-boot-tool`) and only becomes the default if the host is healthy on it; a kernel that panics or doesn't boot falls back to the old one by itself. |
+| **Host** | Weekly `full-upgrade` of the PVE host, reboot only for a new kernel, post-boot verification. Protected PVE packages are never removed. On the default LVM layout and on a ZFS root (booted through `proxmox-boot-tool`) `/` is snapshotted first: if the host isn't healthy after the reboot, or has lost its network, it rolls itself back and holds further host updates. After a one-time `host --setup-kernel-trial` (UEFI, or a ZFS root), a new kernel is booted once first and only becomes the default if the host is healthy on it; a kernel that panics or doesn't boot falls back to the old one by itself. |
 | **Watch the setup** | Backups: which guests have one, how old, made by which job, and where data exists in one place only; restore drills prove a backup actually restores and boots (an offline copy, checked against the live guest). Links: config references to LAN addresses that stopped answering, explained (the old address of a guest, a network the host isn't on). Addresses: a guest whose DHCP address moved. Space: what each snapshot really costs, and when the thin pool fills up at the current rate. |
 | **Remember** | Each guest's `/etc` and app configs go into a local git repository before and after every update (secrets masked), so "what changed since it last worked, and who changed it" has an answer. |
 | **Away mode** | `pve-patchpilot away 2026-12-20..2027-01-04`: security updates only, app and host updates wait, only problems and urgent notices notify; a welcome-back summary when you return. |
@@ -40,7 +40,8 @@ The full list of what is tested, what should work and what is skipped: [docs/com
 - Also on a Proxmox Backup Server 4 or Mail Gateway 9 host, for the host routine only (weekly upgrade, root snapshot,
   kernel trial, check after boot): [docs/operations.md](docs/operations.md#backup-server-and-mail-gateway-hosts).
 - Guest storage that can snapshot (LVM-thin, ZFS, Ceph RBD, qcow2); otherwise a vzdump backup is taken (to `VZDUMP_STORAGE`,
-  a Proxmox Backup Server storage works) and rollback is manual. Updates are refused when the storage is nearly full:
+  a Proxmox Backup Server storage works) and rollback is manual. That is also so for a container with a shared host
+  folder (bind mount), which Proxmox VE can't snapshot. Updates are refused when the storage is nearly full:
   thin pool / zpool limits, and `pvesm status` usage for every other storage type.
 - VMs only with the QEMU guest agent enabled and running.
 - Host root snapshot + automatic host rollback: root on LVM (the default ext4/xfs install, free space in the volume
@@ -152,7 +153,7 @@ make lint     # shellcheck + python syntax
 make release-test   # reproducible release build, verifying installer, tamper refusal
 ```
 Releasing: see [docs/releasing.md](docs/releasing.md).
-CI runs both on every push. `tests/e2e.sh` (`make e2e`, root on a PVE node, ~15-20 min) runs the real pipeline from the
+CI runs all three on every push. `tests/e2e.sh` (`make e2e`, root on a PVE node, ~15-20 min) runs the real pipeline from the
 checkout against throwaway guests (Debian, AlmaLinux and Alpine containers, a Debian cloud-image VM with the guest agent,
 and a container on a storage without snapshots): forced rollbacks
 with identical package sets afterwards, real updates, the stopped-guest flow, the vzdump fallback, `rollback`, retention,

@@ -31,7 +31,7 @@ eq "no dev junk in the archive" "" "$(tar -tzf "$T/d1/pve-patchpilot-$V.tar.gz" 
 eq "a tag that does not exist is refused" "1" "$("$ROOT/tools/release.sh" 9.9.9 --out "$T/dx" >/dev/null 2>&1; echo $?)"
 eq "bad version string refused" "1" "$("$ROOT/tools/release.sh" banana --from-index --out "$T/dx" >/dev/null 2>&1; echo $?)"
 
-echo "== release.sh: a tag with changelog entries left behind"
+echo "== release.sh: a tag with changelog entries left behind, or with the old version in the install commands"
 if git clone -q "$ROOT" "$T/tagged" 2>/dev/null; then
     cp "$ROOT/tools/release.sh" "$ROOT/tools/changelog.py" "$T/tagged/tools/"; mkdir -p "$T/tagged/changelog.d"
     printf '**Test**\n- An entry.\n' >"$T/tagged/changelog.d/zz-test.md"
@@ -40,6 +40,9 @@ if git clone -q "$ROOT" "$T/tagged" 2>/dev/null; then
     eq "refused" "1|1" "$("$T/tagged/tools/release.sh" 9.9.9 --out "$T/dt" --skip-checks >"$T/left.log" 2>&1; echo $?)|$(grep -c 'changelog.d/ still has entries' "$T/left.log")"
     git -C "$T/tagged" reset -q --hard HEAD~ && mkdir -p "$T/tagged/changelog.d" && printf '**Test**\n- An entry.\n' >"$T/tagged/changelog.d/zz-test.md"
     cp "$ROOT/tools/release.sh" "$ROOT/tools/changelog.py" "$T/tagged/tools/"; "$T/tagged/tools/changelog.py" release 9.9.9 >/dev/null; tagged
+    cur=$(sed -n 's/^> Status: \*\*\([0-9.]*\)\*\*.*/\1/p' "$T/tagged/README.md")
+    eq "refused: the install commands name the version before" "1|1" "$("$T/tagged/tools/release.sh" 9.9.9 --out "$T/dt" --skip-checks >"$T/old.log" 2>&1; echo $?)|$(grep -c "still names version $cur: put 9.9.9 there" "$T/old.log")"
+    sed -i "s/${cur//./\\.}/9.9.9/g" "$T/tagged/README.md" "$T/tagged/docs/quickstart.md"; tagged
     eq "after tools/changelog.py release: built, with the entry in the section" "0|1" "$("$T/tagged/tools/release.sh" 9.9.9 --out "$T/dt" --skip-checks >/dev/null 2>&1; echo $?)|$(tar -xzOf "$T/dt/pve-patchpilot-9.9.9.tar.gz" pve-patchpilot-9.9.9/CHANGELOG.md | sed -n '/^## 9.9.9 /,/^## 0/p' | grep -c '^- An entry')"
 else echo "  skip (not a git checkout)"; fi
 

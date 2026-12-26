@@ -20,6 +20,8 @@ A guest is **skipped** (nothing changes) when:
 - Storage that can't snapshot: a full `vzdump` backup to `VZDUMP_STORAGE` with the notes `pve-patchpilot <name>`. Then
   **automatic rollback is off** for that guest; a failure is reported with the exact restore command. No backup is taken
   when nothing is pending.
+- The same goes for a container with a shared host folder (a bind mount such as `mp0: /tank/media,mp=/media`), whatever
+  its storage: Proxmox VE can't snapshot such a container. `vzdump` leaves the shared folder out of the backup.
 - Retention: `KEEP_SNAPSHOTS` (5) per guest. Only names matching `patchpilot-YYYYMMDD-HHMM` and backups with those notes are
   ever deleted. Your own snapshots and backups are never touched.
 
@@ -112,8 +114,10 @@ Then: `pct/qm rollback` to the pre-update snapshot, the guest is started again i
 The notification says `ROLLED BACK` with the reason and where the evidence is. The snapshot is kept.
 
 **What a rollback loses:** everything written to the guest since the snapshot, which is minutes in an unattended run, but
-includes app data: uploads, database writes, logs. If a guest holds data that must never be lost, put that data on a
-storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=notify` for it.
+includes app data: uploads, database writes, logs. If a guest holds data that must never be lost, use `MODE=notify` for
+it, or keep that data outside the guest's disks, for example on a network share that is mounted inside the guest. A shared
+host folder (bind mount) keeps it out of a rollback too, but then the container gets a backup instead of a snapshot, and
+no automatic rollback (see [Snapshot](#snapshot)).
 
 ## What it writes to your guests' configuration
 - **Snapshots** (above) and nothing else in the guest's disks except the updates themselves.
@@ -200,13 +204,13 @@ storage that isn't part of the guest's snapshot (a bind mount), or use `MODE=not
     pre-update kernel and root, hold, notifications), and `--rollback-root` / `--drop-root-snapshot` by hand. A ZFS
     mirror, with an EFI partition on each disk, passed the same self-tests (nested, 2026-12-21).
 - **Kernel trial boot** (UEFI, after the one-time `pve-patchpilot host --setup-kernel-trial`): a new kernel is not
-  made the default by the upgrade. GRUB keeps booting the last good kernel (`GRUB_DEFAULT=saved`); the reboot after the
-  upgrade uses the firmware's one-time `BootNext` to start the new kernel directly (its EFI stub, copied with its initrd
-  to `\EFI\pp-trial\`). If the check after boot passes, it becomes GRUB's default. If it panics (`panic=30` makes it
-  reboot) or hangs and is reset, the firmware boots normally, i.e. the old kernel: the new one is held back until a
-  newer one is installed, and you get a notification. This also covers a kernel that doesn't boot at all, which the
-  root rollback can't. A kernel that hangs without panicking still needs a reset (power button or a watchdog).
-  Not with Secure Boot on.
+  made the default by the upgrade. GRUB keeps booting the last good kernel (`GRUB_DEFAULT=saved`), or the one you pinned
+  with `proxmox-boot-tool kernel pin`; the reboot after the upgrade uses the firmware's one-time `BootNext` to start the
+  new kernel directly (its EFI stub, copied with its initrd to `\EFI\pp-trial\`). If the check after boot passes, it
+  becomes GRUB's default. If it panics (`panic=30` makes it reboot) or hangs and is reset, the firmware boots normally,
+  i.e. the old kernel: the new one is held back until a newer one is installed, and you get a notification. This also
+  covers a kernel that doesn't boot at all, which the root rollback can't. A kernel that hangs without panicking still
+  needs a reset (power button or a watchdog). Not with Secure Boot on.
 - **Kernel trial with `proxmox-boot-tool` + systemd-boot** (ZFS-root installs): the setup adds `panic=30` to
   `/etc/kernel/cmdline` and runs `proxmox-boot-tool refresh`; nothing else is installed. Before the reboot the previous
   kernel is kept as the default with `proxmox-boot-tool kernel pin <previous>` (remembered as pve-patchpilot's own pin:

@@ -27,7 +27,7 @@ pve-patchpilot quarantine                      # package versions held back on a
 pve-patchpilot quarantine release libfoo       # let the next run install it again
 pve-patchpilot host --check-root-snapshot      # can the host's / be snapshotted here? (takes + drops one, no reboot)
 pve-patchpilot host --release-hold             # host updates paused after a rollback: allow them again
-pve-patchpilot host --setup-kernel-trial       # UEFI (GRUB or proxmox-boot-tool/systemd-boot): new kernels get a one-time trial boot first (undo: --remove-kernel-trial)
+pve-patchpilot host --setup-kernel-trial       # UEFI, or a ZFS root: new kernels get a one-time trial boot first (undo: --remove-kernel-trial)
 pve-patchpilot doctor                          # check the whole setup, with fixes (exit 0 ok / 1 warnings / 2 problems)
 systemctl list-timers 'pve-patchpilot*'
 ```
@@ -491,4 +491,10 @@ large, or 300+ files) is never passed unread: it holds, like a finding.
   follows. Updates from the package sources that do work are installed, and nothing is rolled back for it. It keeps its
   status (`ok` if it is healthy), but it may be behind. Usual causes: no DNS or internet in the guest, a third-party
   repository that is gone or whose key expired (with dnf, one of those hides the updates of all the others).
+- **A new kernel makes trouble after all** (the host passed the check after the reboot, but a device or the network
+  doesn't work): go back with Proxmox's own command and reboot. `proxmox-boot-tool kernel list` shows the installed
+  kernels, `proxmox-boot-tool kernel pin <version>` pins one; on a ZFS root, run `proxmox-boot-tool refresh` as well. If
+  you can't reach the host, choose the older kernel on its screen while it starts (GRUB: "Advanced options"), then pin it.
+  As long as a kernel is pinned, pve-patchpilot installs newer ones but doesn't start them. When a better one is there:
+  `proxmox-boot-tool kernel unpin`, and the next host run starts it.
 - **VM skipped: agent not responding**: install and start `qemu-guest-agent` in the VM and enable it in the VM options.
