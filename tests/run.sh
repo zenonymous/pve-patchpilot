@@ -440,6 +440,20 @@ eq "product_info: a Mail Gateway's Postfix is postfix.service (Debian 13), not t
    "pmgproxy pmgdaemon pmgpolicy pmg-smtp-filter postfix" "$(product_info services pmg)"
 eq "services_down: only the ones that are not active" "pmgpolicy postfix" \
    "$(PRODUCT=pmg; systemctl() { case ${*: -1} in postfix|pmgpolicy) return 3 ;; esac; }; services_down | paste -sd' ')"
+. "$LIB/hostchecks.sh"
+hcx() { ( hc_one() { echo "$1" >>"$HL"; case $1 in bad*) return 1 ;; late*) [ "$(grep -cx "$1" "$HL")" -ge 3 ] ;; esac; }; sleep() { :; }
+    HL=$(mktemp); HOST_CHECK_WAIT=$1; b=$2; shift 2; HOST_CHECKS=("$@"); hc_after "$b"
+    printf 'lost=%s still=%s' "$(printf %s "$HC_LOST" | paste -sd,)" "$(printf %s "$HC_STILL" | paste -sd,)"; rm -f "$HL" ) }
+eq "host checks: fine, lost, and one that failed before too" "lost=bad:1 still=bad:2" "$(hcx 0 "$(hc_id bad:2)" ok:1 bad:1 bad:2)"
+eq "host checks: one that recovers in time isn't lost" "lost= still=" "$(hcx 60 "" late:1)"
+eq "host checks: none set" "lost= still=" "$(hcx 0 "")"
+eq "hc_ids: one per failing spec, nothing for none" "$(hc_id "cmd:a 'b' \$c") $(hc_id x)|" "$(printf '%s\n' "cmd:a 'b' \$c" x | hc_ids)|$(hc_ids <<<"")"
+hcp() { ( own=$2; PP_CONF_DIR=$(mktemp -d); : >"$PP_CONF_DIR/pve-patchpilot.conf"; chmod "$1" "$PP_CONF_DIR/pve-patchpilot.conf"
+    stat() { command stat "$@" | sed "s/^[0-9]* /$own /"; }; hc_one "$3" && echo pass || echo "fail${HC_WHY:+ (${HC_WHY%%:*})}"; rm -rf "$PP_CONF_DIR" ) }
+eq "hc_one cmd: exit code; refused when others can write the config, or it isn't root's" "pass|fail|fail (not run)|fail (not run)" \
+   "$(hcp 600 0 'cmd:true')|$(hcp 644 0 'cmd:exit 3')|$(hcp 664 0 'cmd:true')|$(hcp 600 1000 'cmd:true')"
+eq "hc_one mount: a mount, a plain folder, nothing there; unknown kind" "pass|fail|fail|fail (unknown kind (mount)" \
+   "$(hcp 600 0 mount:/proc)|$(hcp 600 0 mount:/etc)|$(hcp 600 0 mount:/nonexistent)|$(hcp 600 0 guest:x)"
 eq "services_lost: down before the reboot too -> not counted; newly down -> counted" "|postfix|pmgproxy postfix" \
    "$(services_lost "pmgpolicy" "pmgpolicy" | paste -sd' ')|$(services_lost "pmgpolicy" "pmgpolicy postfix" | paste -sd' ')|$(services_lost "" "pmgproxy postfix" | paste -sd' ')"
 settle() { # DOWN-BEFORE N: pveproxy is still down at the first N looks -> what is left|number of looks
@@ -525,6 +539,7 @@ eq "rollback plan: VM backup, stopped" "qmrestore local:backup/v.vma.zst 900 --f
 echo "== config parser (ppconf.py: nothing in a config file is executed)"
 PPC() { python3 -I "$LIB/ppconf.py" "$@"; }
 cf() { local f; f=$(mktemp); printf '%s\n' "$2" >"$f"; PPC "$1" "$f" 2>&1 | sed "s|^$f:|L|"; rm -f "$f"; }
+eq "config: HOST_CHECKS is a global list" "HOST_CHECKS=(mount:/mnt/nas 'cmd:a | b')|1" "$(cf global "HOST_CHECKS=(\"mount:/mnt/nas\" 'cmd:a | b')")|$(cf guest 'HOST_CHECKS=(a)' | grep -c 'global setting')"
 eq "scalars: bare, quoted, empty, comments" "KEEP_SNAPSHOTS=2|NTFY_URL=http://x/y|PING_URL='a b'|WEBHOOK_AUTH_HEADER='Authorization: Bearer \$X'|GITHUB_TOKEN=''" \
    "$(cf global $'# c\n\nKEEP_SNAPSHOTS=2   # two\nNTFY_URL=http://x/y\nPING_URL="a b" # c\nWEBHOOK_AUTH_HEADER=\'Authorization: Bearer $X\'\nGITHUB_TOKEN=' | paste -sd'|')"
 eq "list over several lines with comments" "APPS=(helper compose:/opt/a pin:/opt/b:V:o/r:minor)|CHECKS=('http://{ip}/|\"ok\":true' 'tcp:{ip}:22')" \

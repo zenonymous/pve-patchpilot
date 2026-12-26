@@ -30,6 +30,8 @@ PP_TAG=pve-patchpilot-host
 PP_LIB_DIR=${PP_LIB_DIR:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")}
 . "$PP_LIB_DIR/common.sh"
 . "$PP_LIB_DIR/away.sh"
+. "$PP_LIB_DIR/checks.sh"
+. "$PP_LIB_DIR/hostchecks.sh"
 . "$PP_LIB_DIR/digest.sh"
 
 POST_BOOT=0 ACTION="" TEST_MODE="" YES=0
@@ -532,7 +534,7 @@ test_start() {
     host_snap_create || { log "TEST: could not take a root snapshot"; return 1; }
     [ "$1" = fail ] && echo "written after the snapshot; must be gone after the rollback" >/root/pve-patchpilot-rollback-test
     kv "$MARKER" "EXPECTED_KERNEL=$(uname -r)" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-        "FAILED_BEFORE=$(host_failed_known | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "TEST=$1"
+        "FAILED_BEFORE=$(host_failed_known | paste -sd' ')" "DOWN_BEFORE=$(services_down | paste -sd' ')" "CHECKS_DOWN=$(hc_failing | hc_ids)" "TEST=$1"
     notify "$PT host: root snapshot test ($1), rebooting" default test_tube "Snapshot taken; rebooting now to check the path after boot."
     log "TEST root snapshot ($1): rebooting"
     sleep 5; systemctl reboot; exit 0
@@ -710,7 +712,7 @@ if [ "$POST_BOOT" = 1 ]; then
     # cluster: the check is done when this exits (unless it rolls back and reboots again): free the reboot lock
     is_cluster_node && trap '[ "${KEEP_CLUSTER_LOCK:-0}" = 1 ] || cluster_lock_release' EXIT
     if [ -r "$MARKER" ]; then
-        EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" DOWN_BEFORE="" TEST=""
+        EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" DOWN_BEFORE="" CHECKS_DOWN="" TEST=""
         TRIAL_KERNEL="" OLD_KERNEL=""
         conf_load marker "$MARKER" || log "WARN: unreadable $MARKER: $CONF_ERR"
         rm -f "$MARKER"
@@ -798,6 +800,12 @@ if [ "$POST_BOOT" = 1 ]; then
         new=$(comm -13 <(echo "$known") <(echo "$now") | paste -sd' '); old=$(comm -12 <(echo "$known") <(echo "$now") | sed '/^$/d' | paste -sd' ')
         [ -n "$new" ] && { bad=1; why+="new failed units: $new; "; }
         [ -n "$old" ] && body+="failed, as before the update or after the previous boot: $old"$'\n'
+        # the admin's own checks, last: they may need the guests
+        if [ ${#HOST_CHECKS[@]} -gt 0 ]; then
+            hc_after "$CHECKS_DOWN"
+            while IFS= read -r s; do [ -n "$s" ] && { bad=1; why+="host check failed: $s; "; }; done <<<"$HC_LOST"
+            while IFS= read -r s; do [ -n "$s" ] && body+="host check $s: fails, as before the reboot"$'\n'; done <<<"$HC_STILL"
+        fi
         [ "$TEST" = fail ] && { bad=1; why+="test: simulated failed check; "; }
         why=${why%; }
         if [ $bad = 0 ]; then
@@ -941,6 +949,12 @@ started=$(date +%FT%T%z)
 log "pve-patchpilot host start: dry_run=$DRY_RUN $(product_version)"
 FAILED_PRE=$(host_failed_known | paste -sd' ')
 DOWN_PRE=$(services_down | paste -sd' ')
+CHECKS_PRE=""
+if [ ${#HOST_CHECKS[@]} -gt 0 ]; then
+    hc_now=$(hc_failing); CHECKS_PRE=$(hc_ids <<<"$hc_now")
+    log "host checks: ${#HOST_CHECKS[@]} set${hc_now:+; failing already, not counted after a reboot: $(paste -sd';' <<<"$hc_now")}"
+    [ -n "$hc_now" ] && body+="host check(s) already failing before the update (not counted after a reboot): $(paste -sd';' <<<"$hc_now")"$'\n'
+fi
 ping_send "$PING_URL_HOST" start "pve-patchpilot host started"
 # apt_lists -> apt-get update, up to 3 times a minute apart (the next host run is a week away). rc 0: every list is fresh;
 # 1: some are not (LISTS_WHY), although apt-get itself exits 0 when a server can't be reached; 2: apt-get failed
@@ -1116,7 +1130,7 @@ if [ "$do_reboot" = 1 ]; then
         else log "WARN: could not make $target_k the default; expecting $running_k after the reboot"; target_k=$running_k; fi
     fi
     kv "$MARKER" "EXPECTED_KERNEL=$target_k" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
-        "FAILED_BEFORE=${FAILED_PRE:-}" "DOWN_BEFORE=${DOWN_PRE:-}" "TRIAL_KERNEL=$trial" "OLD_KERNEL=$running_k"
+        "FAILED_BEFORE=${FAILED_PRE:-}" "DOWN_BEFORE=${DOWN_PRE:-}" "CHECKS_DOWN=${CHECKS_PRE:-}" "TRIAL_KERNEL=$trial" "OLD_KERNEL=$running_k"
     log "rebooting host: $why"
     sleep 5
     systemctl reboot

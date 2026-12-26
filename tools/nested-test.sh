@@ -478,6 +478,23 @@ host_test() { # NAME COMMAND REPORT-FILE: a self-test that reboots the VM; snaps
     grep -q 'ALL PASSED' <<<"$r" && { result "$name" "ALL PASSED"; return 0; }
     result "$name" "FAILED (report: $NT_OUT/$name-report.txt)"; return 1
 }
+host_checks_test() { # a HOST_CHECKS entry that only passes in the boot before the reboot: the host must roll itself back
+    local h="" end; snap pre-host-checks "before host-checks"
+    on 'sed -i "/^HOST_CHECKS=/d" /etc/pve-patchpilot/pve-patchpilot.conf
+        printf "HOST_CHECKS=(\"tcp:127.0.0.1:1\" \"cmd:grep -q %s /proc/sys/kernel/random/boot_id\")\n" "$(cat /proc/sys/kernel/random/boot_id)" >>/etc/pve-patchpilot/pve-patchpilot.conf
+        pve-patchpilot doctor' >"$NT_OUT/host-checks.log" 2>&1 || true
+    on 'pve-patchpilot host --test-root-snapshot good --yes' >>"$NT_OUT/host-checks.log" 2>&1 || true
+    serial_start host-checks; end=$(( $(date +%s) + 1200 ))
+    while [ "$(date +%s)" -lt "$end" ]; do
+        sleep 15; h=$(timeout 15 "${SSH[@]}" "root@$IP" 'cat /var/lib/pve-patchpilot/host-hold' </dev/null 2>/dev/null) && [ -n "$h" ] && break
+    done
+    serial_stop; echo "hold: $h" >>"$NT_OUT/host-checks.log"
+    if [[ $h == *"rolled back: host check failed: cmd:grep"* && $h != *tcp:* ]] && grep -q '✓ host check: cmd:grep' "$NT_OUT/host-checks.log" &&
+       grep -q '! host check fails: tcp:127.0.0.1:1' "$NT_OUT/host-checks.log"; then
+        on 'pve-patchpilot host --release-hold' >/dev/null; result host-checks "passed (own check failed after the reboot -> rolled back; one failing before is ignored)"; return 0
+    fi
+    result host-checks "FAILED (log: $NT_OUT/host-checks.log, serial-host-checks.log)"; [ -n "$h" ] || rollback pre-host-checks; return 1
+}
 plain_reboot() { # reboot the VM the ordinary way -> rc 0 once it is up again (a new boot ID), rc 1 after 10 minutes
     local b; b=$(on 'cat /proc/sys/kernel/random/boot_id'); on systemctl reboot || true
     new_boot "$b"
@@ -530,10 +547,14 @@ run() {
             host)
                 on 'pve-patchpilot host --check-root-snapshot' >"$NT_OUT/check-root-snapshot.log" 2>&1 \
                     && result check-root-snapshot "ok" || { result check-root-snapshot "FAILED (log: $NT_OUT/check-root-snapshot.log)"; rc=1; }
+                # HOST_CHECKS in the self-test: one that passes, one that fails before and after (must not count)
+                on 'cp -a /etc/pve-patchpilot/pve-patchpilot.conf /root/pp-conf-keep && printf "HOST_CHECK_WAIT=20\nHOST_CHECKS=(\"mount:/proc\" \"tcp:127.0.0.1:1\")\n" >>/etc/pve-patchpilot/pve-patchpilot.conf'
                 host_test root-snapshot "pve-patchpilot host --test-root-snapshot all" /var/lib/pve-patchpilot/host-test-report.txt || rc=1
                 # still in the boot that rolled back: the next upgrade must be able to take a root snapshot again
                 on 'cat /proc/cmdline; pve-patchpilot host --check-root-snapshot' >"$NT_OUT/check-after-rollback.log" 2>&1 \
                     && result check-after-rollback "ok" || { result check-after-rollback "FAILED (log: $NT_OUT/check-after-rollback.log)"; rc=1; }
+                host_checks_test || rc=1
+                on 'mv /root/pp-conf-keep /etc/pve-patchpilot/pve-patchpilot.conf'
                 if [ "$(on 'ls /boot/vmlinuz-* | wc -l')" -ge 2 ]; then
                     on 'pve-patchpilot host --setup-kernel-trial --yes' >"$NT_OUT/setup-kernel-trial.log" 2>&1 \
                         || { result kernel-trial "FAILED: setup (log: $NT_OUT/setup-kernel-trial.log)"; rc=1; continue; }
