@@ -53,6 +53,8 @@ pve-patchpilot doctor                        # shows which guests wait for it, a
   something is gone, you get a message, and what it got in the last three days stays off the other guests until it is
   fixed, and then three days more. Something you removed or switched off yourself doesn't count. If it is meant to be like that now:
   `pve-patchpilot approve <ID>`.
+- What only [the second check](#the-second-check) can see counts as well: a service that keeps crashing, memory or a disk
+  that fills up. Once that is solved, `approve` it, or roll the guest back.
 - Only packages the test guest has can be tested, everything else is updated as always. So choose one that has what you
   worry about (Docker, for example); you can have several, also with the same OS.
 - **Security updates don't wait.** `TEST_SECURITY=1` makes them wait too.

@@ -677,6 +677,7 @@ eq "second: --guest looks again; --dry-run keeps nothing" "second check: 1 guest
 scrun cmd_second_check --guest 102 >/dev/null
 eq "second: a problem: one message, high priority" "pve second check: CT102 web has a problem since its update|high|1|1" "$(head -n 1 "$SC/sent" | cut -d'|' -f1,2)|$(grep -c '^- lost: port 80 nginx$' "$SC/sent")|$(grep -c 'a.service keeps crashing: restarted by itself 7 times' "$SC/sent")"
 eq "second: ...and kept for the status" "problem lost: port 80 nginx; service a.service keeps crashing: restarted by itself 7 times since the update" "$(scres)"
+eq "second: ...apart from it, what only this check can see (for test guests)" "service a.service keeps crashing: restarted by itself 7 times since the update" "$(scrun second_get 102 own)"
 eq "second: status shows it under the guest" "1" \
    "$(mkdir -p "$SC/st"; cp -r "$SC/state" "$SC/st/second"; printf '102\tCT\tweb\trunning\t\t0\n' | status_render "$SC/st" | grep -cE -- '-> second check [0-9: -]+: lost: port 80 nginx; service a')"
 scnight "$SCU"; echo stopped >"$SC/power"
@@ -2936,6 +2937,40 @@ eq "health: approved -> this is the measure from now on" "L  test guest: accepte
 rm -f "$PP_STATE_DIR/approved.tsv"
 eq "health: a new failed unit" "S 1110 new failed units: bad.service" "$(TFU="bad.service" tfh | tr '|' '\n' | grep '^S')"
 eq "health: repaired -> its days start again, from now on as before" "L  test guest: healthy again; its 3 days start again|S 1101;S 1101" "$(tfh);$(tfh)"
+
+# ...and what the second check found on it: TF2 = what only it can see now ("" = nothing), TF2H = what the health check says in
+# it, TF2ROLL=1: rolled back since
+TFFP=("svc app.service" "port 80 app any"); rm -rf "$TF/hs"; tfh >/dev/null   # (one healthy night)
+tf2() { ( SECOND_DIR=$TF/second; second_tasks() { [ "${TF2ROLL:-0}" = 0 ] || echo rolled-back; }
+          second_guest() { [ -z "${TF2H:-}" ] || echo "$TF2H" >"$RUN_DIR/problems.$1"
+              [ -z "${TF2:-}" ] || { printf 'svc\ta\t%s\n' "$TF2" >"$RUN_DIR/found.$1"; echo "$TF2" >>"$RUN_DIR/problems.$1"; }
+              [ -s "$RUN_DIR/problems.$1" ] || second_done "$1" "${TF2SKIP:-ok}" x; }
+          SECOND_CHECK=${TF2ON:-1}; tfh ) | sed -E 's/(test-guest:105:)[0-9]+/\1T/'; }
+tf2rec() { mkdir -p "$TF/second/105"; echo "{\"end\": $1}" >"$TF/second/105/info.json"; rm -f "$TF/second/105/result.json"
+           [ -z "${2:-}" ] || echo "{\"result\": \"$2\", \"text\": \"lost: x; ${3:-}\", \"own\": \"${3:-}\"}" >"$TF/second/105/result.json"; }
+TFL="L  test guest: the second check found a problem; looking again"; TFC="second check: service a keeps crashing"
+tf2rec 5 ok; eq "health, second check: found nothing" "S 1100" "$(tf2)"
+tf2rec 5 problem ""; eq "health, second check: a service it misses is for the nightly check to judge (switched off on purpose?)" "S 1100" "$(tf2)"
+tf2rec 5 problem "service a keeps crashing"
+eq "health, second check: a dry run says it, without looking again" "L  $TFC" "$(TFDRY=1 TF2="something else" tf2 | cut -d'|' -f1 | sed 's/test guest: //')"
+eq "health, second check: a problem that is still there -> not healthy" "$TFL|L  test guest: NOT healthy: $TFC|N test-guest:105:T|S 1110 $TFC" "$(TF2="service a keeps crashing" tf2)"
+cp -r "$TF/hs" "$TF/hs.bad"; cp -r "$TF/second" "$TF/second.bad"
+tf2bad() { rm -rf "$TF/hs" "$TF/second"; cp -r "$TF/hs.bad" "$TF/hs"; cp -r "$TF/second.bad" "$TF/second"; }
+eq "health, second check: repaired -> its days start again" "$TFL|L  test guest: healthy again; its 3 days start again|S 1101;S 1101" "$(tf2);$(tf2)"
+tf2bad
+eq "health, second check: ...also if it still misses a service" "$TFL|L  test guest: healthy again; its 3 days start again|S 1101;S 1101" "$(TF2H="lost: service x" tf2);$(TF2H="lost: service x" tf2)"
+tf2bad; tf2rec 9999999999 ok
+eq "health, second check: updated since, now it can't tell any more -> it stays, night after night" "L  test guest: NOT healthy: $TFC|N test-guest:105:T|S 1110 $TFC;1" "$(tf2);$(tf2 | grep -c "S 1110 $TFC")"
+eq "health, second check: ...until you roll it back" "L  test guest: healthy again; its 3 days start again|S 1101" "$(TF2ROLL=1 tf2)"
+tf2bad
+eq "health, second check: rolled back by a run, not by you: that solves nothing" "$TFL|L  test guest: NOT healthy: $TFC|N test-guest:105:T|S 1110 $TFC" "$(TF2SKIP=skipped tf2)"
+tf2bad; tf2rec 5 ok
+eq "health, second check: you had it look again (second-check --guest): fine" "L  test guest: healthy again; its 3 days start again|S 1101" "$(tf2)"
+tf2bad; tf2rec 9999999999
+eq "health, second check: switched off for this guest (SECOND_CHECK=0)" "L  test guest: healthy again; its 3 days start again|S 1101" "$(TF2ON=0 tf2)"
+tf2bad; printf '1\ttest-guest\t105\t%s\tcli\n' "$(cut -f3 "$TF/hs/105.state")" >"$PP_STATE_DIR/approved.tsv"
+eq "health, second check: approved -> settled, also for the second check" "$TFL|L  test guest: accepted as it is now (pve-patchpilot approve): $TFC|S 1100;S 1100" "$(TF2="service a keeps crashing" tf2);$(TF2="service a keeps crashing" tf2)"
+rm -f "$PP_STATE_DIR/approved.tsv"; unset -f tf2 tf2rec tf2bad
 
 # stuck, doctor, quarantine by hand, displays
 tfst() { ( RUN_DIR=$TF/run; TEST_DAYS=3; notice() { echo "$1|$2"; }; printf "CT$1\tlibq\t2\t0\tmissing\tCT105\t$((NOWS - $2 * D))\n" >"$RUN_DIR/tfstuck"; [ -n "${3:-}" ] && printf "CT111\tlibq\t2\t0\tmissing\tCT105\t$((NOWS - $3 * D))\n" >>"$RUN_DIR/tfstuck"; tf_stuck_notice ); }

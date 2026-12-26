@@ -584,8 +584,20 @@ systemctl daemon-reload; systemctl enable --now pp-e2e-sleep.service >/dev/null 
     run "$O" --guest "$T"
     okm "approved: accepted as it is now"          "accepted as it is now" "$(cat "$LOGF")"
     okm "...and the waiting has an end again"      "until $(date +%Y)|until $(date -d '+3 days' +%Y)" "$(field "$RES" waits)"
+    # the second check sees what the nightly check can't: a service that crashes over and over
+    pct exec "$T" -- sh -c 'printf "[Unit]\nStartLimitIntervalSec=0\n[Service]\nExecStart=/bin/sh -c \"sleep 1; exit 1\"\nRestart=always\nRestartSec=100ms\n" >/etc/systemd/system/pp-e2e-loop.service
+        systemctl daemon-reload; systemctl start pp-e2e-sleep.service pp-e2e-loop.service; sleep 8'
+    pp second-check --guest "$T" >"$W/first-second.log" 2>&1
+    run "$O" --guest "$T"
+    okm "the second check found a crash loop on it" "NOT healthy: second check: service pp-e2e-loop.service keeps crashing" "$(cat "$LOGF")"
+    ok  "...what it got waits"                     "2 package(s) for test guest CT$T, until healthy again" "$(field "$RES" waits)"
+    pct exec "$T" -- sh -c 'systemctl stop pp-e2e-loop.service; rm /etc/systemd/system/pp-e2e-loop.service; systemctl daemon-reload; systemctl reset-failed'
+    run "$O" --guest "$T"
+    okm "...repaired: looked at again, its days start again" "healthy again; its 3 days start again" "$(cat "$LOGF")"
+    okm "...and the waiting has an end again"      "until $(date +%Y)|until $(date -d '+3 days' +%Y)" "$(field "$RES" waits)"
     # "four days later": the files the installation time is read from get an older date; with a rehearsal on the way
-    pct exec "$T" -- sh -c 'systemctl start pp-e2e-sleep.service; touch -d "4 days ago" /var/lib/dpkg/info/pp-e2e-*.list'
+    pct exec "$T" -- sh -c 'touch -d "4 days ago" /var/lib/dpkg/info/pp-e2e-*.list'
+    awk -F'\t' -v OFS='\t' '{$4 -= 4 * 86400} 1' "$W/state/testguests/$T.state" >"$W/tfstate" && cp "$W/tfstate" "$W/state/testguests/$T.state"
     echo 'REHEARSE=1' >"$W/conf/guests.d/$O.conf"
     run "$O" --guest "$T"
     ok  "days later, still healthy: the other guest gets the rest" "updated|2|2.0 2.0 2.0 2.0|" "$(field "$RES" status)|$(field "$RES" pkgs)|$(vers "$O")|$(field "$RES" waits)"

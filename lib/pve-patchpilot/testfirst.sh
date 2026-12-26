@@ -64,20 +64,42 @@ tf_look() {
     local u="$TF_DIR/$1.units"; [ -e "$u" ] || u="$RUN_DIR/base.$1"
     ( RUN_DIR="$RUN_DIR/tf.$1"; SIM_FAIL=0; health_once "$1" "$u" || sed -E 's/[; ]+$//; s/(^|; )lost: /\1/g' <<<"$HEALTH_MSG" )
 }
+# tf_second ID SINCE WAS -> TF_SECOND: what only the second check (secondcheck.sh) can see: a service that keeps crashing,
+# memory, disks ("" = nothing). It is looked at again here: it may be repaired. WAS, what was wrong last night, stays if
+# that can't be measured any more: updated since (the second check compares with the newer state then), or rolled back by a
+# run of ours. Only you end that, with a rollback or your OK.
+tf_second() {
+    local end="" ran
+    TF_SECOND=$(second_get "$1" own)
+    if [ -n "$TF_SECOND" ] && [ "$DRY_RUN" != 1 ]; then
+        log "  test guest: the second check found a problem; looking again"
+        ( RUN_DIR="$RUN_DIR/tf2.$1"; mkdir -p "$RUN_DIR"; : >"$RUN_DIR/results"; KEEP_EVIDENCE=0; SIM_FAIL=0; second_look "$1" ) || true
+        TF_SECOND=$(second_get "$1" own)
+    fi
+    if [ -z "$TF_SECOND" ] && [[ $3 == "second check: "* ]] && [ "${SECOND_CHECK:-1}" = 1 ]; then
+        [ ! -s "$SECOND_DIR/$1/info.json" ] || end=$(sc_py get "$SECOND_DIR/$1/info.json" end)
+        ran=$(stat -c %Y "$TF_DIR/$1.tsv" 2>/dev/null || echo "$2")   # the end of its last run (tf_record)
+        if ! { [ "${end:-9999999999}" -le "$2" ] && [[ $(second_get "$1" result) =~ ^(ok|problem)$ ]]; } &&   # measured again
+           [ "$(second_tasks "$1" "$ran")" != rolled-back ]; then TF_SECOND=$(sed 's/ *$//' <<<"${3#second check: }"); fi
+    fi
+    [ -z "$TF_SECOND" ] || TF_SECOND="second check: $TF_SECOND"
+}
 # tf_health ID NAME -- a test guest, before its own update: still as healthy as on the last healthy night?
 tf_health() {
-    local id=$1 name=$2 bad look good=0 since=0 well=0
+    local id=$1 name=$2 bad look good=0 since=0 well=0 was=""
     tf_known "$id"; bad=$(tf_look "$id")
     if [ -n "$bad" ]; then   # it may just be starting, or busy: a second look
         sleep "$RETRY_WAIT"; g_failed_units "$id" | sed '/^$/d' >"$RUN_DIR/base.$id"
         [ "$FINGERPRINT" = 1 ] && fp_take "$id" "$(g_ip "$id")" >"$RUN_DIR/fp.$id"
         bad=$(tf_look "$id")
     fi
+    [ -e "$TF_DIR/$id.state" ] && IFS=$'\t' read -r _ good since well was <"$TF_DIR/$id.state"
+    if [ -z "$bad" ]; then tf_second "$id" "${since:-0}" "$was"; bad=$TF_SECOND; fi
     [ "$DRY_RUN" = 1 ] && { log "  test guest: ${bad:-healthy}"; return 0; }
     look=$(date +%s); mkdir -p "$TF_DIR"
-    [ -e "$TF_DIR/$id.state" ] && IFS=$'\t' read -r _ good since well _ <"$TF_DIR/$id.state"
     if [ -n "$bad" ] && [ "${since:-0}" != 0 ] && is_approved test-guest "$id" "$since"; then
         log "  test guest: accepted as it is now (pve-patchpilot approve): $bad"; approval_drop test-guest "$id"; bad=""; since=0
+        [ "$(second_get "$id" result)" != problem ] || second_done "$id" ok "accepted as it is (pve-patchpilot approve)"
     fi
     if [ -z "$bad" ]; then
         [ "${since:-0}" = 0 ] || { well=$look; log "  test guest: healthy again; its $TEST_DAYS days start again"; }
@@ -90,7 +112,9 @@ tf_health() {
     [ "${since:-0}" != 0 ] || since=$look
     printf '%s\t%s\t%s\t%s\t%s\n' "$look" "${good:-0}" "$since" "${well:-0}" "$(tr '\t\n' '  ' <<<"$bad")" >"$TF_DIR/$id.state"
     log "  test guest: NOT healthy: $bad"
-    hold test-guest "$id" "$since" "test-guest:$id:$since" "$GL$id $name: this test guest is no longer as healthy as it was: $bad. What it got in the last $TEST_DAYS days waits on the other guests until that is fixed, and then $TEST_DAYS days more. If it is meant to be like this now, approve it."
+    if [[ $bad == "second check: "* ]]; then look="waits on the other guests. Once that is solved, approve it, or roll it back"
+    else look="waits on the other guests until that is fixed, and then $TEST_DAYS days more. If it is meant to be like this now, approve it"; fi
+    hold test-guest "$id" "$since" "test-guest:$id:$since" "$GL$id $name: this test guest is no longer as healthy as it was: $bad. What it got in the last $TEST_DAYS days $look."
 }
 # tf_record ID -- a test guest, after its own run: what it has now
 tf_record() {

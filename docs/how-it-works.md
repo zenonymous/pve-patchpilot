@@ -94,7 +94,9 @@ version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for 
 11aa. Test guests first (`testfirst.sh`; decisions: `testfirst.py`, pure, unit-tested). A **test guest** (tag
     `patchpilot-test` or `TEST_GUESTS`), before its own update: `tf_health` runs the health check of step 10 against its
     last healthy night (`testguests/<id>.units`, `.fp`), with a second look after `RETRY_WAIT`. A service no longer
-    enabled or a container that no longer exists was removed on purpose and doesn't count. After its run, `tf_record`
+    enabled or a container that no longer exists was removed on purpose and doesn't count. What only the second check
+    can see (crash loops, memory, disks) counts too (`tf_second`): it is looked at again, and stays over the guest's next
+    update, which makes it unmeasurable, until you approve it or roll the guest back. After its run, `tf_record`
     writes down what is installed since when (dpkg: the time of the package's `.list` file; rpm: `INSTALLTIME`), what it
     was offered but didn't get, and `apt-mark` holds. **Any other** apt/dnf guest, after the quarantine step: `tf_wait`
     takes out of the pending list what waits. A version may go in when a test guest with the same OS release (`ID` and

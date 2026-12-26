@@ -82,10 +82,14 @@ second_note() {
 second_tasks() { # ID SINCE -> what someone did to it since: rolled-back | stopped | (nothing)
     pvesh get "/nodes/$NODE/tasks" --vmid "$1" --since "$2" --source all --limit 500 --output-format json 2>/dev/null | sc_py tasks "$2"
 }
-second_done() { # ID WORD TEXT -> result.json: looked at (WORD: ok | problem | skipped)
+# second_done ID WORD TEXT [OWN] -> result.json: looked at (WORD: ok | problem | skipped; OWN: what only this check can see)
+second_done() {
     [ "$DRY_RUN" = 1 ] && return 0
-    python3 -I -c 'import json, sys, time; print(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "result": sys.argv[1], "text": sys.argv[2]}))' \
-        "$2" "$3" >"$SECOND_DIR/$1/result.tmp" && mv "$SECOND_DIR/$1/result.tmp" "$SECOND_DIR/$1/result.json"
+    python3 -I -c 'import json, sys, time; print(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "result": sys.argv[1], "text": sys.argv[2], "own": sys.argv[3]}))' \
+        "$2" "$3" "${4:-}" >"$SECOND_DIR/$1/result.tmp" && mv "$SECOND_DIR/$1/result.tmp" "$SECOND_DIR/$1/result.json"
+}
+second_get() { # ID KEY -> that value of result.json ("" = none: not looked at since its last update)
+    [ ! -s "$SECOND_DIR/$1/result.json" ] || sc_py get "$SECOND_DIR/$1/result.json" "$2"
 }
 # second_guest ID -- looks at one guest (in a subshell: its settings don't leak); what is wrong goes to
 # $RUN_DIR/problems.ID, one line each
@@ -128,6 +132,13 @@ second_guest() {
     cut -f3- "$RUN_DIR/found.$id" >>"$out"
     if [ ! -s "$out" ]; then log "$GL$id $name: fine"; second_done "$id" ok fine; return; fi
     second_evidence "$id" "$name"
+}
+second_look() { # ID -> rc 1 if there is a problem ($RUN_DIR/problems.ID); result.json has what was found either way
+    local own=""
+    ( second_guest "$1" )
+    [ -s "$RUN_DIR/problems.$1" ] || return 0
+    [ ! -s "$RUN_DIR/found.$1" ] || own=$(cut -f3- "$RUN_DIR/found.$1" | paste -sd';' | sed 's/;/; /g')
+    second_done "$1" problem "$(paste -sd';' "$RUN_DIR/problems.$1" | sed 's/;/; /g')" "$own"; return 1
 }
 second_evidence() { # ID NAME -> its path in $RUN_DIR/results (failure_details makes the attachment from it)
     local id=$1 kind n dir snap UPD_T0 UPD_RB_T="" APP_LOG="" EVIDENCE_OF="second check found a problem"
@@ -174,15 +185,13 @@ cmd_second_check() {
             age=$(sc_py age "$d/info.json" "$now") || continue
             [ "$age" -ge "$SECOND_MIN_AGE" ] || { log "$id: updated less than 2 hours ago, next time"; continue; }
         fi
-        n=$((n + 1)); ( second_guest "$id" )
-        [ -s "$RUN_DIR/problems.$id" ] || continue
+        n=$((n + 1)); second_look "$id" && continue
         bad=$((bad + 1)); GL=$(g_label "$id"); snap=$(sc_py get "$d/info.json" snap)
         while IFS= read -r t; do log "$GL$id $(g_name "$id"): PROBLEM: $t"; done <"$RUN_DIR/problems.$id"
         kind=gone; point=0
         while IFS=$'\t' read -r k v when; do [ "$v" = "$snap" ] && { kind=$k; point=$when; }; done < <(restore_points "$id")
         body+="${body:+$'\n\n'}$(sc_py message "$d/info.json" "$(date +%s)" "$kind" "$point" "$TAG_PREFIX-notify" <"$RUN_DIR/problems.$id")"
         title="$GL$id $(g_name "$id") has a problem since its update"
-        second_done "$id" problem "$(paste -sd';' "$RUN_DIR/problems.$id" | sed 's/;/; /g')"
     done
     log "second check: $n guest(s) looked at, $bad with a problem"
     [ "$bad" -gt 0 ] || return 0
