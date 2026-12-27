@@ -10,13 +10,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck python3 bc
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck python3 bc busybox-static
       - name: Lint (shellcheck, python syntax)
         run: make lint
       - name: Unit tests (offline; PVE tools are stubbed)
         run: make test
       - name: Release build + verifying installer (reproducible, tamper refusal)
         run: make release-test
+      - name: Containers that a restart stopped (real Docker, restarted here, and real Podman)
+        run: sudo GITHUB_ACTIONS=true bash tests/restart-test.sh
 
   # kuma.py against the real Uptime Kuma: it has no official API for maintenance windows
   kuma:

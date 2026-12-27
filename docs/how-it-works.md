@@ -75,6 +75,8 @@ version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for 
       TriggeredBy or BusName (on-demand services); OpenRC: started services in runlevel default; `docker ps`), plus HTTP probes from the host on up to
       10 reachable ports (`ok` = any answer below 500). Re-checks only probe the ports that answered `ok` before.
       `fp_diff` reports what was lost; `FINGERPRINT_IGNORE` takes `kind:name` glob patterns.
+      A lost container is started again (`ctr_start_lost`) if it last started before the guest or Docker was restarted
+      and nothing else brings it back; the next look tells whether it stays up. One that ended by itself is not.
 11. OK: stop the guest again if it was stopped, prune to `KEEP_SNAPSHOTS`, record `updated|ok`.
     Fail: `collect_evidence` (bundle in `PP_STATE_DIR/evidence/<id>-<time>/`), `keep_failed_state` (snapshot
     `<SNAP_PREFIX>-failed-<time>` if every disk is on LVM-thin; pruned to `KEEP_FAILED`), then `pct rollback
