@@ -905,6 +905,62 @@ eq "reboot loses: Podman without podman-restart.service -> every container" \
    "container web (Podman without podman-restart.service enabled)|container job (no restart policy)|container app (Podman without podman-restart.service enabled)" "$(rl podman disabled)"
 eq "reboot loses: Podman with podman-restart.service (always only) -> unless-stopped is lost too" \
    "container job (no restart policy)|container app (restart: unless-stopped; podman-restart.service starts only: always)" "$(rl podman enabled)"
+# CTR_START_SH, against a stub docker/podman: only what a restart stopped, and what nothing brings back
+cs() { # ENGINE PODMAN-RESTART(enabled|disabled) DOCKER-STARTED(seconds ago|-) LINES(name|status|policy|exit code|started seconds ago|manager) NAME... -> output | order of the starts
+    local d eng=$1 pr=$2 up=$3 lines=$4 now n st pol code ago own; shift 4; d=$(mktemp -d); now=$(date +%s); : >"$d/started"
+    while IFS='|' read -r n st pol code ago own; do
+        if [ "$eng" = podman ] || [[ $n == */* ]]; then ago=$((now - ago)); else ago=$(date -u -d "@$((now - ago))" +%FT%T.691101553Z); fi
+        printf '%s|%s|%s|%s|%s|%s\n' "${n#*/}" "$st" "$pol" "$code" "$ago" "$own"
+    done <<<"$lines" >"$d/ctrs"
+    cat >"$d/docker" <<'EOF'
+#!/bin/sh
+case $1 in
+    --version) [ "$ENG" = podman ] && echo "podman version 5.4.2" || echo "Docker version 27.5.1" ;;
+    inspect) awk -F"|" -v n="$4" '$1 == n { print $2 "|" $3 "|" $4 "|" $5 "|" $6; f = 1 } END { exit !f }' "$CS/ctrs" ;;
+    start) echo "$2" >>"$CS/started"; case $2 in broken*) exit 1 ;; esac ;;
+esac
+EOF
+    cp "$d/docker" "$d/podman"
+    printf '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' >"$d/runuser"
+    printf '#!/bin/sh\ncase "$*" in *is-enabled*) [ "%s" = enabled ] ;; *cat*) echo "ExecStart=/usr/bin/podman start --all --filter restart-policy=always" ;; esac\n' "$pr" >"$d/systemctl"
+    chmod +x "$d/docker" "$d/podman" "$d/runuser" "$d/systemctl"
+    echo "100000.00 0.00" >"$d/uptime"; [ "$up" = - ] || touch -d "@$((now - up))" "$d/docker.pid"
+    n=$(CS=$d ENG=$eng PP_UPTIME=$d/uptime PP_DOCKER_PID=$d/docker.pid PATH=$d:$PATH sh -c "$CTR_START_SH" sh "$@" 2>/dev/null | tr '\t' ':' | paste -sd';')
+    echo "$n|$(paste -sd' ' "$d/started")"; rm -rf "$d"
+}
+CTRS=$'web|exited|no|255|5000\ndb|exited|no|137|9000\nonce|exited|on-failure|0|4000\nfail|exited|on-failure|1|4000\napp|exited|unless-stopped|255|5000\njob|exited|no|0|100\nup|running|no|0|5000\nnew|created|no|0|5000'
+eq "lost containers: Docker restarted -> started again without a restart policy, oldest first; not one that ended by itself, nor Docker's own" \
+   "db:no restart policy;web:no restart policy;once:restart policy on-failure, and it ended without an error|db web once" \
+   "$(cs docker disabled 500 "$CTRS" web db once fail app job up new gone)"
+eq "lost containers: only those asked for" "web:no restart policy|web" "$(cs docker disabled 500 "$CTRS" web)"
+eq "lost containers: neither Docker nor the guest restarted since -> it ended by itself" "|" "$(cs docker disabled - "$CTRS" web db)"
+eq "lost containers: one that Swarm, Kubernetes or a systemd unit looks after is left alone" "web:no restart policy|web" \
+   "$(cs docker disabled 500 $'task|exited|no|255|5000|x1y2\nweb|exited|no|255|5000' task web)"
+eq "lost containers: one that doesn't start isn't reported as started" "|broken" "$(cs docker disabled 500 'broken|exited|no|255|5000' broken)"
+CTRS=$'web|exited|always|0|200000\njob|exited|no|137|300000\nlate|exited|no|1|50'
+eq "lost containers: Podman without podman-restart.service -> each one the guest's restart stopped" \
+   "job:Podman does not start it at boot;web:Podman does not start it at boot|job web" "$(cs podman disabled - "$CTRS" web job late)"
+eq "lost containers: podman-restart.service should have started restart: always -> left alone" \
+   "job:Podman does not start it at boot|job" "$(cs podman enabled - "$CTRS" web job late)"
+eq "lost containers: rootless Podman next to Docker" "zen/web:Podman does not start it at boot|web" \
+   "$(cs docker disabled 500 'zen/web|exited|no|255|200000' zen/web)"
+csl() { # FINGERPRINT FPDIFF GUEST-OUTPUT -> names asked for, log, notices
+    ( RUN_DIR=$(mktemp -d); FINGERPRINT=$1; printf '%b' "$2" >"$RUN_DIR/fpdiff.7"; GO=$3
+      g_label() { echo CT; }; g_name() { echo box; }; log() { echo "log:$*"; }; notice() { echo "notice:$1:${2##*in the guest: }"; }
+      gsh() { shift 2; echo "asked:$*" >"$RUN_DIR/asked"; printf '%b' "$GO"; }
+      { ctr_start_lost 7; cat "$RUN_DIR/asked" 2>/dev/null; } | paste -sd'|'; rm -rf "${RUN_DIR:?}" )
+}
+eq "ctr_start_lost: asks for the missing containers only, logs, and says how to change it" \
+   'log:  started again, because nothing else does after a restart: web (no restart policy), zen/x (Podman does not start it at boot)|notice:ctr-restart:CT7:web:docker update --restart unless-stopped web (and "restart: unless-stopped" in its compose file, if it has one)|notice:ctr-restart:CT7:zen/x:use a Quadlet unit, or the restart policy "always" together with podman-restart.service|asked:web zen/x' \
+   "$(csl 1 'port 80 (docker-proxy) no longer listening\ncontainer web no longer running\ncontainer zen/x no longer running\nservice a.service no longer running\n' 'web\tno restart policy\nzen/x\tPodman does not start it at boot\n')"
+eq "ctr_start_lost: nothing started, no container missing, fingerprint off -> silent" "asked:web||" \
+   "$(csl 1 'container web no longer running\n' '')|$(csl 1 'port 80 (nginx) no longer listening\n' 'x\ty\n')|$(csl 0 'container web no longer running\n' 'web\tno restart policy\n')"
+hw() { # LOOK-THAT-IS-FINE HEALTH_TIMEOUT -> what health_wait does
+    ( n=0; ok=$1; HEALTH_TIMEOUT=$2; RETRY_WAIT=60; SIM_FAIL=0; HEALTH_MSG=x; health_once() { n=$((n + 1)); [ $n -ge "$ok" ]; }
+      ctr_start_lost() { printf 'start '; }; sleep() { printf 'sleep%s ' "$1"; }; log() { :; }; health_wait 7 /dev/null; echo "rc$?" )
+}
+eq "health_wait: starts lost containers after a failed look, then looks again; nothing extra when all is fine" \
+   "start sleep10 rc0|rc0|start sleep60 rc1" "$(hw 2 180)|$(hw 1 180)|$(hw 9 0)"
 eq "config: RESTART_OUTDATED per guest, values checked" "RESTART_OUTDATED=units|L1: RESTART_OUTDATED must be one of auto|units|off, got 'sometimes'" \
    "$(cf guest 'RESTART_OUTDATED=units')|$(cf guest 'RESTART_OUTDATED=sometimes')"
 

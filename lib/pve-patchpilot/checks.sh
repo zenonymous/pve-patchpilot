@@ -132,11 +132,74 @@ health_once() { # id baseline_file -> sets HEALTH_MSG
     HEALTH_MSG=${bad:-ok}
     [ -z "$bad" ]
 }
+# In the guest, with the names of missing containers (as in the fingerprint: NAME, rootless Podman USER/NAME): starts
+# those again that only a restart of the guest or of Docker stopped and that nothing brings back: no restart policy, or
+# with Podman nothing that acts on it. Prints "NAME<TAB>why" for each. Left alone: a container that has been started since
+# that restart (it stopped by itself), one that Docker or podman-restart.service should have started (that is a finding),
+# and one that something else looks after (Swarm, Kubernetes, Nomad, a systemd unit). Oldest first: what was started
+# first may be what the others need.
+CTR_START_SH='sp() { u=""; c=$1; case $1 in */*) u=${1%%/*}; c=${1#*/} ;; esac; }
+as() { cd / && runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$u")" "$@"; }
+eng() { if [ -n "$u" ]; then (as podman "$@"); else docker "$@"; fi; }
+sc() { if [ -n "$u" ]; then (as systemctl --user "$@"); else systemctl "$@"; fi; }
+back() { # Podman: does podman-restart.service start a container with restart policy $1?
+    sc is-enabled podman-restart.service >/dev/null 2>&1 || return 1
+    l=" $(sc cat podman-restart.service 2>/dev/null | grep -o "restart-policy=[a-z-]*" | cut -d= -f2 | sort -u | tr "\n" " ")"
+    [ "$l" = " " ] && l=" always "
+    case $l in *" $1 "*) return 0 ;; esac; return 1
+}
+tab=$(printf "\t"); boot=$(($(date +%s) - $(cut -d. -f1 "${PP_UPTIME:-/proc/uptime}")))
+main=docker; docker --version 2>/dev/null | grep -qi podman && main=podman
+own="{{with .Config.Labels}}{{index . \"com.docker.swarm.task.id\"}}{{index . \"io.kubernetes.pod.uid\"}}"
+own="$own{{index . \"com.hashicorp.nomad.alloc_id\"}}{{index . \"PODMAN_SYSTEMD_UNIT\"}}{{end}}"
+for n in "$@"; do
+    sp "$n"; e=$main; [ -n "$u" ] && e=podman
+    f="{{.State.StartedAt}}"; [ $e = podman ] && f="{{.State.StartedAt.Unix}}"
+    i=$(eng inspect -f "{{.State.Status}}|{{.HostConfig.RestartPolicy.Name}}|{{.State.ExitCode}}|$f|$own" "$c" 2>/dev/null) || continue
+    st=${i%%|*}; i=${i#*|}; pol=${i%%|*}; i=${i#*|}; code=${i%%|*}; i=${i#*|}; t=${i%%|*}
+    case $st:${i#*|} in exited:|stopped:) ;; *) continue ;; esac
+    if [ $e = podman ]; then
+        since=$boot; why="Podman does not start it at boot"
+        back "${pol:-no}" && continue
+    else
+        since=$(stat -c %Y "${PP_DOCKER_PID:-/var/run/docker.pid}" 2>/dev/null) || since=$boot   # when this Docker started
+        t=$(date -u -d "$(echo "$t" | cut -c1-19 | tr T " ")" +%s 2>/dev/null) || continue
+        case ${pol:-no}:$code in
+            no:*) why="no restart policy" ;;
+            on-failure:0) why="restart policy on-failure, and it ended without an error" ;;
+            *) continue ;;
+        esac
+    fi
+    [ "$t" -lt "$since" ] 2>/dev/null && printf "%s\t%s\t%s\n" "$t" "$n" "$why"
+done | sort -n | while IFS=$tab read -r t n why; do
+    sp "$n"; eng start "$c" >/dev/null 2>&1 </dev/null && printf "%s\t%s\n" "$n" "$why"
+done
+exit 0'
+# ctr_start_lost ID -- after a failed health check: starts the containers again that are missing for no other reason than
+# the restart of the guest (or of Docker) that the update or the rollback needed (CTR_START_SH). Without this the update
+# gets the blame: it is rolled back, night after night, and the containers stay down all the same.
+ctr_start_lost() {
+    local id=$1 names=() out n why fix
+    [ "$FINGERPRINT" = 1 ] && [ -s "$RUN_DIR/fpdiff.$id" ] || return 0
+    mapfile -t names < <(sed -n 's/^container \(.*\) no longer running$/\1/p' "$RUN_DIR/fpdiff.$id")
+    [ ${#names[@]} -gt 0 ] || return 0
+    out=$(GUEST_CMD_TIMEOUT=120 gsh "$id" "$CTR_START_SH" "${names[@]}" 2>/dev/null)
+    [ -n "$out" ] || return 0
+    log "  started again, because nothing else does after a restart: $(awk -F'\t' '{printf "%s%s (%s)", (NR > 1 ? ", " : ""), $1, $2}' <<<"$out")"
+    while IFS=$'\t' read -r n why; do
+        case $why in
+            Podman*) fix="use a Quadlet unit, or the restart policy \"always\" together with podman-restart.service" ;;
+            *) fix="docker update --restart unless-stopped $n (and \"restart: unless-stopped\" in its compose file, if it has one)" ;;
+        esac
+        notice "ctr-restart:$(g_label "$id")$id:$n" "$(g_label "$id")$id $(g_name "$id"): container $n was stopped by a restart that an update needed, and started again by pve-patchpilot ($why). After any other restart of the guest or the host it stays down. To change that, in the guest: $fix"
+    done <<<"$out"
+}
 health_wait() { # id baseline -> poll until HEALTH_TIMEOUT, then one retry after RETRY_WAIT
     local id=$1 base=$2 t=0
     while :; do
         health_once "$id" "$base" && return 0
         [ "$SIM_FAIL" = 1 ] && break
+        ctr_start_lost "$id"   # the next look tells whether they stay up
         [ $t -ge "$HEALTH_TIMEOUT" ] && break
         sleep 10; t=$((t + 10))
     done

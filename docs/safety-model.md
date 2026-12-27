@@ -36,7 +36,10 @@ A guest is **skipped** (nothing changes) when:
   (Jellyfin, ntfy, Docker, NodeSource, a PPA; not the distribution's own archive) that jumps to a new major version is
   held; the newest version of the current major is installed instead (Jellyfin 10.11.6 -> 10.11.11, not 12.4), and a
   notice says what waits and how to allow it (`PKG_ALLOW_MAJOR`). The same rule as for helper scripts and pins.
-- If the guest asks for a reboot (`/var/run/reboot-required`), it is rebooted.
+- If the guest asks for a reboot (`/var/run/reboot-required`), it is rebooted. Containers that ran before and that nothing
+  starts again after a restart (Docker: no restart policy; Podman: no unit for them) are started again by the health
+  check, after a rollback too: it was the restart that stopped them, not the update. A notice says which ones, because
+  any other restart leaves them down.
 - **Security radar** (`SECURITY_RADAR=1`): a pinned app whose installed version has a published high or critical
   advisory gets the fixing release without waiting `PIN_MIN_AGE_DAYS` (pin policy and release-note checks still apply).
   Everything else the radar finds (CVEs fixed, advisories, end of life) is reported, never acted on.

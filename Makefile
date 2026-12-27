@@ -10,6 +10,7 @@ lint:
 	python3 -m py_compile lib/pve-patchpilot/*.py tools/*.py
 	shellcheck -s sh -S warning packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm
 	shellcheck -S warning tests/deb-test.sh tests/upgrade-test.sh
+	shellcheck -S warning -e SC1091,SC2034 tests/restart-test.sh
 release-test:
 	bash tests/release-test.sh
 check: lint test release-test
