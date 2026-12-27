@@ -197,7 +197,7 @@ SECURITY_RADAR=0
 EOL_RADAR=0
 CVE_LOOKUP=off
 EOF
-pp() { PP_CONF_DIR=$W/conf PP_STATE_DIR=$W/state PP_LOCK=$W/lock "$REPO/bin/pve-patchpilot" "$@"; }
+pp() { PP_CONF_DIR=$W/conf PP_STATE_DIR=$W/state PP_LOCK=$W/lock "$REPO/bin/pve-patchpilot" "$@" 8>&-; }
 N=0
 run() { # ID ARGS... -> runs `pp guests --guest ID ARGS`, sets RES (the RESULT line) and LOGF
     N=$((N + 1)); LOGF=$W/run$N.log
@@ -944,6 +944,7 @@ if want podman; then
     ok  "guest asks for a restart -> container without a restart policy up again" "ok running" \
         "$(field "$RES" status) $(pct exec "$P" -- podman inspect -f '{{.State.Status}}' bare 2>/dev/null)"
     okm "the log says why"                      'started again, because nothing else does after a restart: bare \(Podman does not start it at boot\)' "$(cat "$LOGF")"
+    ok  "that container does not hold pve-patchpilot's lock" "free" "$(flock -n "$W/lock" echo free || echo held)"
     printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\n' >"$W/conf/guests.d/$P.conf"
     pct exec "$P" -- sh -c 'podman tag localhost:5000/ppapp:v2 localhost:5000/ppapp:latest && podman push -q localhost:5000/ppapp:latest'
     run "$P"
