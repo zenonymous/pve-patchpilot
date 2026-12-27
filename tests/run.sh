@@ -2551,6 +2551,11 @@ eq "compose_verdict: docker, podman+docker-compose+socket -> ok" "0 0" "$(compos
 eq "compose_verdict: no socket -> enable podman.socket" "1|1" "$(compose_verdict 'podman docker-compose no-socket'; echo "$?|$(grep -c 'enable --now podman.socket' <<<"$COMPOSE_WHY")")"
 eq "compose_verdict: podman-compose -> install docker-compose" "1|1" "$(compose_verdict 'podman podman-compose socket'; echo "$?|$(grep -c 'install docker-compose' <<<"$COMPOSE_WHY")")"
 eq "compose_verdict: no provider, nothing at all" "1 1|no container engine found (docker or podman)" "$(compose_verdict 'podman none no-socket'; echo -n "$? "; compose_verdict none; echo "$?|$COMPOSE_WHY")"
+gl() { # KIND -> can a command in a guest of that kind inherit the lock (fd 9)?
+    ( k=$1; g_kind() { echo "$k"; }; exec 9>/dev/null
+      timeout() { shift 2; "$@"; }; fd9() { [ -e /proc/$BASHPID/fd/9 ] && echo inherited || echo closed; }; pct() { fd9; }
+      qm() { printf '{"exited":1,"exitcode":0,"out-data":"%s"}' "$(fd9)"; }; gsh 100 true; [ -e /proc/$BASHPID/fd/9 ] && echo "|kept" ) | tr -d '\n'; }
+eq "gsh: a program left running in a guest can't hold the lock (container, VM); the run itself keeps it" "closed|kept closed|kept" "$(gl lxc) $(gl qemu)"
 gs() { ( g_kind() { echo lxc; }; timeout() { shift 2; "$@"; }; pct() { while [ "$1" != -c ]; do shift; done; printf '%s' "$2"; }; gsh 100 "$1" ) }
 eq "gsh: the shim only goes into scripts that use docker" "1|0" "$(gs 'docker ps' | grep -c 'podman-shim')|$(gs 'apt-get -s upgrade' | grep -c 'podman')"
 PS=$(mktemp -d); mkdir -p "$PS/bin" "$PS/shim"
