@@ -764,6 +764,14 @@ if want docker; then
     dimg() { pct exec "$K" -- docker inspect -f '{{index .Config.Labels "v"}}' "$(pct exec "$K" -- sh -c "cd /srv/app && docker compose ps -q $1")" 2>/dev/null; }
     dhealth() { pct exec "$K" -- sh -c "cd /srv/app && docker inspect -f '{{.State.Health.Status}}' \$(docker compose ps -q app)" 2>/dev/null; }
     ok  "setup: app v1 healthy, side v1" "1 healthy 1" "$(dimg app) $(dhealth) $(dimg side)"
+    # a container without a restart policy: Docker leaves it down after a restart of the guest, which isn't the update's fault
+    pct exec "$K" -- sh -c 'docker run -d --name bare -p 3009:3009 busybox:1.36 httpd -f -p 3009 >/dev/null; touch /var/run/reboot-required'
+    bare() { pct exec "$K" -- docker inspect -f '{{.State.Status}}' bare 2>/dev/null; }
+    bup=$(pct exec "$K" -- cut -d. -f1 /proc/uptime); printf 'OS_UPDATE=0\nBISECT=0\n' >"$W/conf/guests.d/$K.conf"
+    run "$K"
+    ok  "guest asks for a restart -> restarted, container without a restart policy up again" "ok running restarted" \
+        "$(field "$RES" status) $(bare) $([ "$(pct exec "$K" -- cut -d. -f1 /proc/uptime)" -lt "$bup" ] && echo restarted)"
+    okm "the log says why"                         'started again, because nothing else does after a restart: bare \(no restart policy\)' "$(cat "$LOGF")"
     printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\n' >"$W/conf/guests.d/$K.conf"
     pct exec "$K" -- sh -c 'pub() { docker tag localhost:5000/$1:$2 localhost:5000/$1:latest && docker push -q localhost:5000/$1:latest >/dev/null; }; pub ppapp v2; pub ppside v2'
     run "$K"
@@ -780,6 +788,8 @@ if want docker; then
     run "$K"
     ok  "accepted -> updated, unhealthy -> rolled back" "rolled-back" "$(field "$RES" status)"
     ok  "after rollback: app v1 healthy again"     "1 healthy" "$(dimg app) $(dhealth)"
+    ok  "after rollback: the container without a restart policy is up too" "running" "$(bare)"
+    okm "...so the guest counts as healthy"        'healthy after rollback' "$(field "$RES" detail)"
     # a fixed image (curl back) goes through
     printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\n' >"$W/conf/guests.d/$K.conf"
     pct exec "$K" -- sh -c 'docker tag localhost:5000/ppapp:v3 localhost:5000/ppapp:latest && docker push -q localhost:5000/ppapp:latest >/dev/null'
@@ -991,6 +1001,13 @@ if want podman; then
     # a reboot (to load updated code, or a rollback's restart) brings the containers back only with podman-restart
     pct exec "$P" -- systemctl enable podman-restart.service >/dev/null 2>&1
     ok  "discover: no hint once it is enabled"  "0" "$(pp discover --guest "$P" 2>&1 | grep -c 'enable podman-restart.service')"
+    # a container started by hand, without a restart policy: nothing starts it at boot, which isn't the update's fault
+    pct exec "$P" -- sh -c 'podman run -d --name bare docker.io/library/busybox:1.36 httpd -f -p 3009 >/dev/null; touch /var/run/reboot-required'
+    printf 'OS_UPDATE=0\nBISECT=0\n' >"$W/conf/guests.d/$P.conf"
+    run "$P"
+    ok  "guest asks for a restart -> container without a restart policy up again" "ok running" \
+        "$(field "$RES" status) $(pct exec "$P" -- podman inspect -f '{{.State.Status}}' bare 2>/dev/null)"
+    okm "the log says why"                      'started again, because nothing else does after a restart: bare \(Podman does not start it at boot\)' "$(cat "$LOGF")"
     printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\n' >"$W/conf/guests.d/$P.conf"
     pct exec "$P" -- sh -c 'podman tag localhost:5000/ppapp:v2 localhost:5000/ppapp:latest && podman push -q localhost:5000/ppapp:latest'
     run "$P"
