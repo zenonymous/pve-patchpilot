@@ -96,6 +96,7 @@ second_get() { # ID KEY -> that value of result.json ("" = none: not looked at s
 second_guest() {
     local id=$1 d=$SECOND_DIR/$1 name end did out=$RUN_DIR/problems.$1 base kind
     MODE=auto; APPS=(); CHECKS=(); CANARIES=(); DOCKER_HEALTH_IGNORE=""; GUEST_CMD_TIMEOUT=300
+    LOOK_ONLY=1   # health_wait: a container that is down is reported, not started again
     GL=$(g_label "$id"); name=$(g_name "$id"); end=$(sc_py get "$d/info.json" end)
     if [ -r "$PP_CONF_DIR/guests.d/$id.conf" ] && ! conf_load guest "$PP_CONF_DIR/guests.d/$id.conf"; then
         log "$GL$id $name: config error, not looked at: $(head -n 1 <<<"$CONF_ERR")"; return   # (the nightly run reports it)

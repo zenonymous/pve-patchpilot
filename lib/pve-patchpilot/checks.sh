@@ -194,12 +194,12 @@ ctr_start_lost() {
         notice "ctr-restart:$(g_label "$id")$id:$n" "$(g_label "$id")$id $(g_name "$id"): container $n was stopped by a restart that an update needed, and started again by pve-patchpilot ($why). After any other restart of the guest or the host it stays down. To change that, in the guest: $fix"
     done <<<"$out"
 }
-health_wait() { # id baseline -> poll until HEALTH_TIMEOUT, then one retry after RETRY_WAIT
+health_wait() { # id baseline -> poll until HEALTH_TIMEOUT, then one retry after RETRY_WAIT. LOOK_ONLY=1: starts nothing
     local id=$1 base=$2 t=0
     while :; do
         health_once "$id" "$base" && return 0
         [ "$SIM_FAIL" = 1 ] && break
-        ctr_start_lost "$id"   # the next look tells whether they stay up
+        [ "${LOOK_ONLY:-0}" = 1 ] || ctr_start_lost "$id"   # the next look tells whether they stay up
         [ $t -ge "$HEALTH_TIMEOUT" ] && break
         sleep 10; t=$((t + 10))
     done

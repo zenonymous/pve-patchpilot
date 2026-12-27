@@ -656,7 +656,7 @@ scrun() { ( SECOND_DIR=$SC/state; RUN_DIR=$SC/run; DRY_RUN=0; MODE=auto; NODE=pv
             take_lock() { :; }; outbox_flush() { :; }; log() { echo "$*"; }; apply_tags() { :; }; wait_booted() { :; }; g_label() { echo CT; }; g_name() { echo web; }
             mktemp() { mkdir -p "$SC/run2"; echo "$SC/run2"; }; g_cfg() { [ ! -e "$SC/deleted" ]; }; g_status() { cat "$SC/power"; }; g_failed_units() { :; }
             gsh() { [ -s "$SC/guest" ] && printf '%b\n' "$(cat "$SC/guest")"; }; pvesh() { [[ $* != */tasks* ]] || cat "$SC/tasks"; }
-            health_wait() { HEALTH_MSG=$(cat "$SC/health"); [ -z "$HEALTH_MSG" ]; }
+            health_wait() { HEALTH_MSG=$(cat "$SC/health"); [ "${LOOK_ONLY:-0}" = 1 ] || HEALTH_MSG="it may change the guest"; [ -z "$HEALTH_MSG" ]; }
             restore_points() { printf 'snapshot\tpatchpilot-20261201-0400\t%s\n' "$T0"; }; notify() { printf '%s|%s|%s\n' "$1" "$2" "$4" >"$SC/sent"; }
             "$@" ); }
 scnight() { # RESULT-LINE: a nightly run that ends so, five hours ago
@@ -1123,6 +1123,7 @@ hw() { # LOOK-THAT-IS-FINE HEALTH_TIMEOUT -> what health_wait does
 }
 eq "health_wait: starts lost containers after a failed look, then looks again; nothing extra when all is fine" \
    "start sleep10 rc0|rc0|start sleep60 rc1" "$(hw 2 180)|$(hw 1 180)|$(hw 9 0)"
+eq "health_wait: LOOK_ONLY=1 (the second check) starts nothing" "sleep10 rc0" "$(LOOK_ONLY=1; hw 2 180)"
 eq "config: RESTART_OUTDATED per guest, values checked" "RESTART_OUTDATED=units|L1: RESTART_OUTDATED must be one of auto|units|off, got 'sometimes'" \
    "$(cf guest 'RESTART_OUTDATED=units')|$(cf guest 'RESTART_OUTDATED=sometimes')"
 
