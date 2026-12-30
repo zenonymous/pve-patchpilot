@@ -9,9 +9,9 @@ Look up the newest version on the [release page](https://github.com/zenonymous/p
 it into these commands if it is a newer one:
 
 ```bash
-curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.2.0/pve-patchpilot_0.2.0_all.deb
-sha256sum pve-patchpilot_0.2.0_all.deb      # compare with SHA256SUMS on the release page
-apt install ./pve-patchpilot_0.2.0_all.deb
+curl -fsSLO https://github.com/zenonymous/pve-patchpilot/releases/download/v0.3.0/pve-patchpilot_0.3.0_all.deb
+sha256sum pve-patchpilot_0.3.0_all.deb      # compare with SHA256SUMS on the release page
+apt install ./pve-patchpilot_0.3.0_all.deb
 ```
 
 The package installs the program and the config in `/etc/pve-patchpilot/`; it does not enable any timer. Other ways to
