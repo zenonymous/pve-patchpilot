@@ -1,33 +1,128 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-30)
 
-**Apps**
-- Fixed: a failed Pi-hole update was reported as `updated`. `pihole -up` exits 0 whatever happened, so the versions are
-  now read again afterwards: still behind, or no answer, is a failed update (and rolled back).
-- Fixed: images that could not be downloaded (a registry's rate limit, a network error) rolled the guest back, which
-  restarted it for nothing. The download is now tried three times; if it still fails, nothing is changed (a version pin
-  in `.env` goes back), a notice says so, and the next run tries again.
-- Fixed: the check after a rollback looked once, right after the boot, and reported `STILL UNHEALTHY` while containers
-  were still starting. It now waits like the check after an update (`HEALTH_TIMEOUT`, `RETRY_WAIT`).
+Host rollback on legacy-BIOS ZFS hosts, a backup gate, encrypted guest data, Podman's own updater, and the host routine
+on Proxmox Backup Server and Mail Gateway. Plus fixes for updates that were reported or rolled back wrongly.
 
-**Podman**
-- New app `podman-auto`: Podman's own updater (`podman auto-update`) for Quadlet units with `AutoUpdate=registry` and
-  other units with the `io.containers.autoupdate` label, rootful and rootless (each user with lingering, as that user),
-  run inside pve-patchpilot's snapshot and health check. A container Podman had to roll back fails the update, so the
-  guest is rolled back too. `discover` suggests it; an enabled `podman-auto-update.timer` gets a notice.
-- Rootless containers count in the health check: failed systemd user units (`USER:unit`) and running containers
-  (`USER/NAME`) of users with lingering.
+**When you upgrade**
+- Installed from the apt repository, this version comes with the next weekly host run. (Or now: `apt update && apt install
+  pve-patchpilot`.)
+- Nothing new is switched on for guests: the backup gate and `podman-auto` are opt-in, and your configuration keeps
+  working unchanged.
+- Different without any setting:
+  - A failed Pi-hole update is now reported as failed and rolled back (it used to say `updated`).
+  - When a guest or the host can't reach its package servers, the report says that updates may be missing, and why (it
+    used to say there were none).
+  - When packages or images can't be downloaded, the guest or host is left alone and the next run tries again. Guests used
+    to be rolled back for it, and host updates put on hold.
+  - A guest with one package source that no longer exists gets the updates from its other sources (it used to be rolled
+    back every night).
+  - A community script that installs nothing on purpose (the project holds a version back, or wants a newer Debian first)
+    gets a notice with its reason. The guest used to be rolled back for it every night, OS updates included.
+  - Failed units and containers of rootless Podman users with lingering now count in the health check.
+  - A host whose root asks for a passphrase at boot is no longer rebooted automatically; you are told instead. If yours
+    unlocks by itself (TPM, Tang), set `ROOT_UNLOCK_UNATTENDED=1`, or its automatic reboots stop.
+  - With the kernel trial set up and `HOST_REBOOT=0`, the new kernel becomes the default after an upgrade, so your own
+    reboot starts it (without a trial boot). It used to start the old kernel again.
+  - A main host service (such as `pveproxy`) that was already down before an upgrade is reported after the reboot, but the
+    host is no longer rolled back for it. The same for a unit that failed at the previous boot too, and for a failed job
+    that a timer starts again (a download, say).
+  - A host with `/usr`, `/etc` or `/var` on a file system of its own no longer gets a root snapshot: a rollback would have
+    mixed old and new files.
+  - ZFS-root hosts on legacy BIOS now get a root snapshot, and an automatic rollback if the check after boot fails.
 
-**Backup Server and Mail Gateway hosts**
-- The host routine (weekly upgrade, root snapshot and rollback, kernel trial, check after boot) now also runs on a
-  Proxmox Backup Server 4 or Mail Gateway 9 host. The check after boot looks at that product's services, a Backup
-  Server's reboot waits for its running tasks, its own main packages are protected from removal, and its next major
-  is reported. Guest commands say they don't apply. The `.deb` depends on PVE 9, PBS 4 or PMG 9.
-- The check after boot no longer rolls a host back for one of its main services that was already down before the
-  upgrade; it reports it (on PVE hosts too), and so does `doctor`.
-- New notification backend `mail` (the local `sendmail`, to `MAIL_TO`): the default on hosts without PVE's
-  notification system.
+**New settings**
+
+| Setting | Default | What it does |
+|---|---|---|
+| `BACKUP_GATE_DAYS` | `0` (off) | only update a guest that has a backup at most this many days old |
+| `BACKUP_GATE_VERIFIED` | `0` | that backup must also have passed verification on a Proxmox Backup Server |
+| `ROOT_UNLOCK_UNATTENDED` | `0` | `1`: the encrypted root unlocks by itself, so automatic reboots are fine |
+| `MAIL_TO` | `root` | recipient of the new `mail` notification backend |
+| `APPS=("podman-auto")` | - | run `podman auto-update` inside the snapshot and health check |
+
+**Tested on real hosts** (nested VMs with real reboots, 2026-12-22 to 30)
+- Proxmox VE 9.3.1 on a single ZFS disk, a ZFS mirror, ZFS on legacy BIOS (a single disk and a mirror) and ext4 on LVM: root
+  rollback, kernel trial, and about 160 guest checks each. All guest scenarios (about 275 checks) on ext4 and ZFS.
+- ext4 on LVM with legacy BIOS: root rollback (the kernel trial is not available there).
+- Backup Server 4.2 on ext4 and ZFS, Mail Gateway 9.1 on ext4: root rollback and kernel trial.
+- An xfs root on LVM: root rollback and kernel trial. A VM on a CIFS share: snapshot, rollback and a real update.
+- Real host updates with a new kernel on Proxmox VE (ext4 and ZFS, with UEFI and legacy BIOS; xfs), Backup Server and Mail Gateway:
+  a failed download, a failed install, a rollback after the reboot, and a good run.
+- Encrypted guest data with the key not loaded (the three ZFS setups); the backup gate with missing, unverified and damaged backups.
+- Podman Quadlet, rootful and rootless; Immich 3.3 -> 3.4, Pi-hole core 6.6 -> 6.7, Gotify 3.1 -> 3.2 (community-scripts).
+- Upgrade from 0.2.0 through the apt repository and back, and from install.sh to the package (in CI).
+- A host run that upgrades pve-patchpilot itself from 0.2.0 together with a new kernel, on ext4 and ZFS with the kernel trial set
+  up. The new kernel passed its trial boot; the old one, pinned afterwards, was booted. In a second test, without the kernel
+  trial, the check after the reboot failed, and the host was rolled back, pve-patchpilot 0.2.0 included.
+- One week of release candidates on a production host (2026-12-23 to 30; ext4 on LVM, containers): seven nights of guest
+  updates and a host update with a new kernel. One guest was rolled back without need (a Docker container in it had no
+  restart policy, see "Updates"). The fix for that, and a few others made after the last candidate, were tested on nested
+  VMs only.
+
+**Not covered**: Secure Boot (root rollback and kernel trial on ZFS), an encrypted ZFS root, clusters beyond one node at a time.
+
+**Updates**
+- Fixed: a guest or host that couldn't reach its package servers was reported as up to date. It is now tried again, and
+  if that fails too, the report says that updates may be missing, and why. The same for broken package dependencies and
+  for guests in which no command can be run.
+- Fixed: one package source that is gone, so that `apt-get update` fails for it, made every update of that guest a
+  failed one: it was rolled back, and restarted several more times to look for the package to blame. The updates from
+  the other sources are installed now, and the report says that some may be missing.
+- Fixed: a guest was also rolled back when its packages could not be downloaded, although nothing had been installed.
+  They are downloaded first now, in two tries. If that fails, nothing is changed, the report says why, and the next run
+  tries again.
+- Fixed: a guest with a running container that has no restart policy was rolled back when an update needed a restart of
+  the guest (or of Docker): the container stayed down, and the update got the blame, night after night. pve-patchpilot
+  now starts such a container again, after a rollback too, and says how to give it a restart policy.
+- Fixed: a program that a command in a container left running (a Podman container started by a hook or an app update,
+  for example) could keep pve-patchpilot's lock: every later run waited for it and then gave up.
+- Fixed: a guest that could not look for its updates still got "up to date" in its Notes, and counted as a success in
+  the metric `pve_patchpilot_guest_last_success_timestamp_seconds`.
+- Fixed: the config history (`history`) of AlmaLinux and Rocky Linux containers stayed empty, because their images come
+  without `tar`.
+
+**Host**
+- Host root rollback and the kernel trial now also work on ZFS-root hosts that boot legacy BIOS (GRUB managed by
+  `proxmox-boot-tool`). Both use GRUB's own one-time boot: an entry in `grub/custom.cfg` on every EFI partition,
+  selected once by `next_entry` in `grub/grubenv`. Tested with real reboots on nested PVE 9.3.1 hosts
+  (SeaBIOS, a single ZFS disk and a ZFS mirror). Secure Boot is still refused.
+- No root snapshot any more when `/usr`, `/etc` or `/var` is on a file system of its own: a rollback would have left the
+  new programs, or apt's list of the new versions, there.
+- No root snapshot any more when the root is on LVM and `proxmox-boot-tool` manages the EFI partitions: a rollback would
+  have left the new kernel there.
+- An encrypted btrfs root that asks for its passphrase at boot holds the reboot, as LVM and ZFS roots do.
+- The title of the message says when a reboot is needed by hand or was postponed.
+- After `host --rollback-root` the messages say that it was rolled back by hand, not that a check failed.
+- Fixed: rolling the host back after an update with a new kernel (root on LVM, kernel trial not set up) started that new
+  kernel once more, by then without its modules: no network until another reboot. The kernel from before the update is
+  started now.
+- Fixed: when the updates could not be downloaded, host updates were put on hold and the root snapshot was kept,
+  although nothing had been installed. They are downloaded first now, with three tries; if that fails, you're told and
+  the next run tries again.
+- Fixed: reasons to roll the host back that had nothing to do with the update: a Proxmox service that is still starting
+  (it gets 3 minutes), a guest whose storage is not there yet (tried again for 5 minutes), a unit that failed at the
+  previous boot too.
+- Fixed: a job with a timer that failed after the reboot was a reason to roll the host back. A Mail Gateway downloads
+  its virus signatures at every boot, for example: with their server down, a good update was undone. Such a job is
+  reported now, nothing more.
+- Fixed: after a rollback of a host with legacy BIOS and its root on LVM, the reason and the log of the failed boot were
+  lost, and the self-test `host --test-root-snapshot all` reported a failure. Both are kept now.
+- Fixed: a kernel pinned with `proxmox-boot-tool kernel pin` was not booted on hosts with the kernel trial set up that
+  start with plain GRUB (ext4 or xfs, UEFI). The setup's GRUB setting overruled the pin until the next host run.
+  Existing hosts are corrected by their next host run.
+- With such a pin gone, GRUB stays on the kernel that was pinned until a host run starts the newest one. It used to go
+  back to the kernel from before the pin.
+- `doctor` says whether there is enough free space for the root snapshot before a host update, and warns if there isn't:
+  without it a failed update can't be rolled back. It used to look only at a volume group named `pve`, and not at ZFS.
+
+**Backups**
+- Backup gate (`BACKUP_GATE_DAYS=N`, opt-in, per guest too): a guest is only updated when it has a backup at most N
+  days old (from a backup job or made by hand) that did not fail verification on a Proxmox Backup Server; with
+  `BACKUP_GATE_VERIFIED=1` it must have passed verification. Otherwise it is skipped with a notice saying why, and
+  `doctor` lists the guests the gate would stop. `pve-patchpilot backups` now shows which backups are verified and
+  warns about a newest backup that failed verification.
 
 **Encryption**
 - After a host reboot, a guest that can't start because its encrypted ZFS storage's key isn't loaded yet is reported
@@ -38,29 +133,76 @@
   roots that unlock by themselves. The recommended setup (unencrypted root, encrypted guest data) is in the safety
   model.
 
-**Host**
-- Host root rollback and the kernel trial now also work on ZFS-root hosts that boot legacy BIOS (GRUB managed by
-  `proxmox-boot-tool`). Both use GRUB's own one-time boot: an entry in `grub/custom.cfg` on every EFI partition,
-  selected once by `next_entry` in `grub/grubenv`. Tested with real reboots on a nested PVE 9.3.1 host (SeaBIOS,
-  ZFS RAID0). Secure Boot is still refused.
+**Podman**
+- New app `podman-auto`: Podman's own updater (`podman auto-update`) for Quadlet units with `AutoUpdate=registry` and
+  other units with the `io.containers.autoupdate` label, rootful and rootless (each user with lingering, as that user),
+  run inside pve-patchpilot's snapshot and health check. A container Podman had to roll back fails the update, so the
+  guest is rolled back too. `discover` suggests it; an enabled `podman-auto-update.timer` gets a notice.
+- Rootless containers count in the health check: failed systemd user units (`USER:unit`) and running containers
+  (`USER/NAME`) of users with lingering.
+- Fixed: a pod's helper container that gets a new name at each start (Quadlet `.kube` units) counted as a container that
+  stopped, which rolled a good update back.
 
-**Backups**
-- Backup gate (`BACKUP_GATE_DAYS=N`, opt-in, per guest too): a guest is only updated when it has a backup at most N
-  days old (from a backup job or made by hand) that did not fail verification on a Proxmox Backup Server; with
-  `BACKUP_GATE_VERIFIED=1` it must have passed verification. Otherwise it is skipped with a notice saying why, and
-  `doctor` lists the guests the gate would stop. `pve-patchpilot backups` now shows which backups are verified and
-  warns about a newest backup that failed verification.
+**Backup Server and Mail Gateway hosts**
+- The host routine (weekly upgrade, root snapshot and rollback, kernel trial, check after boot) now also runs on a
+  Proxmox Backup Server 4 or Mail Gateway 9 host. The check after boot looks at that product's services, a Backup
+  Server's reboot waits for its running tasks, its own main packages are protected from removal, and its next major
+  is reported. Guest commands say they don't apply. The `.deb` depends on PVE 9, PBS 4 or PMG 9.
+- New notification backend `mail` (the local `sendmail`, to `MAIL_TO`): the default on hosts without PVE's
+  notification system.
+- The check after boot no longer rolls a host back for one of its main services that was already down before the
+  upgrade; it reports it (on PVE hosts too), and so does `doctor`.
+- A host run that starts right after a boot waits for the main services. One that had not started yet counted as
+  switched off, and an update that broke it would not have been rolled back.
+- Fixed: with `NOTIFY_STYLE=digest` nothing but failures was ever sent there. Each weekly run sends its message now.
+
+**Cluster**
+- Fixed: `doctor` printed a shell error on a cluster without high-availability resources.
+
+**Apps**
+- Fixed: a failed Pi-hole update was reported as `updated`. `pihole -up` exits 0 whatever happened, so the versions are
+  now read again afterwards: still behind, or no answer, is a failed update (and rolled back).
+- Fixed: images that could not be downloaded (a registry's rate limit, a network error) rolled the guest back, which
+  restarted it for nothing. The download is now tried three times; if it still fails, nothing is changed (a version pin
+  in `.env` goes back), a notice says so, and the next run tries again.
+- Fixed: the check after a rollback looked once, right after the boot, and reported `STILL UNHEALTHY` while containers
+  were still starting. It now waits like the check after an update (`HEALTH_TIMEOUT`, `RETRY_WAIT`).
+
+**Community scripts**
+- Fixed: a community script that installs nothing on purpose counted as a failed update, so the guest was rolled back
+  with its OS updates, every night again. That happened when the project holds a new version back or has switched the
+  app off, or when the container runs an older Debian than the script wants. The guest is left alone now, and a notice
+  repeats the script's reason.
+- Fixed: the same rollback when the script itself could not be downloaded.
+- Fixed: `HELPER_COOLDOWN_DAYS` set for one guest was ignored when another guest's app was updated first in the same
+  run: the scripts of that guest's delay were used for both.
+- Fixed: with `HELPER_SOURCE=upstream` an app update ended the guest's part of the run half-way (since 0.1.0). The app
+  was not updated, and the health check, the rollback and the guest's line in the report were missing. The default
+  (`cooldown`) was not affected.
+
+**Reports**
+- If a guest's part of the run ever breaks off half-way, the report says so and names the snapshot to go back to. Until
+  now the guest was missing from the report without a word.
 
 **Releases**
 - Every release file (tarball, `get.sh`, `.deb`, `SHA256SUMS`) gets a signed build provenance attestation (Sigstore,
   keyless): `gh attestation verify FILE -R zenonymous/pve-patchpilot` shows it was built by the release workflow from
   the tag.
+- Fixed: a `.deb` built from source under a strict `umask` had documentation that only root could read, and so other
+  bytes than the published one.
+- After an upgrade, the listener for the approve buttons runs the new version at once, not only after a reboot.
 
 **Metrics**
 - The Prometheus textfile also has, per guest, when it last ended `updated` or `ok`
   (`pve_patchpilot_guest_last_success_timestamp_seconds`, kept while later runs fail: alert on a guest that hasn't been
   updated for a week), and the host run's own result: `pve_patchpilot_host_status`, `_host_pending_updates`,
   `_host_security_updates` and `_host_kernel_outdated`. Before, the host run wrote only its timestamp.
+- Fixed: `host_kernel_outdated` was 0 while the newest kernel was held after a failed trial boot.
+
+**Docs**
+- The safety model recommended a shared host folder (bind mount) for data that must not be lost, without saying that
+  Proxmox VE can't snapshot a container that has one: it gets a backup instead, and no automatic rollback.
+- `discover` explains better why a stack made in Portainer is left out: its compose file isn't on the guest's disk.
 
 ## 0.2.0 (2026-12-22)
 
