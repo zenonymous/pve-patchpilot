@@ -50,3 +50,29 @@ Description: safety-first unattended updates for Proxmox VE homelabs
  /etc/pve-patchpilot/pve-patchpilot.conf, run "pve-patchpilot doctor" and
  "pve-patchpilot guests --dry-run", then enable them.
 
+Package: pve-patchpilot
+Architecture: all
+Version: 0.3.0
+Priority: optional
+Section: admin
+Maintainer: pve-patchpilot maintainers <zenonymous@users.noreply.github.com>
+Installed-Size: 782
+Depends: bash (>= 5), python3 (>= 3.9), curl, pve-manager (>= 9) | proxmox-backup-server (>= 4) | pmg-api (>= 9)
+Recommends: efibootmgr
+Filename: pool/main/p/pve-patchpilot/pve-patchpilot_0.3.0_all.deb
+Size: 203132
+MD5sum: 62cd8a1d077acf57ebf2537aceb4854c
+SHA1: a15b8b7792bf211ac05bcab172f88f1a7c13fc75
+SHA256: 233307bcc11f5fe422161c5329b98e4c5bfa85baedcd3972ea1bc07d45f365dc
+SHA512: 10382e84abf5c835c9816270444295a4f4a71b1f6f77b461ea64b5a98acdbbf9c28156e8a9c6ce5b00d38679a7669e649b5c6418178df1fda77187228ed9a9c2
+Homepage: https://github.com/zenonymous/pve-patchpilot
+Description: safety-first unattended updates for Proxmox VE homelabs
+ Every night, for each guest: snapshot, update the OS and the apps inside,
+ health-check, and roll back automatically if anything broke; then one
+ notification with what happened. Weekly host upgrades with a post-boot
+ check. Major versions and distribution upgrades are never automatic.
+ .
+ The timers are installed but not enabled: review
+ /etc/pve-patchpilot/pve-patchpilot.conf, run "pve-patchpilot doctor" and
+ "pve-patchpilot guests --dry-run", then enable them.
+

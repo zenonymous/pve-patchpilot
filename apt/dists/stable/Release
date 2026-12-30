@@ -1,20 +1,20 @@
 Architectures: amd64
 Codename: stable
 Components: main
-Date: Mon, 21 Dec 2026 23:57:39 +0000
+Date: Wed, 30 Dec 2026 11:25:19 +0000
 Description: pve-patchpilot: safety-first unattended updates for Proxmox VE
 Label: pve-patchpilot
 Origin: pve-patchpilot
 Suite: stable
 MD5Sum:
- 7f7a97185d025a6db008d40a771ba25b             2494 main/binary-amd64/Packages
- 1ed7ede07118ddc3446ae2997a8bf5e5              997 main/binary-amd64/Packages.gz
+ 0ec33a1beef504e2acccb0c2b95cfc85             3789 main/binary-amd64/Packages
+ bf30d3e8810aed68d69683c8e3c11d50             1226 main/binary-amd64/Packages.gz
 SHA1:
- e7433ed5bd483a18295df5f395e76ab525fe6ee1             2494 main/binary-amd64/Packages
- 1c04cad0c003aa3a7780941c7fd8434881f59aca              997 main/binary-amd64/Packages.gz
+ c5614fead051f7d225f44802b0c12116edd7abb4             3789 main/binary-amd64/Packages
+ 4d55bd2db3e64b6df136deb44622d36d809a2036             1226 main/binary-amd64/Packages.gz
 SHA256:
- 8916fa916b3e9d21008ca1f68363b55d67db7f5ddfdb66e6f976d32308330662             2494 main/binary-amd64/Packages
- 9e2122fca13c468299db3ae9f505cb263b3fd0e162c35ac5469b0e1fba112f46              997 main/binary-amd64/Packages.gz
+ 892a90d4361b128b0340be567151a19ee6b5471fb7f3c0d793fa4087bbf01c84             3789 main/binary-amd64/Packages
+ faf06756d1a64ee180f22d0ace8725e406fccd3facfc54a56dff3bd626bba4bc             1226 main/binary-amd64/Packages.gz
 SHA512:
- 9bc15bf42fff35a696c265cc937cb9a9490b62e47275bf068c9e872e15246ca3f40fb5065a9a3884b4c9103217afe7bbf9a8011f2a78f40bc3ccc228762e2408             2494 main/binary-amd64/Packages
- 53054a88afbf7c3e324609daadc9d73fbb97a35b978c356265173efb0dce5863b56b20a488c744d44832549eb11af68a54b39b291f2bd15ebc42903a9cfb0e93              997 main/binary-amd64/Packages.gz
+ 8fd6edbe36bba0d1f7723b0b7292667fe0fed8d8f353747a3adf6c7a7b816d695c107870fc3fa427dc26afb098ce3908d56c7c3b4237208b7a2c5e3e7df63830             3789 main/binary-amd64/Packages
+ 171bdb190ffb9eac0a3f72f0cdab277993756096f38d13585c226bfc171323e3c4db2cd57a5617bbc91246685e7b5734967a2b19deea8a0a082129de1f092949             1226 main/binary-amd64/Packages.gz
