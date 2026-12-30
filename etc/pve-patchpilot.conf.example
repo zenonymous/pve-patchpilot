@@ -27,6 +27,13 @@ PING_URL=""                 # nightly guest run, e.g. http://<kuma-host>:3001/ap
 PING_URL_STOPPED=""         # monthly stopped-guest run
 PING_URL_HOST=""            # weekly host run
 PING_STYLE=auto             # auto (Kuma if URL contains /api/push/) | healthchecks | kuma
+# Uptime Kuma: a maintenance window while a guest is updated (KUMA_MONITORS in guests.d) and while the host reboots
+KUMA_URL=""                 # e.g. http://192.0.2.10:3001
+KUMA_USER=""
+KUMA_PASSWORD=""            # in '...' when it contains $ ` or \
+KUMA_TOKEN=""               # instead of user + password; needed with two-factor login (docs/operations.md)
+#KUMA_HOST_MONITORS=("Homelab")   # exact names of monitors or groups
+KUMA_WINDOW_MIN=120         # a window ends by itself after this many minutes
 GITHUB_TOKEN=""             # optional fine-grained token (no scopes needed): GitHub API limit 60 -> 5000 req/h
 
 # --- snapshots / safety ---
@@ -58,6 +65,7 @@ VENDOR_MAJOR_GUARD=1        # packages from vendor repos (Jellyfin, ntfy, Docker
 #APT_DISTRO_ORIGINS='^(Debian|Debian Backports|Ubuntu|Devuan|Raspbian)$'   # apt origins (o=) that are the distribution: never held
 SECURITY_RADAR=1            # app versions vs. their published security advisories (notices; fixes skip PIN_MIN_AGE_DAYS)
 CVE_LOOKUP=osv              # which CVEs pending OS updates fix: osv (api.osv.dev; source package names + versions only) | off
+SECURITY_REPO_CHECK=1       # warn when a Debian/Ubuntu system has no security repository for its release
 EOL_RADAR=1                 # OS releases and runtimes past or near their end of life (endoflife.date)
 RESTART_OUTDATED=auto       # after an update: restart services still running replaced code; reboot if PID 1/dbus is (auto|units|off)
 HELPER_SOURCE=cooldown      # cooldown: run community-scripts pinned to the newest commit older than HELPER_COOLDOWN_DAYS
@@ -98,6 +106,14 @@ QUARANTINE_DAYS=14          # a version that broke a guest is held back on all g
 HOST_ROOT_SNAPSHOT=1        # snapshot / before a host upgrade; dropped after a good boot
 HOST_SNAP_MIN_GB=2          # skip the snapshot if less is free in the VG (ZFS root: in the pool, also skipped if >= 90 % full)
 HOST_SNAP_MAX_GB=16         # size: min(this, VG free - 1 GB); it only holds the blocks the upgrade changes
+#HOST_CHECKS=(               # your own checks of the host; one that worked before a host update and fails after its reboot -> rollback
+#  "mount:/mnt/nas"          #   something is mounted there and answers
+#  "http://192.0.2.10:8080/health|ok"   "tcp:192.0.2.10:445"   "dns:192.0.2.1:example.org"
+#  'cmd:systemctl is-active --quiet smbd'   # runs on the host as root; exit code 0 = fine
+#)
+HOST_CHECK_WAIT=180         # seconds a failing one gets to recover after the reboot
+HOST_NET_WAIT=600           # a router that answered before a host update must answer again within so many seconds after its
+                            # reboot, or the host is rolled back; 0 = no network check
 HOST_ROLLBACK=1             # failed check after the reboot: merge the snapshot back, reboot, hold host updates
 KERNEL_TRIAL=1              # UEFI, after `pve-patchpilot host --setup-kernel-trial`: boot a new kernel once first (GRUB or systemd-boot)
 
@@ -112,6 +128,7 @@ GUEST_DISK_WARN_PCT=90      # notice when a filesystem in a guest is this full (
 FAILED_UNITS_IGNORE=""      # unit globs left out of the "had already failed before the update" notice, e.g. "netplan-*"
 CANARY_MAX_DROP_PCT=5       # data checks (CANARIES in guests.d): a count that drops more than this during an update -> rollback
 COMPOSE_PREFLIGHT=1         # check each new Docker image still fits its compose file before switching to it
+IMAGE_MIN_AGE_DAYS=0        # wait this many days before a new image of a compose: app is installed (0 = off); security fixes wait too
 HISTORY=1                   # keep each guest's config (secrets masked) in a local git repository: pve-patchpilot history ID
 BACKUP_MAX_AGE_DAYS=8       # warn when a guest's newest backup is older than this (pve-patchpilot backups)
 BACKUP_GATE_DAYS=0          # >0: only update a guest that has a backup at most this many days old (made by a backup job or by

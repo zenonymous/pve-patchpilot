@@ -441,6 +441,71 @@ eq "product_info: a Mail Gateway's Postfix is postfix.service (Debian 13), not t
    "pmgproxy pmgdaemon pmgpolicy pmg-smtp-filter postfix" "$(product_info services pmg)"
 eq "services_down: only the ones that are not active" "pmgpolicy postfix" \
    "$(PRODUCT=pmg; systemctl() { case ${*: -1} in postfix|pmgpolicy) return 3 ;; esac; }; services_down | paste -sd' ')"
+. "$LIB/hostchecks.sh"
+hcx() { ( hc_one() { echo "$1" >>"$HL"; case $1 in bad*) return 1 ;; late*) [ "$(grep -cx "$1" "$HL")" -ge 3 ] ;; esac; }; sleep() { :; }
+    HL=$(mktemp); HOST_CHECK_WAIT=$1; b=$2; shift 2; HOST_CHECKS=("$@"); hc_after "$b"
+    printf 'lost=%s still=%s' "$(printf %s "$HC_LOST" | paste -sd,)" "$(printf %s "$HC_STILL" | paste -sd,)"; rm -f "$HL" ) }
+eq "host checks: fine, lost, and one that failed before too" "lost=bad:1 still=bad:2" "$(hcx 0 "$(hc_id bad:2)" ok:1 bad:1 bad:2)"
+eq "host checks: one that recovers in time isn't lost" "lost= still=" "$(hcx 60 "" late:1)"
+eq "host checks: none set" "lost= still=" "$(hcx 0 "")"
+eq "hc_ids: one per failing spec, nothing for none" "$(hc_id "cmd:a 'b' \$c") $(hc_id x)|" "$(printf '%s\n' "cmd:a 'b' \$c" x | hc_ids)|$(hc_ids <<<"")"
+hcp() { ( own=$2; PP_CONF_DIR=$(mktemp -d); : >"$PP_CONF_DIR/pve-patchpilot.conf"; chmod "$1" "$PP_CONF_DIR/pve-patchpilot.conf"
+    stat() { command stat "$@" | sed "s/^[0-9]* /$own /"; }; hc_one "$3" && echo pass || echo "fail${HC_WHY:+ (${HC_WHY%%:*})}"; rm -rf "$PP_CONF_DIR" ) }
+eq "hc_one cmd: exit code; refused when others can write the config, or it isn't root's" "pass|fail|fail (not run)|fail (not run)" \
+   "$(hcp 600 0 'cmd:true')|$(hcp 644 0 'cmd:exit 3')|$(hcp 664 0 'cmd:true')|$(hcp 600 1000 'cmd:true')"
+eq "hc_one mount: a mount, a plain folder, nothing there; unknown kind" "pass|fail|fail|fail (unknown kind (mount)" \
+   "$(hcp 600 0 mount:/proc)|$(hcp 600 0 mount:/etc)|$(hcp 600 0 mount:/nonexistent)|$(hcp 600 0 guest:x)"
+. "$LIB/hostnet.sh"
+NF=$(mktemp -d); mkdir -p "$NF"/{enp1s0,enp2s0}/device "$NF"/{vmbr0,vmbr1,vmbr0.10,bond0,veth100i0}   # a fake /sys/class/net
+echo 1 >"$NF/enp1s0/carrier"; echo 0 >"$NF/enp2s0/carrier"; echo 1 >"$NF/veth100i0/carrier"
+ln -s ../enp1s0 "$NF/vmbr0/lower_enp1s0"; ln -s ../veth100i0 "$NF/vmbr0/lower_veth100i0"; ln -s ../vmbr0 "$NF/vmbr0.10/lower_vmbr0"
+ln -s ../enp1s0 "$NF/bond0/lower_enp1s0"; ln -s ../enp2s0 "$NF/bond0/lower_enp2s0"; ln -s ../veth100i0 "$NF/vmbr1/lower_veth100i0"
+R="default via 192.0.2.1 dev vmbr0 proto kernel onlink "
+# net_t COMMAND...: with the default routes R4 and R6, and UP = the routers that answer (from the LATE-th question on)
+net_t() { ( NET_SYS=${SYS:-$NF} NET_PAUSE=0 asked=0; ping() { return 1; }
+    ip() { case "$*" in "-4 -o route show default") printf '%s' "${R4:-}" ;; "-6 -o route show default") printf '%s' "${R6:-}" ;;
+        "neigh replace "*) asked=$((asked + 1)); echo "$asked" >"$NF/.asked" ;;
+        "neigh show to "*) if [[ " ${UP:-} " == *" $4 "* ]] && [ "$(cat "$NF/.asked" 2>/dev/null || echo 0)" -ge "${LATE:-1}" ]; then echo "$4 dev $6 lladdr 02:00:00:00:00:01 ${NUD:-REACHABLE}"; else echo "$4 dev $6 FAILED"; fi ;; esac; }
+    rm -f "$NF/.asked"; "$@" ); }
+net_b() { net_before && echo "$NET_BEFORE" || echo "no: $NET_WHY"; }
+net_a() { net_after "$1" && echo fine || echo "lost: $NET_WHY"; }
+eq "net_routers: a plain route, one with two routers, the preferred of two, over IPv6, without a router, none" \
+   "192.0.2.1 vmbr0|192.0.2.1 vmbr0,192.0.2.2 vmbr1|192.0.2.1 vmbr0|fe80::1 vmbr0||" \
+   "$(R4=$R net_t net_routers 4)|$(R4=$'default proto static metric 100 \\\tnexthop via 192.0.2.1 dev vmbr0 weight 1 \\\tnexthop via 192.0.2.2 dev vmbr1 weight 1 ' net_t net_routers 4 | paste -sd,)|$(
+      R4=$R$'\n''default via 192.0.2.9 dev vmbr1 metric 50 ' net_t net_routers 4)|$(R4='default via inet6 fe80::1 dev vmbr0 ' net_t net_routers 4)|$(R4='default dev ppp0 scope link ' net_t net_routers 4)|$(net_t net_routers 4)"
+eq "net_cards: of a bridge (not its guests' ports), a VLAN, a bond with one dead link, itself, a bridge without a card" "enp1s0|enp1s0|enp1s0|enp1s0|" \
+   "$(net_t net_cards vmbr0)|$(net_t net_cards vmbr0.10)|$(net_t net_cards bond0 | paste -sd,)|$(net_t net_cards enp1s0)|$(net_t net_cards vmbr1)"
+eq "net_before: the router and the cards; IPv6 without an IPv4 route" "4 192.0.2.1 vmbr0 02:00:00:00:00:01 enp1s0 / enp1s0 enp2s0|6 fe80::1 vmbr0 02:00:00:00:00:01 enp1s0 / enp1s0 enp2s0" \
+   "$(R4=$R UP=192.0.2.1 net_t net_b)|$(R6="default via fe80::1 dev vmbr0 proto ra metric 1024 " UP=fe80::1 net_t net_b)"
+eq "net_before: nothing to compare with: no answer, no route, switched off" "no: no answer from the router 192.0.2.1 (vmbr0)|no: no default route|no: switched off (HOST_NET_WAIT=0)" \
+   "$(R4=$R net_t net_b)|$(net_t net_b)|$(HOST_NET_WAIT=0 R4=$R UP=192.0.2.1 net_t net_b)"
+eq "net_answers: an address set by hand is pinged, not believed" "no: no answer from the router 192.0.2.1 (vmbr0)" "$(R4=$R UP=192.0.2.1 NUD=PERMANENT net_t net_b)"
+B="4 192.0.2.1 vmbr0 02:00:00:00:00:01 enp1s0 / enp1s0 enp2s0"
+eq "net_after: the router answers; only later; it has another address now" "fine|fine|fine" \
+   "$(HOST_NET_WAIT=0 R4=$R UP=192.0.2.1 net_t net_a "$B")|$(HOST_NET_WAIT=60 LATE=35 R4=$R UP=192.0.2.1 net_t net_a "$B")|$(HOST_NET_WAIT=0 R4="default via 192.0.2.7 dev vmbr0 " UP=192.0.2.7 net_t net_a "$B")"
+eq "net_after: no answer; no route any more" "lost: no answer from the router 192.0.2.1 (vmbr0)|lost: no default route" "$(HOST_NET_WAIT=0 R4=$R net_t net_a "$B")|$(HOST_NET_WAIT=0 net_t net_a "$B")"
+G=$(mktemp -d); mkdir -p "$G"/enp1s0/device "$G/vmbr0"; echo 0 >"$G/enp1s0/carrier"; ln -s ../enp1s0 "$G/vmbr0/lower_enp1s0"
+eq "net_after: the router is a guest and answers, but the cable side is dead" "lost: no network card with a link under vmbr0, network card enp1s0 has no link" \
+   "$(SYS=$G HOST_NET_WAIT=0 R4=$R UP=192.0.2.1 net_t net_a "$B")"
+eq "net_after: no card had a link before: not asked for" "fine" "$(SYS=$G HOST_NET_WAIT=0 R4=$R UP=192.0.2.1 net_t net_a "4 192.0.2.1 vmbr0 -  / enp1s0")"
+rm -r "$G/enp1s0" "$G/vmbr0/lower_enp1s0"; mkdir -p "$G/enp9s0/device"
+W=$(SYS=$G HOST_NET_WAIT=0 R4=$R net_t net_a "$B"); W=${W#lost: }
+eq "net_after: the card has another name" "no answer from the router 192.0.2.1 (vmbr0), network card enp1s0 is gone, new network card: enp9s0" "$W"
+eq "the reason of a lost network survives the note on the EFI partition" "no network: $W" \
+   "$( ( eval "$(sed -n '/^kv() {/,/^}/p' "$LIB/host.sh")"; f=$(mktemp); kv "$f" "REASON=no network: $W"; conf_load marker "$f"; rm -f "$f"; printf %s "$REASON" ) )"
+net_g() { ( g_cfg() { case $1 in 101) echo "net0: name=eth0,bridge=vmbr0,hwaddr=02:00:00:00:00:02,type=veth" ;; 102) echo "net0: virtio=02:00:00:00:00:0A,bridge=vmbr0" ;; esac; }; net_guest "$@" ); }
+eq "net_guest: the router is one of the guests, none of them, has no known address; no guests" "102|||" \
+   "$(net_g "4 192.0.2.1 vmbr0 02:00:00:00:00:0a enp1s0 / enp1s0" 101 102)|$(net_g "$B" 101 102)|$(net_g "4 192.0.2.1 vmbr0 -  / enp1s0" 101 102)|$(net_g "$B")"
+net_v() { ( command() { [ "$2" = "$TOOL" ]; }; net_verdict "$1" "$B" ) | paste -sd'|'; }
+eq "net_verdict: works again after the rollback; the names can be pinned" \
+   "The router answers again: the update had broken the network.|The network card had another name after it. Pin the names before the next update: proxmox-network-interface-pinning generate" \
+   "$(TOOL=proxmox-network-interface-pinning HOST_NET_WAIT=0 R4=$R UP=192.0.2.1 net_t net_v "no network: $W")"
+eq "net_verdict: no other name: no advice about names; still no network: not the update" \
+   "The router answers again: the update had broken the network.|Still no network (no answer from the router 192.0.2.1 (vmbr0)), so the update may not be the cause: look at the router, the switch and the cable." \
+   "$(TOOL=pve-network-interface-pinning HOST_NET_WAIT=0 R4=$R UP=192.0.2.1 net_t net_v "no network: no default route")|$(TOOL="" HOST_NET_WAIT=0 R4=$R net_t net_v "no network: $W")"
+eq "check after a reboot: the network after the guests (the router can be one), before the admin's own checks" "guests_start net_after hc_after" \
+   "$(sed -n '/^        guests_start "/,/POSTBOOT bad/p' "$LIB/host.sh" | grep -oE 'guests_start "|net_after "|hc_after "' | tr -d ' "' | paste -sd' ')"
+rm -rf "$NF" "$G"; unset -f net_t net_b net_a net_v net_g; unset R B W G
 eq "services_lost: down before the reboot too -> not counted; newly down -> counted" "|postfix|pmgproxy postfix" \
    "$(services_lost "pmgpolicy" "pmgpolicy" | paste -sd' ')|$(services_lost "pmgpolicy" "pmgpolicy postfix" | paste -sd' ')|$(services_lost "" "pmgproxy postfix" | paste -sd' ')"
 settle() { # DOWN-BEFORE N: pveproxy is still down at the first N looks -> what is left|number of looks
@@ -538,6 +603,7 @@ eq "rollback plan: VM backup, stopped" "qmrestore local:backup/v.vma.zst 900 --f
 echo "== config parser (ppconf.py: nothing in a config file is executed)"
 PPC() { python3 -I "$LIB/ppconf.py" "$@"; }
 cf() { local f; f=$(mktemp); printf '%s\n' "$2" >"$f"; PPC "$1" "$f" 2>&1 | sed "s|^$f:|L|"; rm -f "$f"; }
+eq "config: HOST_CHECKS is a global list" "HOST_CHECKS=(mount:/mnt/nas 'cmd:a | b')|1" "$(cf global "HOST_CHECKS=(\"mount:/mnt/nas\" 'cmd:a | b')")|$(cf guest 'HOST_CHECKS=(a)' | grep -c 'global setting')"
 eq "scalars: bare, quoted, empty, comments" "KEEP_SNAPSHOTS=2|NTFY_URL=http://x/y|PING_URL='a b'|WEBHOOK_AUTH_HEADER='Authorization: Bearer \$X'|GITHUB_TOKEN=''" \
    "$(cf global $'# c\n\nKEEP_SNAPSHOTS=2   # two\nNTFY_URL=http://x/y\nPING_URL="a b" # c\nWEBHOOK_AUTH_HEADER=\'Authorization: Bearer $X\'\nGITHUB_TOKEN=' | paste -sd'|')"
 eq "list over several lines with comments" "APPS=(helper compose:/opt/a pin:/opt/b:V:o/r:minor)|CHECKS=('http://{ip}/|\"ok\":true' 'tcp:{ip}:22')" \
@@ -1016,6 +1082,38 @@ RO=$( GL=CT; log() { :; }; notice() { printf 'N %s\n' "$1"; }; SECURITY_RADAR=1;
       radar_os 9 test apt-get; echo "FIXES=$FIXES"; rm -rf "$RADAR_DIR" )
 eq "radar_os: CVEs fixed tonight, severity counted, KEV hit noticed" \
    "N kev:CT9:CVE-2025-59375|FIXES=22 CVE(s) (1 high); actively exploited: CVE-2025-59375" "$(paste -sd'|' <<<"$RO")"
+# security repository check: @@conf = what apt is set up with, @@have = the package lists it holds
+sr() { printf '%s\n' "$@" | secrepo_state | tr '\t' ' '; }
+eq "secrepo: set up and downloaded -> ok" "ok" "$(sr '@@os debian trixie' '@@conf trixie' '@@conf trixie-security' '@@have trixie|trixie' '@@have trixie-security|trixie-security')"
+eq "secrepo: no security suite -> missing" "missing debian trixie" "$(sr '@@os debian trixie' '@@conf trixie' '@@conf trixie-updates' '@@have trixie|trixie')"
+eq "secrepo: no sources at all -> missing" "missing debian trixie" "$(sr '@@os debian trixie')"
+eq "secrepo: left at the old release after an upgrade -> other" "other debian trixie bookworm-security" \
+   "$(sr '@@os debian trixie' '@@conf trixie' '@@conf bookworm-security' '@@have trixie|trixie' '@@have bookworm-security|bookworm-security')"
+eq "secrepo: old one left next to the right one -> ok" "ok" "$(sr '@@os debian trixie' '@@conf bookworm-security' '@@conf trixie-security' '@@have trixie-security|trixie-security')"
+eq "secrepo: set up, but only the others were downloaded -> nolist" "nolist debian trixie" "$(sr '@@os debian trixie' '@@conf trixie' '@@conf trixie-security' '@@have trixie|trixie')"
+eq "secrepo: no lists at all (cleaned) -> not judged" "ok" "$(sr '@@os debian trixie' '@@conf trixie-security')"
+eq "secrepo: stable-security is this release -> ok" "ok" "$(sr '@@os debian trixie' '@@conf stable-security' '@@have stable-security|trixie-security')"
+eq "secrepo: stable-security has moved on -> other" "other debian bookworm stable-security" "$(sr '@@os debian bookworm' '@@conf stable-security' '@@have stable-security|trixie-security')"
+eq "secrepo: old naming buster/updates; Ubuntu" "ok|ok|missing ubuntu noble" \
+   "$(sr '@@os debian buster' '@@conf buster/updates' '@@have buster/updates|buster')|$(sr '@@os ubuntu noble' '@@conf noble-security' '@@have noble-security|noble')|$(sr '@@os ubuntu noble' '@@conf noble' '@@have noble|noble')"
+eq "secrepo: not Debian/Ubuntu, sid, no apt answer -> unknown" "unknown" "$(sr '')"
+SC=$( GL=CT; notice() { printf 'N %s|%s\n' "${1%:*}" "$2"; }; gsh() { printf '@@os debian bookworm\n@@conf bookworm\n@@have bookworm|bookworm\n'; }
+      secrepo_check 101 web; echo "S=$SECREPO"; SECURITY_REPO_CHECK=0; secrepo_check 101 web; echo "off S=$SECREPO"
+      SECURITY_REPO_CHECK=1; secrepo_check host pve ""; echo "host without an answer S=$SECREPO" )
+eq "secrepo_check: notice with the line to add; off; an empty answer for the host never asks a guest" \
+   "N secrepo:CT101:missing:bookworm|CT101 web: apt has no security repository for bookworm, so this system gets no security fixes and only looks up to date. Add to its apt sources: deb http://security.debian.org/debian-security bookworm-security main|S=no security repository for bookworm|off S=|host without an answer S=" \
+   "$(paste -sd'|' <<<"$SC")"
+# the real query against real apt, with its own sources and lists
+if command -v apt-get >/dev/null 2>&1; then
+    SD=$(mktemp -d); mkdir -p "$SD/lists/partial" "$SD/parts"
+    printf 'deb http://deb.debian.org/debian trixie main\ndeb-src http://security.debian.org/debian-security trixie-security main\n' >"$SD/l"
+    printf 'Types: deb\nURIs: http://security.debian.org/debian-security\nSuites: bookworm-security\nComponents: main contrib\n\nTypes: deb\nURIs: http://x.example\nSuites: off-security\nComponents: main\nEnabled: no\n' >"$SD/parts/a.sources"
+    printf 'Dir::Etc::SourceList "%s/l"; Dir::Etc::SourceParts "%s/parts"; Dir::State::lists "%s/lists";\n' "$SD" "$SD" "$SD" >"$SD/apt.conf"
+    printf 'ID=debian\nVERSION_ID=13\nVERSION_CODENAME=trixie\n' >"$SD/os"
+    eq "SECREPO_SH: apt's own reading of .list and deb822; deb-src and disabled entries don't count" "@@os debian trixie|@@conf bookworm-security|@@conf trixie" \
+       "$(APT_CONFIG=$SD/apt.conf sh -c "${SECREPO_SH/\/etc\/os-release/$SD/os}" | paste -sd'|')"
+    rm -rf "$SD"
+fi
 RT2=$( RUN_DIR=$(mktemp -d); DRY_RUN=1; log() { :; }; FIXES='3 CVE(s) (1 high)'; EOL='PostgreSQL 14: end of life since 2026-11-12'; ADVISORIES='Jellyfin 10.11.6: 2 critical'
        result "ct=102 name=beta status=updated pkgs=3"; cat "$RUN_DIR/results"; rm -rf "$RUN_DIR" )
 eq "result line carries fixes=, advisories=, eol=" 'ct=102 name=beta status=updated pkgs=3 fixes="3 CVE(s) (1 high)" advisories="Jellyfin 10.11.6: 2 critical" eol="PostgreSQL 14: end of life since 2026-11-12"' "$RT2"
@@ -1582,6 +1680,42 @@ eq "os_update online dnf: a held major's newest same-major version is fetched an
 eq "bisect final round keeps the quarantine holds" "libq libsus" "$( (log() { :; }; base=/dev/null; HELD_NAMES=libq; BISECT_ROUNDS=0; bisect_reset() { :; }; health_wait() { return 0; }
     os_update() { echo "$4" >"$PP_STATE_DIR/ou"; }; RUN_DIR=$(mktemp -d); bisect_try_without 100 apt-get libsus; cat "$PP_STATE_DIR/ou"; rm -rf "$RUN_DIR") )"
 
+echo "== commands before and after an update (hooks.sh)"
+# gsh = the guest: "bad*" fails; everything that happens is a line in $HL
+hk() { # PRE POST SCRIPT -> what happened, |-separated
+    ( HL=$(mktemp); GL=CT; OS_UPDATE=1; APPS=(); APPS_DEFER=0; PRE_UPDATE=$1; POST_UPDATE=$2; HOOK_OPEN=0; HOOK_PRE_DONE=0; HSTATE=running
+      log() { :; }; notice() { echo "notice ${1%%:*}" >>"$HL"; }; g_status() { echo "$HSTATE"; }; g_kind() { echo lxc; }; g_cli() { echo true; }
+      lvm_quiet() { echo rollback >>"$HL"; }; gsh() { echo "$2" >>"$HL"; [[ $2 != bad* ]]; }
+      health_wait() { echo health >>"$HL"; }; major_pin_apply() { :; }; wait_booted() { :; }; os_update() { echo update >>"$HL"; }
+      ( eval "$3" ); paste -sd'|' "$HL"; rm -f "$HL" ) }
+eq "hooks: before, after (once, although the exit trap follows)" "pre|update|post|health" "$(hk pre post 'hook_pre 1 a; os_update; hook_post 1; health_wait')"
+eq "hooks: an early exit still runs the second command" "pre|post" "$(hk pre post 'hook_pre 1 a; exit 0')"
+eq "hooks: a failed first command: rc 1, then the second" "badpre|rc=1|post" "$(hk badpre post 'hook_pre 1 a || echo rc=1 >>"$HL"; hook_post 1')"
+eq "hooks: after a rollback the second command runs again" "pre|post|health|rollback|post" "$(hk pre post 'hook_pre 1 a; hook_post 1; health_wait; rollback 1 s 1; hook_post 1')"
+eq "hooks: a rollback without a first run (stopped guest that failed to start): nothing" "rollback" "$(hk pre post 'rollback 1 s 0; hook_post 1')"
+eq "hooks: each bisect round, before its health check" "pre|rollback|update|post|health|rollback|update|post|health" \
+   "$(hk pre post 'snap=s; base=/dev/null; RUN_DIR=/tmp; HELD_NAMES=""; BISECT_ROUNDS=0; os_update() { echo update >>"$HL"; }; hook_pre 1 a; HOOK_OPEN=0; RUN_DIR=$(mktemp -d); bisect_try_without 1 apt-get x; bisect_try_without 1 apt-get y; rm -rf "$RUN_DIR"')"
+eq "hooks: a failed second command is a notice, rc 0; quiet in a clone" "pre|badpost|notice post-update|rc=0|pre|badpost" \
+   "$(hk pre badpost 'hook_pre 1 a; hook_post 1; echo rc=$? >>"$HL"')|$(hk pre badpost 'hook_pre 1 a; hook_post 1 quiet')"
+eq "hooks: not in a stopped guest; only one of the two set" "pre|pre|post" "$(hk pre post 'hook_pre 1 a; HSTATE=stopped; hook_post 1')|$(hk pre '' 'hook_pre 1 a; hook_post 1')|$(hk '' post 'hook_pre 1 a; hook_post 1')"
+hd() { ( PRE_UPDATE=$1; POST_UPDATE=""; OS_UPDATE=$2; APPS=(${4:+"$4"}); APPS_DEFER=${5:-0}; hook_due "$3" && echo y || echo n ); }
+eq "hook_due: pending, none, OS_UPDATE=0, apps, apps deferred, not configured" "y n n y n n" "$(hd x 1 3) $(hd x 1 0) $(hd x 0 3) $(hd x 1 0 pihole) $(hd x 1 0 pihole 1) $(hd '' 1 3)"
+eq "config: PRE_UPDATE/POST_UPDATE per guest only" "PRE_UPDATE='a > b && c'|1" "$(cf guest "PRE_UPDATE='a > b && c'")|$(cf global 'PRE_UPDATE=x' | grep -c 'per-guest setting')"
+
+echo "== Uptime Kuma maintenance windows (kuma.py, kuma.sh; the real thing: tests/kuma-test.sh)"
+KP() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import kuma; from datetime import datetime; exec(sys.argv[2])' "$LIB" "$1"; }
+eq "kuma: Socket.IO packets" "[('ping', None, None), ('ack', 12, [{'ok': True}]), ('event', None, ['info', 1]), ('other', None, '40{}')]" \
+   "$(KP 'print(kuma.parse_packets("2\x1e4312[{\"ok\":true}]\x1e42[\"info\",1]\x1e40{}"))')"
+eq "kuma: by name (all with it), by number, a name that is a number wins, unknown" "([1, 3, 2, 4], ['x', '9'])" \
+   "$(KP 'print(kuma.find_monitors({"1":{"name":"A"},"2":{"name":"B"},"3":{"name":"A"},"4":{"name":"7"}}, ["A","2","7","x","9","A"]))')"
+eq "kuma: only our own ended windows are cleaned up" "[5]" \
+   "$(KP 'print(kuma.ended_windows({"5":{"title":"pve-patchpilot: a","status":"ended"},"6":{"title":"pve-patchpilot: b","status":"under-maintenance"},"7":{"title":"mine","status":"ended"}}))')"
+eq "kuma: window in UTC, from a minute ago, across midnight" "['2026-12-23T22:59:00', '2026-12-24T01:00:00'] UTC" \
+   "$(KP 'w=kuma.window("t",120,datetime(2026,12,23,23,0)); print(w["dateRange"], w["timezoneOption"])')"
+KS=$( log() { echo "$*"; }; sleep() { :; }; KUMA_URL=http://127.0.0.1:9; KUMA_WIN=x; kuma_start t; echo "none:$KUMA_WIN"; kuma_start t A; echo "win=$KUMA_WIN rc=$?"; kuma_stop 5 0; kuma_stop ""; echo "rc=$?" )
+eq "kuma: unreachable -> a warning each time, never an error" "none:|1|win= rc=0|1|rc=0" \
+   "$(sed -n 1p <<<"$KS")|$(grep -c 'WARN: Uptime Kuma: no maintenance window:.*alerts stay on' <<<"$KS")|$(grep '^win' <<<"$KS")|$(grep -c 'could not close maintenance window 5.*ends by itself' <<<"$KS")|$(tail -n 1 <<<"$KS")"
+
 echo "== helper script review (scriptdiff.py)"
 SD() { python3 -I "$LIB/scriptdiff.py" "$1" "$2" ${4:+"$4"} <"$PP_FIXTURES/helperdiff/$3.json" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["risk"], d["files"], d["added"]); [print("H", x.split(" (")[0]) for x in d["hold"]]; [print("I", x.split(" (")[0]) for x in d["info"]]' | paste -sd'|'; }
 eq "benign change in the app's script: nothing"          "none 1 2" "$(SD ct/homarr.sh '' benign)"
@@ -1990,6 +2124,18 @@ rm -rf "$CU"
 
 echo "== docker image preflight (imgcheck.py)"
 IC="python3 -I $LIB/imgcheck.py"
+IWS=$(mktemp -u); D=86400
+iw() { printf '%s\n' "${@:3}" | $IC wait "$IWS" "${G:-100}" /srv/app "$1" "$2" | paste -sd'|'; }
+eq "image wait: a new image waits; an unchanged service doesn't" "app bbb 0 0" "$(iw 3 $((100*D)) 'app sha256:bbb sha256:aaa' 'db sha256:x sha256:x')"
+eq "image wait: other guest, same project folder: its own clock" "app bbb 0 0" "$(G=101 iw 3 $((102*D)) 'app sha256:bbb sha256:aaa')"
+eq "image wait: day 2 still waits; replaced on day 2 -> the wait starts again; day 5 goes in" "app bbb 2 2|app ccc 0 2|app ccc 2 4|" \
+   "$(iw 3 $((102*D)) 'app sha256:bbb sha256:aaa')|$(iw 3 $((102*D)) 'app sha256:ccc sha256:aaa')|$(iw 3 $((104*D)) 'app sha256:ccc sha256:aaa')|$(iw 3 $((105*D)) 'app sha256:ccc sha256:aaa')"
+eq "image wait: installed -> forgotten; the other guest's row stays" "1" "$(iw 3 $((106*D)) 'app sha256:ccc sha256:ccc' >/dev/null; wc -l <"$IWS")"
+eq "image wait: a run a few minutes early still counts as N days" "app d 0 0|" "$(iw 3 $((200*D)) 'app d c')|$(iw 3 $((203*D - 1200)) 'app d c')"
+iw 3 $((206*D)) 'app c c' >/dev/null
+eq "image wait: a tag that changes every day goes in after 14 days" "14" "$(n=0; for i in $(seq 0 20); do [ -n "$(iw 3 $(((300+i)*D)) "app new$i c")" ] || break; n=$((n+1)); done; echo $n)"
+eq "image wait: the clock set back, a damaged state file: starts again" "app e 0 0|app e 0 0" "$(iw 3 $((400*D)) 'app e c' >/dev/null; iw 3 $((390*D)) 'app e c')|$(echo garbage >"$IWS"; iw 3 $((400*D)) 'app e c')"
+rm -f "$IWS"
 PW=$(mktemp -d)
 pf_setup() { # compose-json old-config-json new-config-json files-lines
     printf '%s' "$1" >"$PW/config.json"

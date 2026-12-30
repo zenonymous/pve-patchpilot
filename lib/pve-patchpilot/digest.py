@@ -95,6 +95,9 @@ def render(lines, frm, to, held=None):
     eol = [(label, n, kv["eol"]) for label, (n, kv) in last.items() if kv.get("eol")]
     if adv:
         out += ["", "Open security advisories:"] + [f"- {l} {n}: {a}" for l, n, a in sorted(adv, key=lambda x: sortkey(x[0]))]
+    rep = [(label, n, kv["secrepo"]) for label, (n, kv) in last.items() if kv.get("secrepo")]
+    if rep:
+        out += ["", "No security fixes:"] + [f"- {l} {n}: {a}" for l, n, a in sorted(rep, key=lambda x: sortkey(x[0]))]
     if eol:
         out += ["", "End of life:"] + [f"- {l} {n}: {a}" for l, n, a in sorted(eol, key=lambda x: sortkey(x[0]))]
     if host:

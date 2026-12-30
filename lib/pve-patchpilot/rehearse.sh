@@ -117,10 +117,12 @@ rehearse() {
         # exactly the update the real guest would get (mode + quarantine holds), from the downloaded cache
         out=$(OS_OFFLINE=1 os_update "$id" "$pm" "$OS_UPDATE" "$HELD_NAMES" 2>&1) || { printf '%s\n' "$out" >"$RUN_DIR/osupdate.$id"; echo "update failed in the clone: $(grep -m1 -E '^E:|Error' <<<"$out")" >"$RUN_DIR/rh.$id"; exit 1; }
         [ "${APPS_DEFER:-0}" = 1 ] || for a in "${APPS[@]}"; do
+            [ "${IMAGE_MIN_AGE_DAYS:-0}" -gt 0 ] && break   # downloaded images may still be waiting: only the OS update is rehearsed
             case $a in compose:*|immich:*|pin:*) gsh "$id" 'cd "$1" && docker compose up -d --pull never' "$(app_dir "$a")" >/dev/null 2>&1 ;; esac
         done
         # a new kernel or libc: reboot the clone too, so it is checked the way the real guest will run
         if g_reboot_needed "$id"; then g_reboot "$id" 9>&-; sleep 5; rh_wait "$id" || { echo "the clone did not come back after its reboot" >"$RUN_DIR/rh.$id"; exit 1; }; fi
+        hook_post "$id" quiet   # the clone was made after PRE_UPDATE
         if health_wait "$id" "$RUN_DIR/base.$id"; then exit 0; fi
         echo "$HEALTH_MSG" >"$RUN_DIR/rh.$id"; exit 1
     ) || r=$?

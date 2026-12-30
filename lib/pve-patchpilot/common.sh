@@ -97,6 +97,9 @@ PING_URL_STOPPED=""         # monthly stopped-guest run
 PING_URL_HOST=""            # weekly host run
 PING_STYLE=auto             # auto | healthchecks | kuma
 KUMA_PUSH_URL=""            # legacy alias for PING_URL
+KUMA_URL=""; KUMA_USER=""; KUMA_PASSWORD=""; KUMA_TOKEN=""   # Uptime Kuma: maintenance windows during updates (kuma.sh)
+KUMA_WINDOW_MIN=120         # such a window ends by itself after this many minutes
+KUMA_HOST_MONITORS=()       # monitors to cover while the host reboots
 GITHUB_TOKEN=""             # optional; raises the GitHub API limit from 60 to 5000 req/h
 SNAP_PREFIX=patchpilot
 KEEP_SNAPSHOTS=5
@@ -121,11 +124,13 @@ TAG_PREFIX=patchpilot       # PVE tags: <prefix>-exclude | -notify | -security |
 APP_MAJOR_GUARD=1
 SECURITY_RADAR=1            # match installed app versions against their published security advisories; notices; fixes skip PIN_MIN_AGE_DAYS
 CVE_LOOKUP=osv              # which CVEs pending OS updates fix: osv (api.osv.dev, source package names + versions only) | off
+SECURITY_REPO_CHECK=1       # Debian/Ubuntu guests and the host: warn when apt has no security repository for the running release
 EOL_RADAR=1                 # OS releases and runtimes (Node.js, PostgreSQL, ...) past or near their end of life (endoflife.date)
 RESTART_OUTDATED=auto       # after an update: restart services that still run replaced code; reboot the guest if PID 1/dbus is affected (auto | units | off)
 VENDOR_MAJOR_GUARD=1        # packages from vendor repositories (Jellyfin, ntfy, Docker, PPAs) stay on their major version; a new major is a notice
 APT_DISTRO_ORIGINS='^(Debian|Debian Backports|Ubuntu|Devuan|Raspbian)$'   # apt origins (o=) of the distribution itself: never held
 DNF_DISTRO_REPOS='^(baseos|appstream|extras|crb|powertools|highavailability|resilientstorage|rt|nfv|sap|saphana|devel|plus|epel.*|fedora|updates.*)$'
+IMAGE_MIN_AGE_DAYS=0        # compose: apps: a new image waits until it was first seen this many days ago (0 = off; at most 14 days in all)
 COMPOSE_REMOVE_OLD_IMAGES=1 # after compose up: remove images the project used before and nothing uses now
 CANARY_MAX_DROP_PCT=5       # data checks (CANARIES in guests.d): a count that drops more than this during an update -> rollback
 COMPOSE_PREFLIGHT=1         # before compose up: check each new image still fits its compose file (healthcheck program, user, volumes, ports)
@@ -157,6 +162,9 @@ QUARANTINE_DAYS=14          # a package version that broke a guest is held back 
 HOST_ROOT_SNAPSHOT=1        # before a host upgrade: snapshot of / (LVM with free space in its VG, or ZFS root + systemd-boot); dropped after a good boot
 HOST_SNAP_MIN_GB=2          # skip the snapshot if less than this is free in the VG (ZFS: in the pool, which must also be < 90 % full)
 HOST_SNAP_MAX_GB=16         # snapshot size: min(this, VG free - 1 GB); it only has to hold the blocks the upgrade changes
+HOST_CHECKS=()              # your own checks of the host: worked before a host update, fails after its reboot -> rollback (hostchecks.sh)
+HOST_CHECK_WAIT=180         # seconds a failing one gets to recover after the reboot
+HOST_NET_WAIT=600           # seconds the default router gets to answer again after a host update's reboot, else rollback; 0 = no check (hostnet.sh)
 HOST_ROLLBACK=1             # post-boot check failed and a valid root snapshot exists: merge it back and reboot (then: hold)
 HELPER_REVIEW=1             # helper apps: review what changed in the community scripts before running a newer commit
 METRICS_FILE=auto           # Prometheus textfile: auto = /var/lib/prometheus/node-exporter/pve-patchpilot.prom if that dir exists; "" = off

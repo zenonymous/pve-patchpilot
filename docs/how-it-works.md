@@ -114,7 +114,8 @@ nameserver in /etc/resolv.conf).
    - with the kernel trial set up, the new kernel boots once (UEFI `BootNext` + GRUB; with `proxmox-boot-tool`
      systemd-boot's one-shot entry, or GRUB's on legacy BIOS) while the old one stays the default;
    - after boot, `pve-patchpilot-postboot.service` (60 s delay) checks the kernel and the product's services (waits up to 3
-     minutes for one that is still starting), starts missing guests (tried again for 5 minutes), lists failed units, notifies;
+     minutes for one that is still starting), starts missing guests (tried again for 5 minutes), lists failed units,
+     waits for the default router to answer if it did before the update (up to 10 minutes), notifies;
      a failed check rolls the root back (LVM: merge at the next boot; ZFS: a one-shot boot whose initramfs runs `zfs rollback`).
 
 ## Config reference (`/etc/pve-patchpilot/pve-patchpilot.conf`)
@@ -126,7 +127,7 @@ GUEST_CMD_TIMEOUT(3600) HEALTH_TIMEOUT(180) RETRY_WAIT(60) BOOT_TIMEOUT(180) ORD
 APP_MAJOR_GUARD(1) VENDOR_MAJOR_GUARD(1) APT_DISTRO_ORIGINS DNF_DISTRO_REPOS RESTART_OUTDATED(auto) IMMICH_ACK(= PIN_ACK_IMMICH_VERSION) LOCK_WAIT_GUESTS(3600) LOCK_WAIT_HOST(14400) HOST_REBOOT(1) ROOT_UNLOCK_UNATTENDED(0)
 NEXT_DEBIAN_CODENAME(""=host codename + 1: trixie -> forky) ALLOW_CLUSTER(0) CLUSTER_LOCK_WAIT_MIN(90) CLUSTER_LOCK_MAX_H(6) PROTECTED_HOST_PKGS`
 
-Radar (global; the first two per guest too): `SECURITY_RADAR(1) EOL_RADAR(1) CVE_LOOKUP(osv|off)`; per guest
+Radar (global; the first three per guest too): `SECURITY_RADAR(1) EOL_RADAR(1) SECURITY_REPO_CHECK(1) CVE_LOOKUP(osv|off)`; per guest
 `ADVISORY_REPOS=("pkg=owner/repo")`.
 
 Watching and history (global): `COMPOSE_PREFLIGHT(1) CANARY_MAX_DROP_PCT(5) POOL_FORECAST_DAYS(21) SNAP_BUDGET_GB(0=off)
@@ -140,7 +141,7 @@ NOTIFY_FALLBACK_HOURS(12) NTFY_COMMAND_TOPIC NTFY_BUTTON_TOKEN NTFY_LISTEN_TOKEN
 `approve|snooze ID --via phone` for commands that pass `listen.py check` (HMAC with `command.key`, expiry, single use).
 
 Per guest (`guests.d/<id>.conf`): `MODE OS_UPDATE(1|security|0) KEEP_SNAPSHOTS AUTO_ROLLBACK APPS CHECKS DOCKER_HEALTH_IGNORE
-HEALTH_TIMEOUT HELPER_REPO HELPER_VERSION_FILE HELPER_ACK COMPOSE_PREFLIGHT_ACK CANARIES PKG_ALLOW_MAJOR ADVISORY_REPOS`, plus these globals per guest: `KEEP_SNAPSHOTS FSTRIM VZDUMP_STORAGE GUEST_CMD_TIMEOUT HEALTH_TIMEOUT RETRY_WAIT BOOT_TIMEOUT APP_MAJOR_GUARD VENDOR_MAJOR_GUARD RESTART_OUTDATED COMPOSE_REMOVE_OLD_IMAGES COMPOSE_PREFLIGHT CANARY_MAX_DROP_PCT LINK_IGNORE LINK_PATHS GUEST_DISK_WARN_PCT FAILED_UNITS_IGNORE HISTORY HELPER_SOURCE HELPER_COOLDOWN_DAYS PIN_MIN_AGE_DAYS IMMICH_ACK PIN_ACK_<VAR>`.
+HEALTH_TIMEOUT HELPER_REPO HELPER_VERSION_FILE HELPER_ACK COMPOSE_PREFLIGHT_ACK CANARIES PRE_UPDATE POST_UPDATE KUMA_MONITORS PKG_ALLOW_MAJOR ADVISORY_REPOS`, plus these globals per guest: `KEEP_SNAPSHOTS FSTRIM VZDUMP_STORAGE GUEST_CMD_TIMEOUT HEALTH_TIMEOUT RETRY_WAIT BOOT_TIMEOUT APP_MAJOR_GUARD VENDOR_MAJOR_GUARD RESTART_OUTDATED COMPOSE_REMOVE_OLD_IMAGES COMPOSE_PREFLIGHT CANARY_MAX_DROP_PCT LINK_IGNORE LINK_PATHS GUEST_DISK_WARN_PCT FAILED_UNITS_IGNORE HISTORY HELPER_SOURCE HELPER_COOLDOWN_DAYS PIN_MIN_AGE_DAYS IMMICH_ACK PIN_ACK_<VAR>`.
 
 Host updates, storage and what is kept (`*` = per guest too):
 
@@ -151,8 +152,12 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `HOST_SNAP_MIN_GB` | 2 | No root snapshot if less than this is free (volume group, or ZFS pool) |
 | `HOST_SNAP_MAX_GB` | 16 | LVM: largest size of the root snapshot |
 | `KERNEL_TRIAL` | 1 | Boot a new kernel once before it becomes the default; only after `host --setup-kernel-trial` |
+| `HOST_CHECKS` | | Your own checks of the host after its reboot; one that worked before and fails now counts as a failed update |
+| `HOST_CHECK_WAIT` | 180 | Seconds those checks get to succeed |
+| `HOST_NET_WAIT` | 600 | Seconds the default router gets to answer again after a host update's reboot; no answer counts as a failed update. `0`: no network check |
 | `STORAGE_MAX_PCT` | 92 | Storage other than LVM-thin and ZFS: no update above this use |
 | `STORAGE_WARN_PCT` | 85 | The same storage: warn above this use |
+| `IMAGE_MIN_AGE_DAYS` * | 0 | Install a new Docker image only after it stayed the same for this many days, at most 14 (0 = right away) |
 | `REHEARSE` * | 0 | Try each apt/dnf update on an offline clone first (LVM-thin or ZFS) |
 | `HELPER_REVIEW` * | 1 | Review what changed in the community scripts before a helper app runs a newer commit |
 | `KEEP_FAILED_STATE` * | 1 | Failed update: snapshot the broken state before rolling back (LVM-thin only) |
@@ -167,6 +172,10 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `BISECT_MAX_MINUTES` * | 60 | Limit: minutes |
 | `BISECT_MAX_CULPRITS` * | 2 | Limit: packages held back at most |
 | `QUARANTINE_DAYS` | 14 | How long a package version that broke a guest is held back |
+| `KUMA_URL` | | Uptime Kuma's address, for maintenance windows during updates |
+| `KUMA_USER`, `KUMA_PASSWORD`, `KUMA_TOKEN` | | Its login |
+| `KUMA_HOST_MONITORS` | | Monitors or groups in maintenance while the host reboots |
+| `KUMA_WINDOW_MIN` | 120 | A window ends by itself after this many minutes |
 | `METRICS_FILE` | auto | Prometheus textfile; `auto` = in node-exporter's folder if that exists, empty = off |
 
 Older names that still work: `KUMA_PUSH_URL` (now `PING_URL`) and `IMMICH_MIN_AGE_DAYS` (now `PIN_MIN_AGE_DAYS`).

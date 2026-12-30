@@ -68,6 +68,8 @@ doctor_main() {
         echo; doctor_verdict "$N_OK" "$N_WARN" "$N_BAD"; return $?
     fi
     # shellcheck source=/dev/null
+    . "$PP_LIB_DIR/hostchecks.sh"
+    . "$PP_LIB_DIR/hostnet.sh"
     . "$PP_LIB_DIR/guests.sh"   # functions + common.sh (config loaded); main() is guarded
     PP_TAG=pve-patchpilot-doctor
     [ "$report" = 1 ] && { doctor_report; return 0; }
@@ -116,6 +118,13 @@ except Exception: print("?")')"
     [ -r "$PP_STATE_DIR/kernel-held" ] && warn "kernel $(cut -d' ' -f1 "$PP_STATE_DIR/kernel-held") failed its trial boot and is held back" "wait for a newer kernel, or remove $PP_STATE_DIR/kernel-held to try it again"
     s=$(services_down | paste -sd' ')
     [ -n "$s" ] && warn "not running: $s (the check after a reboot reports these, but doesn't roll back for a service that was already down)" "systemctl status $s"
+    if net_before; then ok "network after a host update: the router must answer again, as it does now ($NET_ROUTER${NET_CARDS:+, $NET_CARDS})"
+    elif [ "$HOST_NET_WAIT" = 0 ]; then info "network after a host update: not checked (HOST_NET_WAIT=0)"
+    else warn "network after a host update: can't be checked, $NET_WHY" "only a router that answered before the update can show that the host came back without network"; fi
+    for s in "${HOST_CHECKS[@]}"; do
+        if hc_one "$s"; then ok "host check: $s"
+        else warn "host check fails: $s${HC_WHY:+ ($HC_WHY)}" "until it passes, it doesn't protect a host update (HOST_CHECKS in pve-patchpilot.conf)"; fi
+    done
     [ -e "$PP_STATE_DIR/host-hold" ] && warn "host updates are on hold: $(cat "$PP_STATE_DIR/host-hold")" "pve-patchpilot host --release-hold"
     if root_unlock_prompt; then warn "host reboots are held: $UNLOCK_WHY" "reboot by hand when you can type it; ROOT_UNLOCK_UNATTENDED=1 if it unlocks by itself. Simpler: an unencrypted root with only the guest data encrypted (docs/safety-model.md)"; fi
     local eds
@@ -126,6 +135,8 @@ except Exception: print("?")')"
     local hl
     hl=$(notice() { :; }; GL="" radar_eol host "$(hostname)" "$(host_eol_lines)"; printf '%s' "$EOL")
     [ -n "$hl" ] && warn "end of life: $hl" "plan the upgrade (pve-patchpilot never upgrades Proxmox VE majors)"
+    hl=$(notice() { :; }; GL="" secrepo_check host "$(hostname)" "$(sh -c "$SECREPO_SH" 2>/dev/null)"; printf '%s' "$SECREPO")
+    [ -n "$hl" ] && warn "the host gets no Debian security fixes: $hl" "check its apt sources (deb http://security.debian.org/debian-security CODENAME-security main)"
     # host services on replaced code (report only: the host's services are never restarted by pve-patchpilot)
     local hp hu hw
     hp=$(sh -c "$OUTDATED_SH" 2>/dev/null | outdated_plan)
@@ -197,6 +208,15 @@ print(len(m), ", ".join("%s -> %s" % (x["name"], "/".join(x.get("target") or [])
         warn "no dead-man's-switch pings: a run that never happens (timer off, host down) stays silent" "PING_URL / PING_URL_HOST: healthchecks.io or an Uptime Kuma push monitor"
     else
         for t in PING_URL PING_URL_STOPPED PING_URL_HOST; do [ -n "${!t}" ] && ok "$t set (${!t%%\?*})" || info "$t not set"; done
+    fi
+    if [ -n "$KUMA_URL" ]; then
+        local km=() kf
+        mapfile -t km < <(printf '%s\n' "${KUMA_HOST_MONITORS[@]}"; for kf in "$PP_CONF_DIR"/guests.d/*.conf; do
+            [ -r "$kf" ] && ( KUMA_MONITORS=(); conf_load guest "$kf" 2>/dev/null; printf '%s\n' "${KUMA_MONITORS[@]}" ); done)
+        mapfile -t km < <(printf '%s\n' "${km[@]}" | sed '/^$/d' | sort -u)
+        if [ ${#km[@]} -eq 0 ]; then warn "KUMA_URL is set, but no monitors are" "KUMA_MONITORS in guests.d/<id>.conf, KUMA_HOST_MONITORS in pve-patchpilot.conf"
+        elif kf=$(kuma_py check "${km[@]}" 2>&1); then ok "Uptime Kuma: login works, ${#km[@]} monitor(s) found (maintenance windows during updates)"
+        else warn "Uptime Kuma: $(paste -sd' ' <<<"$kf")" "KUMA_URL, KUMA_USER/KUMA_PASSWORD or KUMA_TOKEN, and the monitors' exact names"; fi
     fi
     if [ "$send" = 1 ]; then
         DRY_RUN=0 notify "pve-patchpilot doctor: test notification from $(hostname)" low white_check_mark "If you read this, notifications work."
@@ -419,13 +439,14 @@ doctor_guest() { # id -> one line per guest, sub-lines for issues
             majors)     issues+=("new major version waiting for your OK: $f (the last run's notice says how to allow it)") ;;
             advisories) issues+=("open security advisories: $f"); [ "$lvl" = ok ] && lvl=warn ;;
             eol)        issues+=("end of life: $f"); [ "$lvl" = ok ] && lvl=warn ;;
+            secrepo)    issues+=("no security fixes: $f"); [ "$lvl" = ok ] && lvl=warn ;;
             os)         if [[ $f == "updates may be missing: "* ]]; then issues+=("$f (in the last run; fix it in the guest, then: pve-patchpilot guests --guest $id)")
                         else issues+=("OS packages $f: update the OS yourself, or tag it $TAG_PREFIX-exclude"); fi; lvl=bad ;;
         esac
     done < <(python3 -I -c 'import json,sys
 try: r = (json.load(open(sys.argv[1])).get("results") or [{}])[0]
 except Exception: sys.exit()
-for k in ("majors", "advisories", "eol", "os"):
+for k in ("majors", "advisories", "eol", "secrepo", "os"):
     if r.get(k): print(k + "\t" + r[k])' "$PP_STATE_DIR/guests/$id.json" 2>/dev/null)
     case $lvl in
         ok) ok "$GL$id $name ($t)" ;;

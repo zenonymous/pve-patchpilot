@@ -14,6 +14,9 @@ decision is made here. Work dir W holds the files of each step:
   imgcheck.py verdict W [ACK]
                             + W/files ("Y|N image-id path" lines, "@@os image-id" + os-release text) ->
                             "HOLD svc ack-token reason" / "INFO svc reason" lines. ACK: "svc@id12 ..." holds to accept.
+  imgcheck.py wait STATE GUEST DIR DAYS NOW
+                            stdin: "svc new-id current-id" per service -> "svc new-id12 seen-days reason-days" for each
+                            service whose new image is too young (IMAGE_MIN_AGE_DAYS); keeps STATE (when each was first seen)
 
 What holds a service (it keeps running its current image; everything else in the project is updated):
   - its healthcheck runs a program the old image had and the new one doesn't (2026-12-01: an image went distroless
@@ -207,7 +210,45 @@ def verdict(w, ack=""):
     return out
 
 
+WAIT_MAX_DAYS = 14   # a tag that changes all the time would never be old enough: after this long the newest image goes in
+
+
+def wait(state, guest, folder, days, now, lines):
+    """state rows: guest, dir, service, image, first seen, waiting since (epoch). The age counts from when this host first
+    saw the image: the creation date inside an image is often missing or set to a fixed day."""
+    rows = {}
+    try:
+        with open(state, encoding="utf-8") as f:
+            for line in f:
+                p = line.rstrip("\n").split("\t")
+                if len(p) == 6 and p[4].isdigit() and p[5].isdigit(): rows[tuple(p[:3])] = (p[3], int(p[4]), int(p[5]))
+    except OSError: pass
+    old = {k: v for k, v in rows.items() if k[:2] == (guest, folder)}
+    rows = {k: v for k, v in rows.items() if k[:2] != (guest, folder)}
+    out = []
+    for line in lines:
+        p = line.split()
+        if len(p) != 3 or p[1] == p[2]: continue   # no new image (or not known): nothing to wait for
+        k = (guest, folder, p[0])
+        img, seen, since = old.get(k, ("", now, now))
+        if img != p[1]: seen = now
+        if seen > now or since > now: seen = since = now   # the clock was set back
+        rows[k] = (p[1], seen, since)
+        age, waited = (now - seen) // 86400, (now - since) // 86400
+        # an hour of slack: a nightly run that starts a little earlier than N days ago still counts as N days
+        if now - seen + 3600 < days * 86400 and now - since + 3600 < max(days, WAIT_MAX_DAYS) * 86400:
+            out.append(f"{p[0]} {short(p[1])} {age} {waited}")
+    tmp = state + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for k, v in sorted(rows.items()): f.write("\t".join([*k, *map(str, v)]) + "\n")
+    os.replace(tmp, state)
+    return out
+
+
 def main(argv):
+    if len(argv) == 7 and argv[1] == "wait":
+        for x in wait(argv[2], argv[3], argv[4], int(argv[5]), int(argv[6]), sys.stdin): print(x)
+        return 0
     if len(argv) < 3 or argv[1] not in ("refs", "plan", "verdict"):
         print(__doc__, file=sys.stderr); return 64
     w = argv[2]

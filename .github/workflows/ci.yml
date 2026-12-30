@@ -20,6 +20,18 @@ jobs:
       - name: Containers that a restart stopped (real Docker, restarted here, and real Podman)
         run: sudo GITHUB_ACTIONS=true bash tests/restart-test.sh
 
+  # kuma.py against the real Uptime Kuma: it has no official API for maintenance windows
+  kuma:
+    name: Uptime Kuma ${{ matrix.tag }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ["1", "2"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/kuma-test.sh ${{ matrix.tag }}
+
   # The Debian release Proxmox VE 9 is built on: its bash, python3 and coreutils are what runs on the host.
   pve-base:
     name: check on ${{ matrix.pve }} (debian ${{ matrix.debian }})

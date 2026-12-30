@@ -42,7 +42,7 @@ result() {
     # per-guest findings of this run (majors.sh, outdated.sh, radar.sh) ride along on the guest's result line
     local kv f n v
     if [[ $line =~ ^(ct|vm)= ]]; then
-        for kv in majors:MAJORS restarted:RESTARTED fixes:FIXES advisories:ADVISORIES eol:EOL sec_held:SEC_HELD os:OS_NOTE; do
+        for kv in majors:MAJORS restarted:RESTARTED fixes:FIXES advisories:ADVISORIES eol:EOL secrepo:SECREPO sec_held:SEC_HELD os:OS_NOTE; do
             f=${kv%%:*}; n=${kv#*:}; v=${!n:-}
             [ -n "$v" ] && [[ $line != *" $f="* ]] && line+=" $f=\"${v//\"/}\""
         done
@@ -70,6 +70,8 @@ notice() { # key text [urgent] -> deduplicated notify-only item; "urgent" ones a
 # ---------- the parts of a guest run, one file each (functions and constants) ----------
 . "$PP_LIB_DIR/gexec.sh"
 . "$PP_LIB_DIR/checks.sh"
+. "$PP_LIB_DIR/hooks.sh"
+. "$PP_LIB_DIR/kuma.sh"
 . "$PP_LIB_DIR/evidence.sh"
 . "$PP_LIB_DIR/updates.sh"
 . "$PP_LIB_DIR/vzdump.sh"
@@ -102,10 +104,10 @@ guest_run() {
 process_guest() { # id
     local id=$1 name state pm pending sec snap="" base rc=0 out a was_running lock need avail st reason post good
     # per-guest config (subshell: does not leak)
-    MODE=auto; OS_UPDATE=1; APPS=(); APPS_DEFER=0; CHECKS=(); DOCKER_HEALTH_IGNORE=""; AUTO_ROLLBACK=1; COMPOSE_PREFLIGHT_ACK=""; CANARIES=()
+    MODE=auto; OS_UPDATE=1; APPS=(); APPS_DEFER=0; CHECKS=(); DOCKER_HEALTH_IGNORE=""; AUTO_ROLLBACK=1; COMPOSE_PREFLIGHT_ACK=""; CANARIES=(); PRE_UPDATE=""; POST_UPDATE=""; KUMA_MONITORS=()
     HELPER_REPO=""; HELPER_VERSION_FILE=""; HELPER_ACK=""   # HELPER_ACK: the token(s) from a review notice (one per set of findings)
     GL=$(g_label "$id"); RK=${GL,,}; APP_FAILED=0; HELD=""; HELD_NAMES=""; SEC_HELD=""
-    PKG_ALLOW_MAJOR=(); MAJORS=""; MAJOR_EXCLUDE=""; MAJOR_TARGETS=""; MAJOR_PIN_ERR=0; RESTARTED=""; ADVISORY_REPOS=(); FIXES=""; ADVISORIES=""; EOL=""; OS_NOTE=""
+    PKG_ALLOW_MAJOR=(); MAJORS=""; MAJOR_EXCLUDE=""; MAJOR_TARGETS=""; MAJOR_PIN_ERR=0; RESTARTED=""; ADVISORY_REPOS=(); FIXES=""; ADVISORIES=""; EOL=""; SECREPO=""; OS_NOTE=""
     if [ -r "$PP_CONF_DIR/guests.d/$id.conf" ] && ! conf_load guest "$PP_CONF_DIR/guests.d/$id.conf"; then
         name=$(g_name "$id")
         while IFS= read -r l; do log "  ERROR: config: $l"; done <<<"$CONF_ERR"
@@ -250,6 +252,7 @@ process_guest() { # id
     [ "$pending" -gt 0 ] && [ "$OS_UPDATE" != 0 ] && radar_os "$id" "$name" "$pm"
     radar_apps "$id" "$name"
     radar_eol "$id" "$name"
+    [ "$pm" = apt-get ] && secrepo_check "$id" "$name"
     if [ "$DRY_RUN" = 1 ] || [ "$MODE" = notify ]; then
         for a in "${APPS[@]}"; do app_step "$id" "$name" "$a" plan; done
         out=$(outdated_report "$id") && [ -n "$out" ] && log "  old code still running: $out ($([ "$MODE" = notify ] && echo "notify-only: left as is" || echo "the real run restarts it, RESTART_OUTDATED=${RESTART_OUTDATED:-auto}"))"
@@ -258,6 +261,7 @@ process_guest() { # id
             trim_guest "$id"
             if pools_guard "$id"; then log "  pools: $THIN_MSG"; else log "  pools: $THIN_MSG -> WOULD REFUSE"; fi
         fi
+        [ "$DRY_RUN" = 1 ] && hook_due "$pending" && log "  would run in the guest:${PRE_UPDATE:+ PRE_UPDATE}${POST_UPDATE:+ POST_UPDATE}"
         [ "$DRY_RUN" = 1 ] && { log "  would snapshot $SNAP_PREFIX-$(date +%Y%m%d-%H%M), keep $KEEP_SNAPSHOTS"; snap_prune "$id" "$((KEEP_SNAPSHOTS - 1))"; }
         [ "$MODE" = notify ] && [ "$pending" -gt 0 ] && notice "pending:$id:$pending" "$GL$id $name: $pending package update(s) pending, $sec security (notify-only guest)"
         result "$RK=$id name=$name status=$([ "$DRY_RUN" = 1 ] && echo dry-run || echo notify-only) pkgs=$pending sec=$sec apps=\"$APP_LOG\"${HELD:+ held=\"$HELD\"}"
@@ -273,6 +277,15 @@ process_guest() { # id
         if rh_prefetch "$id" "$pm"; then rh_on=1; log "  rehearsal: updates downloaded (not installed)"
         else log "  rehearsal skipped: download failed"; fi
     elif [ "${REHEARSE:-0}" = 1 ] && [ "$pending" -gt 0 ]; then log "  rehearsal not possible here (LVM-thin or ZFS, apt/dnf, VMs with a running agent only); updating directly"; fi
+    # always, not only with updates pending: services with old code are restarted on other nights too
+    if [ "$was_running" = 1 ] && [ ${#KUMA_MONITORS[@]} -gt 0 ]; then
+        kuma_start "update of $GL$id $name" "${KUMA_MONITORS[@]}"; echo "$KUMA_WIN" >"$RUN_DIR/kuma.$id"
+    fi
+    if hook_due "$pending" && ! hook_pre "$id" "$name"; then
+        hook_post "$id"   # PRE_UPDATE may have got halfway
+        [ "$was_running" = 0 ] && { g_shutdown "$id"; snap_prune "$id" "$KEEP_SNAPSHOTS"; }
+        result "$RK=$id name=$name status=failed reason=\"$HOOK_MSG; not updated\"${snap:+ snap=$snap}"; return
+    fi
     if [ -z "$snap" ]; then
         trim_guest "$id"
         pools_guard "$id" || { result "$RK=$id name=$name status=failed reason=\"$THIN_MSG\""; return; }
@@ -329,6 +342,7 @@ process_guest() { # id
         restart_outdated "$id"   # services still running replaced code (outdated.sh); a guest started for its update is stopped anyway
     fi
 
+    [ $rc -eq 0 ] && hook_post "$id"
     if [ $rc -eq 0 ] && health_wait "$id" "$base"; then
         st=ok; { [ "$pending" -gt 0 ] || [ "$APP_CHANGED" = 1 ]; } && st=updated
         [ "$was_running" = 0 ] && g_shutdown "$id"
@@ -373,6 +387,7 @@ process_guest() { # id
             post="rolled back to $snap"; good=0
             if [ "$was_running" = 1 ]; then
                 wait_booted "$id"; SIM_FAIL=0
+                hook_post "$id"
                 # as after an update: containers that have just started are "starting" for a while, not broken
                 if health_wait "$id" "$base"; then post+=", healthy after rollback"; good=1; else post+=", STILL UNHEALTHY: $HEALTH_MSG"; fi
             fi
@@ -383,6 +398,7 @@ process_guest() { # id
             result "$RK=$id name=$name status=failed reason=\"$reason; ROLLBACK FAILED\" snap=$snap$ex"
         fi
     else
+        hook_post "$id"
         [ "$was_running" = 0 ] && g_shutdown "$id"
         result "$RK=$id name=$name status=failed reason=\"$reason\" detail=\"auto-rollback off; to restore: $(restore_hint "$id" "$snap")\" snap=$snap$ex"
     fi
@@ -458,6 +474,7 @@ main() {
 
     for id in "${sel[@]}"; do
         guest_run "$id"
+        [ -e "$RUN_DIR/kuma.$id" ] && kuma_stop "$(cat "$RUN_DIR/kuma.$id")"   # whichever way it ended
         major_pin_remove "$id"
         [ -e "$RUN_DIR/histpending.$id" ] &&
             history_after "$id" "$(grep -E "^(ct|vm)=$id " "$RUN_DIR/results" | tail -n 1 | grep -oE 'status=[a-z-]+' | cut -d= -f2)"
@@ -483,6 +500,7 @@ main() {
     # ---------- end of life: the host's own Proxmox VE and Debian release ----------
     if [ "$STOPPED_RUN" != 1 ] && [ -z "$SEL_GUEST" ]; then
         GL="" radar_eol host "$(hostname)" "$(host_eol_lines)"
+        GL="" secrepo_check host "$(hostname)" "$(sh -c "$SECREPO_SH" 2>/dev/null)"
     fi
     # ---------- broken links: config references to LAN addresses that stopped answering (after the address watch) ----------
     if [ "$DRY_RUN" != 1 ] && [ "$STOPPED_RUN" != 1 ] && [ -z "$SEL_GUEST" ] && [ "${LINK_CHECK:-1}" = 1 ]; then

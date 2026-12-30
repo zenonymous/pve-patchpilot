@@ -56,6 +56,7 @@ or Mail Gateway (`pmg`), copies the checkout in (`prepare`) and runs suites (`ru
   rollback after the reboot with and without the kernel trial, and a good one
 - `byhand`: reboots by hand with the kernel trial set up: into a pinned kernel, then into a new one with `HOST_REBOOT=0`
 - `enc` (ZFS): a guest whose encryption key isn't loaded after a reboot
+- `kuma`: maintenance windows on a real Uptime Kuma in a container of the test host
 - `e2e:SCENARIOS`: `tests/e2e.sh` inside the VM
 
 Before each reboot test it snapshots the VM and rolls it back if it doesn't come back.

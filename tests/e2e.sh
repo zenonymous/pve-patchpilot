@@ -29,6 +29,8 @@
 #            live guest has -> PARTIAL, a damaged backup -> FAIL; `backups` lists it
 #   docker : Docker image preflight with a private registry in the guest: a new image without the program its
 #            healthcheck runs is held (the other service is updated); accepted -> unhealthy -> rolled back; fixed -> updated
+#   hooks  : PRE_UPDATE/POST_UPDATE: a failing first command -> not updated; a dump and a stopped service survive a forced
+#            rollback (dump there, service on), a real update and `rollback`
 #   qcow2  : VM with a qcow2 disk on file storage (E2E_FILE_STORAGES, default `dir` = a temporary dir storage; e.g.
 #            "dir nfs1" for an NFS or CIFS storage too): PVE (qcow2-internal) snapshot, forced rollback, real update, `rollback`
 #   podman : Podman (rootful, podman.socket, docker-compose as the compose provider) in a Debian container with a
@@ -76,7 +78,7 @@ IMGDIR=${E2E_IMAGE_DIR:-/var/lib/vz/pp-e2e-img}
 IMGURL=${E2E_VM_IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/latest}
 IMGNAME=debian-13-genericcloud-amd64.qcow2
 NOTES="pve-patchpilot "
-KEEP=0 KEEP_TMPL=0 ONLY="debian,bisect,sources,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman,quadlet,pbs,scripts"
+KEEP=0 KEEP_TMPL=0 ONLY="debian,hooks,bisect,sources,rehearse,release,alma,alpine,vm,vzdump,docker,drill,vendor,qcow2,podman,quadlet,pbs,scripts"
 PBSTORE=${E2E_PBS_STORAGE:-}
 while [ $# -gt 0 ]; do
     case $1 in
@@ -383,6 +385,55 @@ print(s[0]["name"] if s else "")')
         ok  "ZFS: the refusal changed nothing"     "2|running" "$(snaps "$D")|$(status_of "$D")"
     fi
     okm "status lists the guest"                   "CT$D +pp-e2e-debian +running" "$(pp status | grep "CT$D")"
+
+    say "debian: a guest without its security repository"
+    run "$D" --dry-run
+    ok  "security repository present: no warning"  "|0" "$(field "$RES" secrepo)|$(grep -c 'has no security repository' "$LOGF")"
+    pct exec "$D" -- sh -c 'mkdir /root/apt-keep && cp -a /etc/apt/sources.list* /root/apt-keep/ && rm -rf /etc/apt/sources.list /etc/apt/sources.list.d/* &&
+        . /etc/os-release && echo "deb http://deb.debian.org/debian $VERSION_CODENAME main" >/etc/apt/sources.list'
+    run "$D" --dry-run
+    okm "no security repository: on the result line" "^no security repository for [a-z]+$" "$(field "$RES" secrepo)"
+    okm "no security repository: notice with the line to add" "NOTICE CT$D pp-e2e-debian: apt has no security repository for .*deb http://security.debian.org/debian-security [a-z]+-security main" "$(grep 'has no security repository' "$LOGF")"
+    pct exec "$D" -- sh -c 'rm -rf /etc/apt/sources.list /etc/apt/sources.list.d && cp -a /root/apt-keep/. /etc/apt/ && rm -rf /root/apt-keep'
+    run "$D" --dry-run
+    ok  "repository back: the warning is gone"     "" "$(field "$RES" secrepo)"
+fi
+
+if want hooks; then
+    H=$((BASE + 23))
+    say "hooks: CT $H (commands before and after an update)"
+    mkct "$H" 'debian-13-standard' pp-e2e-hooks
+    pct exec "$H" -- sh -c 'printf "[Service]\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n" >/etc/systemd/system/pp-e2e-app.service
+        systemctl daemon-reload; systemctl enable --now pp-e2e-app.service >/dev/null 2>&1'
+    hlog() { pct exec "$H" -- cat /root/hooks.log 2>/dev/null | paste -sd' '; }
+    hconf() { printf "BISECT=0\nPRE_UPDATE='%s'\nPOST_UPDATE='systemctl enable --now pp-e2e-app.service && echo post >>/root/hooks.log'\n" "$1" >"$W/conf/guests.d/$H.conf"; }
+    pre=$(pkgsum "$H")
+    hconf 'echo pre >>/root/hooks.log; systemctl disable --now pp-e2e-app.service; false'
+    run "$H" --dry-run
+    ok  "dry run: named, not run"                  "1|" "$(grep -c 'would run in the guest: PRE_UPDATE POST_UPDATE' "$LOGF")|$(hlog)"
+    run "$H"
+    ok  "failing first command -> failed"          "failed" "$(field "$RES" status)"
+    okm "reason says so"                           "PRE_UPDATE failed \(exit 1\); not updated" "$(field "$RES" reason)"
+    ok  "nothing updated, no restore point made"   "$pre|0" "$(pkgsum "$H")|$(snaps "$H")"
+    ok  "second command ran: the service is back"  "pre post|active" "$(hlog)|$(pct exec "$H" -- systemctl is-active pp-e2e-app.service)"
+    pct exec "$H" -- rm -f /root/hooks.log
+    # stopped AND disabled: only POST_UPDATE brings it back, not the boot after a rollback
+    hconf 'echo pre >>/root/hooks.log; systemctl disable --now pp-e2e-app.service && date >/root/dump.sql'
+    run "$H" --simulate-health-failure
+    ok  "forced failure -> rolled-back"            "rolled-back" "$(field "$RES" status)"
+    okm "healthy after the rollback"               "healthy after rollback" "$(field "$RES" detail)"
+    ok  "packages back, the dump is still there"   "$pre|yes" "$(pkgsum "$H")|$(pct exec "$H" -- sh -c 'test -s /root/dump.sql && echo yes')"
+    ok  "service on again after the rollback"      "pre post|active" "$(hlog)|$(pct exec "$H" -- systemctl is-active pp-e2e-app.service)"
+    pct exec "$H" -- rm -f /root/hooks.log
+    echo 'REHEARSE=1' >>"$W/conf/guests.d/$H.conf"   # the clone starts in the state the first command left behind
+    run "$H"
+    ok  "real update -> updated"                   "updated" "$(field "$RES" status)"
+    case $STYPE in lvmthin|zfspool)
+        ok "rehearsed first; second command in the clone too" "1|2" "$(grep -c 'rehearsal passed' "$LOGF")|$(grep -c 'POST_UPDATE: running' "$LOGF")" ;;
+    esac
+    ok  "first and second command once, service on" "pre post|active" "$(hlog)|$(pct exec "$H" -- systemctl is-active pp-e2e-app.service)"
+    pp rollback "$H" --yes >"$W/hooks-rollback.log" 2>&1; rc=$?
+    ok  "manual rollback: service on again"        "0|$pre|active" "$rc|$(pkgsum "$H")|$(pct exec "$H" -- systemctl is-active pp-e2e-app.service)"
 fi
 
 if want bisect; then
@@ -827,6 +878,19 @@ if want docker; then
     run "$K"
     ok  "pinned, fixed release: .env 1.1.0, app v3, side v2" "1.1.0 3 2" "$(sleep 10; penv) $(pimg app) $(pimg side)"
     kill "$GHPID" 2>/dev/null; unset PP_GITHUB_API; GHPID=""
+
+    say "waiting period (IMAGE_MIN_AGE_DAYS): CT $K"
+    printf 'OS_UPDATE=0\nAPPS=("compose:/srv/app")\nBISECT=0\nIMAGE_MIN_AGE_DAYS=3\n' >"$W/conf/guests.d/$K.conf"
+    # (built again: the clean-up of old images may have removed ppside:v1)
+    ok  "setup: a new side image in the registry"  "yes" "$(pct exec "$K" -- sh -c 'docker build -q -t localhost:5000/ppside:latest /srv/s1 >/dev/null && docker push -q localhost:5000/ppside:latest >/dev/null && echo yes')"
+    run "$K"
+    ok  "a new image waits: side stays on v3"      "3 ok" "$(dimg side) $(field "$RES" status)"
+    okm "the result says it was kept"              'kept on current image: side' "$(field "$RES" apps)"
+    okm "the log says since when"                  'waiting period: side stays on its current image: the new one \([0-9a-f]{12}\) was first seen 0 day' "$(grep 'waiting period' "$LOGF")"
+    # three days later (the state file set back)
+    awk -F'\t' -v OFS='\t' '{$5 -= 3 * 86400; $6 -= 3 * 86400; print}' "$W/state/image-wait.tsv" >"$W/iw" && mv "$W/iw" "$W/state/image-wait.tsv"
+    run "$K"
+    ok  "three days later it is installed"         "1 updated" "$(dimg side) $(field "$RES" status)"
 
     say "old images (COMPOSE_REMOVE_OLD_IMAGES): CT $K"
     # each version is pushed under the registry's other name (127.0.0.1:5000) and removed locally, so the guest only

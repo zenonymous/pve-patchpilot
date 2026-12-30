@@ -129,6 +129,11 @@ Each run checks, per guest:
 - **end of life** (`EOL_RADAR=1`): the guest's OS release and the runtimes found in it (Node.js, PostgreSQL, also inside
   Docker containers, MariaDB, Redis, PHP, Docker Engine), and the host's Proxmox VE and Debian, against endoflife.date.
   Past its end -> a monthly notice; within 90 days -> a notice. The guest's Notes and `doctor` show both.
+- **no security repository** (`SECURITY_REPO_CHECK=1`): a Debian or Ubuntu guest (or the host) whose apt sources have no
+  security repository for the running release looks up to date while it gets no security fixes. Also found: one left at
+  the previous release after an upgrade, and one whose package list was never downloaded. A monthly notice says which
+  line to add; pve-patchpilot never edits apt sources. Testing and sid are not checked. If your security updates come from
+  a mirror under another suite name, set `SECURITY_REPO_CHECK=0` for that guest.
 Downloads are cached in `/var/lib/pve-patchpilot/radar` (a day for advisories and KEV, a week for end-of-life data); with
 no network the cache is used, without a cache the check is skipped.
 
@@ -141,6 +146,21 @@ exposed. Reported only: another base system (e.g. a move to distroless), no shel
 A held service gets one notice with the reason and how to accept it (`pve-patchpilot approve <ID>`, or
 `COMPOSE_PREFLIGHT_ACK="svc@<image-id>"` in `guests.d/ID.conf`); fixing the compose file (e.g. a healthcheck that works
 with the new image) also clears it.
+
+## A waiting period for Docker images
+Tags such as `latest` get a new image as soon as it is published, broken ones too. With `IMAGE_MIN_AGE_DAYS=3` (globally or
+per guest; 0 = off, the default) a service of a `compose:` app keeps its current image until the new one was first seen 3
+days ago.
+- The image must stay the same that long: a corrected image that replaces it starts the wait again. A tag that changes all
+  the time is updated after 14 days at the latest.
+- The age counts from the first run that saw the image, not from the date inside it (often missing or fixed).
+- Services of one project that use different images may be updated on different nights.
+- **Security fixes in images wait too.** Keep it short, and set 0 for apps that are open to the internet.
+- To update one app now: `docker compose up -d` in its folder; the new image is already downloaded. For the same reason
+  any `docker compose up -d` by hand ends the wait.
+- Pinned apps (`pin:`, `immich:`) have `PIN_MIN_AGE_DAYS` for their releases; the other images in their project follow this
+  setting. Podman's own updater (`podman-auto`) has no waiting period.
+- With `REHEARSE=1`, only the OS update is rehearsed while this is on.
 
 ## Podman instead of Docker
 
@@ -208,7 +228,7 @@ systemctl enable --now pve-patchpilot-host.timer
 
 What differs from a PVE host:
 - **Checked after boot:** Backup Server: `proxmox-backup` and `proxmox-backup-proxy`; Mail Gateway: `pmgproxy`,
-  `pmgdaemon`, `pmgpolicy`, `pmg-smtp-filter` and `postfix`; plus, as everywhere, no new failed units. A service that was
+  `pmgdaemon`, `pmgpolicy`, `pmg-smtp-filter` and `postfix`; plus, as everywhere, no new failed units and the network. A service that was
   already down before the upgrade is reported, but is no reason to roll back; one that is still starting gets 3 minutes.
   A failed job with a timer is no reason either, such as the Mail Gateway's download of virus signatures
   (`clamav-freshclam-once.service`), which also runs at every boot: the server it asks may be down.
@@ -224,6 +244,38 @@ What differs from a PVE host:
 - Guest commands (`guests`, `rollback`, `discover`, ...) say they don't apply; `guests` exits 0 so a leftover guest timer
   is harmless.
 
+## Your own checks of the host (HOST_CHECKS)
+Checks in `pve-patchpilot.conf` that say whether the host still does its job after an update, for example whether the
+NAS is mounted:
+
+    HOST_CHECKS=("mount:/mnt/nas" "tcp:192.0.2.10:445" 'cmd:systemctl is-active --quiet smbd')
+
+Kinds: `mount:/path` (mounted and answering), `http(s)://url|text`, `tcp:host:port`, `dns:server:name`, and `cmd:command`
+(exit code 0 within 30 seconds).
+- They are measured before the update and again after its reboot, once the guests are started. One that worked before and
+  still fails after `HOST_CHECK_WAIT` (180) seconds counts like a Proxmox service that is down: the host is rolled back
+  if it has a root snapshot (`HOST_ROLLBACK=1`), updates go on hold, and you are notified.
+- One that already failed before the update is reported and never causes a rollback.
+- **Choose checks that only this host can break.** A NAS that happens to be off after the reboot looks the same as a
+  broken mount, and rolls the host back.
+- `cmd:` runs as root on the host. It is refused when anyone but root can write the config file or its folder.
+- They are only used around a reboot by pve-patchpilot: an update without a reboot has no check, nor a reboot by hand.
+`pve-patchpilot doctor` runs them all and shows the result.
+
+## When the host comes back without network
+If the default router answered before a host update and doesn't after its reboot, the host is rolled back like after any
+other failed check, and updates go on hold. The message says what was wrong, for example `no answer from the router
+192.0.2.1 (vmbr0), network card enp1s0 is gone, new network card: enp2s0`, and whether the network works again now.
+- **The card had another name:** pin the names, reboot at a moment that suits you, then release the hold. Proxmox VE:
+  `pve-network-interface-pinning generate`; Backup Server and Mail Gateway: `proxmox-network-interface-pinning generate`.
+- **The card has no link, or the router doesn't answer after the rollback either:** look at the cable, the switch and the
+  router. The update was probably fine: `pve-patchpilot host --release-hold`.
+- The router gets 10 minutes (`HOST_NET_WAIT=600`), so that one that restarts at the same moment, or that runs as a guest
+  on this host, doesn't undo a good update. If yours is often off longer than that, raise it, or set `0` for no check.
+  A router that is a guest on encrypted storage and waits for its key after a reboot is not waited for.
+- It is only checked around a reboot by pve-patchpilot, and only if the router answered before the update. Whether it
+  does now: `pve-patchpilot doctor`.
+
 ## Data checks (CANARIES)
 Counts that must not drop during an update, measured before the update and after the health check passed. A drop of
 more than `CANARY_MAX_DROP_PCT` (5; per check `NAME|SPEC|PCT`), any drop to zero, or a check that worked before and
@@ -231,6 +283,25 @@ can't be measured after fails the update: rollback, like any other failed check.
 can't be measured before the update is skipped and sends a notice (it protects nothing until it is fixed). A `cmd:`
 command may contain shell pipes: `|` only separates a NAME without `:` in front and a number at the end.
 `discover` suggests them for Immich and Pi-hole.
+
+## Commands before and after an update
+Two settings in `guests.d/<id>.conf`, each one shell command that runs as root **inside the guest**, never on the host:
+
+    PRE_UPDATE='pg_dumpall -U postgres > /var/backups/before-update.sql'
+    POST_UPDATE='systemctl start myapp'
+
+- `PRE_UPDATE` runs before the restore point is made, so a dump it writes is still there after a rollback. If it fails or
+  takes longer than `GUEST_CMD_TIMEOUT`, the guest is **not updated** and the run reports it as failed. (A guest that was
+  stopped is started from its restore point, so there a rollback removes the dump too.)
+- `POST_UPDATE` runs before the health check. It also runs after a failed `PRE_UPDATE`, a failed update and a rollback
+  (also `pve-patchpilot rollback`), so
+  it can undo what `PRE_UPDATE` did, such as maintenance mode. During a bisect it runs once per round, so it must be safe to
+  repeat. If it fails you get a notice; the health check decides about the update.
+- Both run only when there may be something to do: package updates are pending, or the guest has `APPS` (those are looked
+  up during the update, so with `APPS` set the commands run every night).
+- Dry runs, notify-only guests and `release-upgrade` don't run them. For several commands use `&&`, or a script in the guest.
+- With `REHEARSE=1`, `POST_UPDATE` also runs in the rehearsal clone, which has no network.
+- If the host itself goes down in the middle of an update, `POST_UPDATE` doesn't run.
 
 ## Broken links between services
 `pve-patchpilot links` reads each running guest's config files and tries every LAN address they point at from inside
@@ -310,6 +381,24 @@ installed, what went wrong, what waits. `away status` shows it so far; `away off
   `/var/lib/pve-patchpilot/outbox` and sent with the next run, marked "(delayed from ...)". If messages keep failing for
   `NOTIFY_FALLBACK_HOURS` (12) and `NOTIFY_FALLBACK_URL` is set (e.g. `https://ntfy.sh/<long random topic>` you subscribe
   to), one alert without any details goes there: how many notifications wait since when. `doctor` shows the outbox.
+
+## Uptime Kuma: no alerts during updates
+With `KUMA_URL` and a login in `pve-patchpilot.conf`, monitors are in maintenance while their guest is updated:
+
+    KUMA_URL="http://192.0.2.10:3001"        # pve-patchpilot.conf
+    KUMA_USER="admin"
+    KUMA_PASSWORD='...'
+    KUMA_HOST_MONITORS=("Homelab")           # while the host reboots
+    KUMA_MONITORS=("Jellyfin" "Media")       # guests.d/<id>.conf
+
+- Names are the exact names of monitors or groups; a group covers everything in it.
+- It is a maintenance window, not a pause: the window is closed after the update and otherwise ends by itself after
+  `KUMA_WINDOW_MIN` (120) minutes, also if the host crashes. An app that is still down when it closes raises its alert.
+- If Kuma can't be reached, the update goes on and the log says so. `pve-patchpilot doctor` tests the login and the names.
+- With two-factor login, set `KUMA_TOKEN` instead: log in to Kuma in a browser with "Remember me", then copy `token` from
+  the site's local storage (developer tools). It gives full access to Kuma, like the password, until that changes.
+- Guests that were stopped get no window. Tested with Uptime Kuma 1.23 and 2.x; Kuma has no official API for this, so a
+  later version may need a change here.
 
 ## Held items and approvals
 Some updates wait for you on purpose: a vendor package's new major version, community-scripts changes held for review,

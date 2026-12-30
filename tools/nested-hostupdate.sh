@@ -7,7 +7,9 @@
 #   nofetch  pp-probe's file is missing on its server: nothing installed, no hold, no root snapshot left, no reboot
 #   halfway  pp-probe's install script fails: on hold, root snapshot kept, no reboot; then back by hand (--rollback-root)
 #   broken   pp-probe breaks a main service from the next boot on: the check after boot rolls the host back
-#   trial    the same with the kernel trial set up (skipped where there is none: ext4-bios)
+#   nonet    pp-probe gives the network card another name from the next boot on, as a new kernel can: nobody can reach the
+#            host any more; the check after boot finds the router silent and rolls the host back
+#   trial    like broken, with the kernel trial set up (skipped where there is none: ext4-bios)
 #   good     everything newest, the new kernel through its trial boot, and still there after one more reboot. After the boot
 #            some things are slow or broken, none of them a reason to roll back: the main service takes two minutes to
 #            start, CT 101 can't start for six, pp-late.service fails (it did at the previous boot too), and so does
@@ -20,7 +22,7 @@
 # After a rollback the host must be exactly what it was: kernel, modules, /boot, every package, services and guests.
 # Logs: NT_OUT/hu-PART-*.
 # SPDX-License-Identifier: GPL-3.0-or-later
-HU_ALL=nofetch,halfway,broken,trial,good
+HU_ALL=nofetch,halfway,broken,nonet,trial,good
 HU_PKGS="pve-manager qemu-server pve-container pve-qemu-kvm libpve-storage-perl libpve-access-control libpve-guest-common-perl
  proxmox-widget-toolkit proxmox-backup-client proxmox-backup-file-restore spiceterm vncterm
  proxmox-backup-server proxmox-backup-docs proxmox-termproxy proxmox-mini-journalreader pve-xtermjs
@@ -55,7 +57,7 @@ echo "$new" >/root/pp-new-kernel; echo "${names[@]}" >/root/pp-packages
 
 cat >/usr/local/sbin/pp-offer <<'GO'
 #!/bin/bash
-# test-only: pp-offer VERSION [halfway|broken|again]: the local repository has this version of pp-probe
+# test-only: pp-offer VERSION [halfway|broken|again|nonet]: the local repository has this version of pp-probe
 set -e
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; mkdir -p "$d/DEBIAN" "$d/usr/share/pp-probe" /opt/pp-repo
 echo "$1" >"$d/usr/share/pp-probe/version"
@@ -66,6 +68,12 @@ case ${2:-} in
         u=$d/usr/lib/systemd/system/$(cat /root/pp-service).service.d; mkdir -p "$u"
         printf '[Service]\nExecStartPre=/bin/grep -q %s /proc/sys/kernel/random/boot_id\n' "$(cat /proc/sys/kernel/random/boot_id)" >"$u/pp-probe.conf"
         [ "$2" = broken ] || { mkdir -p "$d/usr/local/sbin"; printf '#!/bin/sh\nexit 0\n' >"$d/usr/local/sbin/grub-reboot"; chmod 755 "$d/usr/local/sbin/grub-reboot"; } ;;
+    nonet)   # the card of the default route: that device itself (Backup Server, Mail Gateway) or the port of the bridge
+        r=$(ip -4 -o route show default | sed -n '1s/.* dev \([^ ]*\).*/\1/p'); m=""
+        for l in "/sys/class/net/$r" "/sys/class/net/$r"/lower_*; do [ ! -e "$l/device" ] || m=$(cat "$l/address"); done
+        [ -n "$m" ] || { echo "no network card found under $r" >&2; exit 1; }
+        mkdir -p "$d/usr/lib/systemd/network"
+        printf '[Match]\nMACAddress=%s\nType=ether\n\n[Link]\nName=ppnet0\n' "$m" >"$d/usr/lib/systemd/network/10-pp-probe.link" ;;
 esac
 cd /opt/pp-repo; rm -f ./*.deb; dpkg-deb --root-owner-group -b "$d" "pp-probe_$1_all.deb" >/dev/null
 for f in *.deb; do dpkg-deb -f "$f"; echo "Filename: ./$f"; echo "Size: $(stat -c %s "$f")"; echo "SHA256: $(sha256sum "$f" | cut -d" " -f1)"; echo; done >Packages
@@ -99,13 +107,13 @@ apt-get -qq update; apt-get -q -y install pp-probe
 EOS
     snap pre-hostupdate "updates waiting, the installer's kernel"
 }
-hu_wait() { # OLD-BOOT-ID PATTERN SECONDS -> the journal line of a later boot that has PATTERN; rc 1: not in time, 2: no ssh for 10 minutes
+hu_wait() { # OLD-BOOT-ID PATTERN SECONDS [NO-SSH] -> the journal line of a later boot that has PATTERN; rc 1: not in time, 2: no ssh for NO-SSH (600) seconds
     local end r down=""; end=$(( $(date +%s) + $3 ))
     while [ "$(date +%s)" -lt "$end" ]; do
         sleep 10
         if r=$(timeout 20 "${SSH[@]}" "root@$IP" "cat /proc/sys/kernel/random/boot_id; journalctl -b -t pve-patchpilot-host --no-pager -o cat | grep -E '$2' | tail -n 1" </dev/null 2>/dev/null); then
             down=""; [ "$(head -n 1 <<<"$r")" = "$1" ] || [ -z "$(sed 1d <<<"$r")" ] || { sleep 5; sed 1d <<<"$r"; return 0; }
-        else down=${down:-$(date +%s)}; [ $(( $(date +%s) - down )) -lt 600 ] || return 2; fi
+        else down=${down:-$(date +%s)}; [ $(( $(date +%s) - down )) -lt "${4:-600}" ] || return 2; fi
     done; return 1
 }
 hu_autopsy() { # FILE: what the last boots say. A VM that does not answer is reset first: its journal is on the disk
@@ -141,6 +149,8 @@ if [ -d /sys/firmware/efi ] || { [ "$1" != self ] && [ -s /etc/kernel/proxmox-bo
 fi
 case $1 in nofetch) pp-offer 2; rm /opt/pp-repo/*.deb ;; halfway) pp-offer 2 halfway ;; trial|selfback) pp-offer 3 broken ;; good|self) pp-offer 4 ;; *) pp-offer 3 "$1" ;; esac
 if command -v pct >/dev/null; then for id in 100 101; do pct status $id | grep -q running || pct start $id; done; fi
+sed -i '/^HOST_NET_WAIT=/d' /etc/pve-patchpilot/pve-patchpilot.conf
+[ "$1" != nonet ] || echo 'HOST_NET_WAIT=60' >>/etc/pve-patchpilot/pve-patchpilot.conf
 if [ "$1" = good ]; then
     systemctl reset-failed pp-late.service   # fixed by hand since the boot
     # started at boot and by a timer, like a Mail Gateway's clamav-freshclam-once.service; fine in this boot only
@@ -157,7 +167,9 @@ if [ "$1" = good ]; then
     fi
 fi
 apt-get -qq update; apt-get -s full-upgrade | awk '/^Inst / {print $2}' >/root/pp-pending
-grep -qx pp-probe /root/pp-pending; grep -q "^proxmox-kernel-$(cat /root/pp-new-kernel)" /root/pp-pending
+grep -qx pp-probe /root/pp-pending
+# the kernel that waits now: Proxmox may have published a newer one since hu_setup
+k=$(sed -nE 's/^proxmox-kernel-([0-9].*-pve)(-signed)?$/\1/p' /root/pp-pending | sort -V | tail -n 1); [ -n "$k" ]; echo "$k" >/root/pp-new-kernel
 [[ $1 != self* ]] || grep -qx pve-patchpilot /root/pp-pending
 pp-state >&3
 EOS
@@ -185,9 +197,10 @@ EOS
         hold=$(on 'cat /var/lib/pve-patchpilot/host-hold' 2>/dev/null) || true; [[ $hold == *"full-upgrade failed"* ]] || bad+=("not on hold after the failure")
         on 'pve-patchpilot host --rollback-root --yes' >"$f-rollback.log" 2>&1 || true
     fi
-    line=$(hu_wait "$b" 'POSTBOOT( ok| rolled back| interrupted|:)' 2400); case $? in
+    w=600; [ "$p" != nonet ] || w=1200   # there nobody can reach the VM until it has rolled itself back
+    line=$(hu_wait "$b" 'POSTBOOT( ok| rolled back| interrupted|:)' 2400 "$w"); case $? in
         1) bad+=("no result of the check after boot within 40 minutes") ;;
-        2) bad+=("no ssh for 10 minutes") ;;
+        2) bad+=("no ssh for $((w / 60)) minutes") ;;
     esac
     if [ ${#bad[@]} -gt 0 ] && [ -z "$line" ]; then hu_autopsy "$f-autopsy.txt" || true; (IFS=';'; echo "${bad[*]} (see $f-autopsy.txt)"); return 1; fi
     on pp-state >"$f-after.txt" || bad+=("could not read the state")
@@ -203,6 +216,7 @@ EOS
         w=$(on "apt-get -s full-upgrade | grep -c '^Inst '") || true; [ "$w" = 0 ] || bad+=("$w packages still waiting")
         [ -z "$hold" ] || bad+=("on hold: $hold")
         [[ $line == *"failed, as before the update or after the previous boot: pp-late.service"* ]] || bad+=("pp-late.service, which fails at every boot, is not mentioned")
+        sed -n '/upgraded, rebooting/,$p' "$f-journal.txt" | grep -q 'network: the router answers again' || bad+=("the network was not checked after the reboot")
         [[ $line == *"failed, but no reason to roll back (a timer starts it again): pp-job.service"* ]] || bad+=("pp-job.service, a job with a timer, is not mentioned")
         ! grep -q '^CT' "$f-before.txt" || grep -q 'could not start 101 yet; trying again' "$f-journal.txt" || bad+=("CT 101 started at once: that check tested nothing")
         plain_reboot || bad+=("no ssh after one more reboot"); w=$(on 'uname -r') || w="no answer"; [ "$w" = "$new" ] || bad+=("one more reboot ran $w")
@@ -231,7 +245,10 @@ EOS
         grep -q 'rolled back to the pre-update state' "$f-notify.txt" || bad+=("no message about the rollback")
         [[ $hold == *"rolled back"* ]] || bad+=("not on hold after the rollback: ${hold:-nothing}")
         if [ "$p" != halfway ]; then
-            [[ $hold == *"$svc not running"* ]] || bad+=("other reason: $hold")
+            if [ "$p" = nonet ]; then   # units that need the network may be named after it
+                [[ $hold == *"rolled back: no network: "*" is gone, new network card: ppnet0"* ]] || bad+=("other reason: $hold")
+                grep -q 'The router answers again: the update had broken the network' "$f-notify.txt" || bad+=("the message does not say that the network is back")
+            else [[ $hold == *"$svc not running"* ]] || bad+=("other reason: $hold"); fi
             w=$(on 'head -n 2 "$(ls -td /var/lib/pve-patchpilot/evidence/host-* | head -n 1)/failed-boot.log"') || true
             [[ $w == *"kernel $new;"* ]] || bad+=("the check did not fail on the new kernel: $w")
         fi
