@@ -43,11 +43,13 @@ compose_check() {
     compose_verdict "$COMPOSE_ENGINE"
 }
 gsh() { # id script [args...] -- run a sh script inside the guest, stdin closed
+    # The lock fd (9) is closed too: pct exec hands open files on to the command in the container, and a program that it
+    # leaves running (`podman start`: conmon) would hold the lock for as long as it runs. Every later run would give up.
     local id=$1 script=$2; shift 2
     [[ $script == *docker* ]] && script=$PODMAN_SHIM_SH$script
     if [ "$(g_kind "$id")" = qemu ]; then gsh_qm "$id" "$script" "$@"; return; fi
     timeout --kill-after=30 "$GUEST_CMD_TIMEOUT" pct exec "$id" -- env "${GSH_ENV[@]}" \
-        "${GSH_SHELL:-sh}" -c "$script" sh "$@" </dev/null
+        "${GSH_SHELL:-sh}" -c "$script" sh "$@" </dev/null 9>&-
 }
 # gsh_qm -- VM variant via the QEMU guest agent. `qm guest exec` exits 0 even when the command fails and, with its
 # default --timeout 30, returns early while the command keeps running. So: --timeout 0, the time limit enforced by
@@ -55,7 +57,7 @@ gsh() { # id script [args...] -- run a sh script inside the guest, stdin closed
 gsh_qm() {
     local id=$1 script=$2 out; shift 2   # (gsh already added the Podman shim)
     out=$(timeout --kill-after=30 "$((GUEST_CMD_TIMEOUT + 60))" qm guest exec "$id" --timeout 0 -- \
-        timeout --kill-after=30 "$GUEST_CMD_TIMEOUT" env "${GSH_ENV[@]}" "${GSH_SHELL:-sh}" -c "$script" sh "$@" </dev/null 2>&1) ||
+        timeout --kill-after=30 "$GUEST_CMD_TIMEOUT" env "${GSH_ENV[@]}" "${GSH_SHELL:-sh}" -c "$script" sh "$@" </dev/null 2>&1 9>&-) ||
         { printf 'qm guest exec failed: %s\n' "$out" >&2; return 125; }
     qm_exec_unwrap <<<"$out"
 }
