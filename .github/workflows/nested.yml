@@ -43,7 +43,7 @@ jobs:
             sleep 10
           done
           echo "no working internet connection for half an hour"; exit 1
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build the test VM (${{ matrix.layout }})
         run: |
           set +e; tools/nested-test.sh build ${{ matrix.layout }} 2>&1 | grep -E '^[0-9-]+ [0-9:]+ '; exit "${PIPESTATUS[0]}"
