@@ -167,7 +167,9 @@ if [ "$1" = good ]; then
     fi
 fi
 apt-get -qq update; apt-get -s full-upgrade | awk '/^Inst / {print $2}' >/root/pp-pending
-grep -qx pp-probe /root/pp-pending; grep -q "^proxmox-kernel-$(cat /root/pp-new-kernel)" /root/pp-pending
+grep -qx pp-probe /root/pp-pending
+# the kernel that waits now: Proxmox may have published a newer one since hu_setup
+k=$(sed -nE 's/^proxmox-kernel-([0-9].*-pve)(-signed)?$/\1/p' /root/pp-pending | sort -V | tail -n 1); [ -n "$k" ]; echo "$k" >/root/pp-new-kernel
 [[ $1 != self* ]] || grep -qx pve-patchpilot /root/pp-pending
 pp-state >&3
 EOS
