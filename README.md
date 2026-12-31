@@ -116,6 +116,7 @@ pve-patchpilot held [--all | ID]                                   everything th
 pve-patchpilot approve ID | snooze ID [DAYS]                       let it go ahead | no reminders for DAYS (7)
 pve-patchpilot digest [--preview | --send]                         the weekly digest (NOTIFY_STYLE=digest)
 pve-patchpilot listen                                              tap-to-approve buttons (run by its own service)
+pve-patchpilot mqtt [--show | --remove]                            results to Home Assistant now (each run does it too)
 pve-patchpilot release-upgrade ID [--rehearse-only] [--yes]        Debian container -> next release, rehearsed first
 pve-patchpilot doctor [--send-test]                                check the setup, with the fix for each problem
 pve-patchpilot doctor --report                                     summary of the setup for bug reports (no names/addresses)

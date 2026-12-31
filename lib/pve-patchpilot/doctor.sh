@@ -223,6 +223,10 @@ print(len(m), ", ".join("%s -> %s" % (x["name"], "/".join(x.get("target") or [])
         elif kf=$(kuma_py check "${km[@]}" 2>&1); then ok "Uptime Kuma: login works, ${#km[@]} monitor(s) found (maintenance windows during updates)"
         else warn "Uptime Kuma: $(paste -sd' ' <<<"$kf")" "KUMA_URL, KUMA_USER/KUMA_PASSWORD or KUMA_TOKEN, and the monitors' exact names"; fi
     fi
+    if [ -n "$MQTT_URL" ]; then
+        if t=$(mqtt_py check 2>&1); then ok "Home Assistant: the MQTT broker takes the login"
+        else warn "Home Assistant: $(tail -n 1 <<<"$t")" "MQTT_URL, MQTT_USER, MQTT_PASSWORD (try: pve-patchpilot mqtt)"; fi
+    fi
     if [ "$send" = 1 ]; then
         DRY_RUN=0 notify "pve-patchpilot doctor: test notification from $(hostname)" low white_check_mark "If you read this, notifications work."
         info "test notification sent via: ${backends:-nothing}"

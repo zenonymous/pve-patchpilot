@@ -74,6 +74,7 @@ notice() { # key text [urgent] -> deduplicated notify-only item; "urgent" ones a
 . "$PP_LIB_DIR/checks.sh"
 . "$PP_LIB_DIR/hooks.sh"
 . "$PP_LIB_DIR/kuma.sh"
+. "$PP_LIB_DIR/mqtt.sh"
 . "$PP_LIB_DIR/evidence.sh"
 . "$PP_LIB_DIR/updates.sh"
 . "$PP_LIB_DIR/vzdump.sh"
@@ -434,6 +435,7 @@ main() {
         held)     shift; cmd_held "$@"; exit ;;
         approve)  shift; cmd_approve "$@"; exit ;;
         snooze)   shift; cmd_snooze "$@"; exit ;;
+        mqtt)     shift; cmd_mqtt "$@"; exit ;;
         listen)   shift; cmd_listen "$@"; exit ;;
     esac
     while [ $# -gt 0 ]; do
@@ -571,6 +573,7 @@ main() {
         status_json "$PP_STATE_DIR/last-run-$label.json" "$label" "$started" "$RUN_DIR/results" "$RUN_DIR/notices" ||
             log "WARN: could not write status json"
     fi
+    mqtt_send
     ping_send "$ping" "$([ $((rb + fl)) -eq 0 ] && echo success || echo fail)" "$title"$'\n'"$body"
     [ $((rb + fl)) -eq 0 ]
 }

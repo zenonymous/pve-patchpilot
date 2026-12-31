@@ -208,6 +208,8 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `BISECT_MAX_MINUTES` * | 60 | Limit: minutes |
 | `BISECT_MAX_CULPRITS` * | 2 | Limit: packages held back at most |
 | `QUARANTINE_DAYS` | 14 | How long a package version that broke a guest is held back |
+| `MQTT_URL` | | The MQTT broker Home Assistant uses, for the results of each run: `mqtt://` or `mqtts://` |
+| `MQTT_USER`, `MQTT_PASSWORD`, `MQTT_CA` | | Its login, and the CA file for a certificate of your own |
 | `KUMA_URL` | | Uptime Kuma's address, for maintenance windows during updates |
 | `KUMA_USER`, `KUMA_PASSWORD`, `KUMA_TOKEN` | | Its login |
 | `KUMA_HOST_MONITORS` | | Monitors or groups in maintenance while the host reboots |

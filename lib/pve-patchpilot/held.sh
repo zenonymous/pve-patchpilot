@@ -139,6 +139,7 @@ cmd_approve() { # ID [--via phone]
                  echo "It goes ahead $go$([[ $g =~ ^[0-9]+$ ]] && echo " (now: pve-patchpilot guests --guest $g)")."; fi ;;
     esac
     log "approved $hid ($kind, $label: $value) via $via"
+    mqtt_send
     [ "$via" = phone ] && notify "Approved: $label" low white_check_mark "$first"$'\n'"It goes ahead $go."
     return 0
 }
@@ -156,6 +157,7 @@ cmd_snooze() { # ID [DAYS] [--via phone]
           mv "$PP_STATE_DIR/snoozed.tsv.tmp" "$PP_STATE_DIR/snoozed.tsv"; } 8>"$PP_STATE_DIR/.held.lock"
     text=${text%% // *}; echo "no reminders about $label until $(date -d "@$until" '+%a %d %b'): ${text#"$label: "}"
     log "snoozed $hid ($label) for $days day(s) via $via"
+    mqtt_send
     [ "$via" = phone ] && notify "Snoozed: $label" min zzz "No reminders until $(date -d "@$until" '+%a %d %b'). pve-patchpilot held still lists it."
     return 0
 }
