@@ -48,10 +48,10 @@ js() { python3 -I -c "import json,sys; d=json.load(sys.stdin); print($1)" 2>&1 |
 for _ in $(seq 1 90); do api GET /api/onboarding 2>/dev/null | grep -q '"step"' && break; sleep 2; done
 code=$(api POST /api/onboarding/users -d "{\"client_id\": \"$HA/\", \"name\": \"pp\", \"username\": \"pp\", \"password\": \"pp-test-1\", \"language\": \"en\"}" | js 'd["auth_code"]')
 TOKEN=$(curl -sS -m 60 "$HA/auth/token" --data-urlencode grant_type=authorization_code --data-urlencode "code=$code" --data-urlencode "client_id=$HA/" | js 'd["access_token"]')
-r=$(api POST /api/config/config_entries/flow -d '{"handler": "mqtt"}'); flow=$(js 'd["flow_id"]' <<<"$r")
-r=$(api POST "/api/config/config_entries/flow/$flow" -d "$(PW=$PW B="$N-mq" python3 -I -c 'import json, os; print(json.dumps({"broker": os.environ["B"], "port": 1883, "username": "patchpilot", "password": os.environ["PW"]}))')")
+r=$(api POST /api/config/config_entries/flow -d '{"handler": "mqtt"}'); flow=$(js 'd["flow_id"]' <<<"$r"); form=$r
+r=$(api POST "/api/config/config_entries/flow/$flow" -d "$(PW=$PW B="$N-mq" python3 -I -c 'import json, os; print(json.dumps({"broker": os.environ["B"], "port": 1883, "username": "patchpilot", "password": os.environ["PW"], "other_settings": {}}))')")
 ok "Home Assistant $(api GET /api/config | js 'd["version"]') uses the broker" "create_entry" "$(js 'd["type"]' <<<"$r")"
-[ "$(js 'd["type"]' <<<"$r")" = create_entry ] || cut -c1-600 <<<"$r"
+[ "$(js 'd["type"]' <<<"$r")" = create_entry ] || { cut -c1-600 <<<"$r"; cut -c1-3000 <<<"$form"; }
 
 val() { api GET /api/states | NAME=$1 js '[s["state"] for s in d if s["attributes"].get("friendly_name") == __import__("os").environ["NAME"]]'; }
 attr() { api GET /api/states | NAME=$1 js "[s['attributes'].get('$2') for s in d if s['attributes'].get('friendly_name') == __import__('os').environ['NAME']]"; }
