@@ -619,6 +619,9 @@ eq "second: out of memory" "it ran out of memory: processes were killed once sin
 eq "second: it ran out of memory before the update too: no news" "" "$(sc "oom 5" "oom 5" "oom 6")"
 eq "second: memory nearly full, and what uses it" "its memory is nearly full: 95% of 977 MiB (50% before the update); the largest processes: java 781 MiB" \
    "$(sc "mem 1000000 500000" "mem 1000000 520000" "mem 1000000 950000\ntop 800000 java")"
+eq "second: ...a part of it in swap counts too" "its memory is nearly full: 98% of 977 MiB (50% before the update); the largest processes: java 781 MiB; 98 MiB is in swap" \
+   "$(sc "mem 1000000 500000 0" "mem 1000000 520000 0" "mem 1000000 880000 100000\ntop 800000 java")"
+eq "second: ...what was in swap before the update too is no news" "" "$(sc "mem 1000000 500000 400000" "mem 1000000 500000 0" "mem 1000000 600000 390000")"
 eq "second: always was that full: no news" "" "$(sc "mem 1000000 920000" "mem 1000000 900000" "mem 1000000 950000")"
 schist() { python3 -I -c 'import json, sys   # Proxmox history: 40% until the update, then so many points more every hour
 t0, rate = int(sys.argv[1]), float(sys.argv[2])
@@ -693,7 +696,10 @@ eq "second: updated just now: next time" "102: updated less than 2 hours ago, ne
 touch "$SC/deleted"; scrun cmd_second_check >/dev/null
 eq "second: a deleted guest is forgotten" "0" "$(find "$SC/state" -mindepth 1 | wc -l)"
 eq "second: the sample script runs here, and is read back" "1 1" \
-   "$( (gsh() { sh -c "$2" sh "$3"; }; GL=CT; second_sample 102 >"$SC/now"); echo "$(grep -cE '^mem [0-9]+ [0-9]+$' "$SC/now") $(grep -c '^top ' "$SC/now" | sed 's/[1-3]/1/')")"
+   "$( (gsh() { sh -c "$2" sh "$3"; }; GL=CT; second_sample 102 >"$SC/now"); echo "$(grep -cE '^mem [0-9]+ [0-9]+ [0-9]+$' "$SC/now") $(grep -c '^top ' "$SC/now" | sed 's/[1-3]/1/')")"
+printf 'MemTotal: 1000 kB\nMemAvailable: 300 kB\nSwapTotal: 500 kB\nSwapFree: 450 kB\n' >"$SC/meminfo"; mkdir -p "$SC/cg"; echo 122880 >"$SC/cg/memory.swap.current"
+smem() { PP_MEMINFO=$SC/meminfo PP_CGROUP=$SC/$2 sh -c "$SECOND_SAMPLE_SH" sh "$1" 2>/dev/null | grep '^mem'; }
+eq "second: swap in use: a container's own, a VM's, a container that doesn't show it" "mem 1000 700 120|mem 1000 700 50|mem 1000 700 0" "$(smem CT cg)|$(smem VM cg)|$(smem CT none)"
 rm -rf "$SC"; unset -f scpy sc schist sct scrun scnight scsent scres
 
 echo "== config parser (ppconf.py: nothing in a config file is executed)"

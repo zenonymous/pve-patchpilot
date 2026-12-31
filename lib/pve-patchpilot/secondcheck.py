@@ -31,16 +31,18 @@ def load(path):
 
 
 def sample(text):
-    """a sample -> {"mem": % in use, "size": KiB, "oom": n, "svc": {}, "ctr": {}, "disk": {mount: (%, free MiB)}, "top": []}"""
-    s = {"mem": None, "size": 0, "oom": None, "svc": {}, "ctr": {}, "disk": {}, "top": []}
+    """a sample -> {"mem": % in use, swap included, "size": KiB, "swap": KiB, "oom": n, "svc": {}, "ctr": {}, "disk": {mount: (%, free MiB)}, "top": []}"""
+    s = {"mem": None, "size": 0, "swap": 0, "oom": None, "svc": {}, "ctr": {}, "disk": {}, "top": []}
     for line in text.splitlines():
         if line.startswith("disk\t"):
             f = line.split("\t")
             if len(f) == 4 and f[2].isdigit() and f[3].isdigit(): s["disk"][f[1]] = (int(f[2]), int(f[3]))
             continue
         f = line.split()
-        if len(f) == 3 and f[0] == "mem" and f[1].isdigit() and int(f[1]) > 0:
-            s["size"], s["mem"] = int(f[1]), int(f[2]) * 100 / int(f[1])
+        if len(f) in (3, 4) and f[0] == "mem" and all(v.isdigit() for v in f[1:]) and int(f[1]) > 0:
+            # what is in swap counts: Linux moves a part there before the memory is full, and it never seems to get full
+            s["size"], s["swap"] = int(f[1]), int(f[3]) if len(f) == 4 else 0
+            s["mem"] = (int(f[2]) + s["swap"]) * 100 / s["size"]
         elif len(f) == 2 and f[0] == "oom" and f[1].isdigit(): s["oom"] = int(f[1])
         elif len(f) == 3 and f[0] in ("svc", "ctr") and f[2].isdigit(): s[f[0]][f[1]] = int(f[2])
         elif len(f) >= 3 and f[0] == "top" and f[1].isdigit(): s["top"].append((int(f[1]), " ".join(f[2:])))
@@ -78,6 +80,7 @@ def memory(info, before, after, now, points, epoch):
     """-> a sentence, or None. Proxmox's history (containers) knows the whole day before; else the samples count."""
     biggest = ", ".join(f"{n} {size(k / 1024)}" for k, n in now["top"][:3])
     tail = f"; the largest processes: {biggest}" if biggest else ""
+    if now["swap"] * 20 >= now["size"] > 0: tail += f"; {size(now['swap'] / 1024)} is in swap"
     of = f" of {size(now['size'] / 1024)}" if now["size"] else ""
     ref = before["mem"] if before["mem"] is not None else after["mem"]
     recent = mean(points, epoch - 1800, epoch + 60)
