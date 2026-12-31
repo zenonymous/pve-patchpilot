@@ -1628,6 +1628,7 @@ if want second; then
     while pvesh get "/nodes/$(hostname)/tasks" --vmid "$T" --since "$(($(date +%s) - 25000))" --output-format json 2>/dev/null | grep -q rollback; do T=$((T + 20)); done
     say "second: CT $T (looked at again, hours after its update)"
     mkct "$T" 'debian-13-standard' pp-e2e-second
+    pct set "$T" --swap 0   # or part of what fills its memory below goes there, while the disk is written
     pct exec "$T" -- bash -c '
 set -e
 # only our own package is updated: always exactly one update, and quick
@@ -1674,8 +1675,9 @@ d = json.load(open(sys.argv[1])); d["end"] = int(time.time()) - 19800; d["start"
     info "now things break: a crash loop, a stopped service, memory and the disk filling up"
     # (random data: on ZFS fallocate takes no space at all, and zeros next to none)
     pct exec "$T" -- sh -c 'touch /root/crash; systemctl stop pp-e2e-sleep.service; head -c 1500M /dev/urandom >/root/fill; sync
-        systemd-run --quiet --unit pp-e2e-mem sh -c "(head -c 960M /dev/zero; sleep 900) | tail"'
+        systemd-run --quiet --unit pp-e2e-mem sh -c "(head -c 940M /dev/zero; sleep 900) | tail"'
     sleep 25
+    info "memory now: $(pct exec "$T" -- free -m | awk 'NR > 1 {printf "%s %s of %s MiB used  ", $1, $3, $2}')"
     LOGF=$W/second2.log; pp second-check --guest "$T" >"$LOGF" 2>&1
     info "$(grep PROBLEM "$LOGF" | sed 's/^ *//; s/^/  | /')"
     att=$(ntfy_att); msg=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["message"])' "${att%.att}.json" 2>/dev/null)
