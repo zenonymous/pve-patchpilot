@@ -449,6 +449,13 @@ if want hooks; then
     ok  "update days: status shows them"           "1" "$(pp status | grep -c -- '-> updated on: ')"
     run "$H" --dry-run
     ok  "update days: by hand it is"               "dry-run" "$(field "$RES" status)"
+    # someone's program from a shell, and an update that wants a restart: no reason to roll back
+    pct exec "$H" -- sh -c 'setsid perl -MIO::Socket::INET -e "\$s = IO::Socket::INET->new(Listen => 5, LocalPort => 8099, ReuseAddr => 1) or die; sleep 9999" >/dev/null 2>&1 </dev/null &
+        sleep 2; touch /var/run/reboot-required' 8>&-
+    ok  "by hand: it listens"                      "1" "$(pct exec "$H" -- ss -Htln | grep -c ':8099 ')"
+    hconf 'true'; run "$H"
+    ok  "by hand: gone after the restart, not rolled back" "updated|0" "$(field "$RES" status)|$(pct exec "$H" -- ss -Htln | grep -c ':8099 ')"
+    okm "by hand: said so"                         "CT$H .*the program on port 8099 \(perl\) had been started by hand" "$(cat "$LOGF")"
 fi
 
 if want bisect; then

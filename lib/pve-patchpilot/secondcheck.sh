@@ -124,7 +124,7 @@ second_guest() {
     # the health check, against the state right after the update; units the user chose to ignore don't count
     base=$RUN_DIR/base.$id; g_failed_units "$id" >"$RUN_DIR/failed.$id"
     { cat "$d/units"; grep -vxF -f <(units_ignore_filter "${FAILED_UNITS_IGNORE:-}" <"$RUN_DIR/failed.$id") "$RUN_DIR/failed.$id"; } | sed '/^$/d' | sort -u >"$base"
-    [ -s "$d/fp" ] && cp "$d/fp" "$RUN_DIR/fp.$id"
+    [ -s "$d/fp" ] && cp -p "$d/fp" "$RUN_DIR/fp.$id"
     [ -s "$d/canary" ] && cp "$d/canary" "$RUN_DIR/canary.$id"
     health_wait "$id" "$base" || printf '%s\n' "$HEALTH_MSG" >"$out"
     [ "$GL" = CT ] && pvesh get "/nodes/$NODE/lxc/$id/rrddata" --timeframe day --cf AVERAGE --output-format json >"$RUN_DIR/history.$id" 2>/dev/null

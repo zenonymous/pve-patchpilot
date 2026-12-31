@@ -738,6 +738,7 @@ for p in json.load(sys.stdin):
 
 rollback() { # id snap start(0|1)
     log "  ROLLBACK $(g_label "$1")$1 -> $2"
+    g_restarted "$1"; [ ! -e "$RUN_DIR/gone.$1" ] || sed -i '/^container /d' "$RUN_DIR/gone.$1"   # a job that ran then starts over
     lvm_quiet "$(g_cli "$1")" rollback "$1" "$2" --start "$3" 9>&- || return
     if declare -F hook_rolled_back >/dev/null; then hook_rolled_back; fi
 }

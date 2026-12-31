@@ -1117,9 +1117,39 @@ eq "ctr_start_lost: asks for the missing containers only, logs, and says how to 
    "$(csl 1 'port 80 (docker-proxy) no longer listening\ncontainer web no longer running\ncontainer zen/x no longer running\nservice a.service no longer running\n' 'web\tno restart policy\nzen/x\tPodman does not start it at boot\n')"
 eq "ctr_start_lost: nothing started, no container missing, fingerprint off -> silent" "asked:web||" \
    "$(csl 1 'container web no longer running\n' '')|$(csl 1 'port 80 (nginx) no longer listening\n' 'x\ty\n')|$(csl 0 'container web no longer running\n' 'web\tno restart policy\n')"
+GO=$(mktemp -d)   # gone_ok, and the look after it
+printf 'port 22 sshd any\nport 8099 perl any\nport 80 nginx any\nhand 8099\nctr job\nctr web\n' >"$GO/fp.7"; printf 'port 22 sshd any\n' >"$GO/now"
+gok() { # RESTARTED(0|1) ENDED-CONTAINERS -> HEALTH_MSG before | log and notices | HEALTH_MSG after
+    ( RUN_DIR=$GO; FINGERPRINT=1; SIM_FAIL=0; CHECKS=(); APPS=(); CANARIES=(); FINGERPRINT_IGNORE=""; rm -f "$GO"/gone.7 "$GO"/restarted.7; [ "$1" = 0 ] || g_restarted 7; E=$2
+      g_status() { echo running; }; g_failed_units() { :; }; g_ip() { :; }; fp_take() { cat "$GO/now"; }; g_label() { echo CT; }; g_name() { echo box; }
+      gsh() { shift 3; echo "asked:$*" >"$GO/asked"; printf '%b' "$E"; }; log() { echo "L$*"; }; notice() { echo "N$1"; }
+      health_once 7 /dev/null; echo "$HEALTH_MSG"; gone_ok 7; health_once 7 /dev/null; echo "$HEALTH_MSG" ) | paste -sd'|'; }
+GOB="lost: port 80 (nginx) no longer listening, port 8099 (perl) no longer listening, container job no longer running, container web no longer running"
+eq "gone_ok: no restart, nothing ended: all of it counts" "$GOB|$GOB" "$(gok 0 "")"
+eq "gone_ok: ...it asks for the containers" "asked:job web" "$(sed 's/:[0-9]* /:/' "$GO/asked")"
+eq "gone_ok: a job that finished, a program started by hand: left out, the rest counts" \
+   "$GOB|L  container job finished its work in the meantime (no error, nothing stopped it): not counted|L  port 8099 (perl): started by hand, and gone since the guest's restart: not counted|Nby-hand:CT7:8099|lost: port 80 (nginx) no longer listening, container web no longer running" "$(gok 1 'job\n')"
+printf 'port 22 sshd any\nport 80 nginx any\nctr web\n' >"$GO/now"
+eq "gone_ok: nothing else is missing: healthy" "ok" "$(gok 1 'job\n' | sed 's/.*|//')"
+eq "rollback: a finished job runs again, so it counts again" "port 8099 (perl) no longer listening" "$( ( RUN_DIR=$GO; log() { :; }; g_label() { :; }; g_cli() { echo true; }; lvm_quiet() { :; }; rollback 7 s 1; cat "$GO/gone.7") )"
+mkdir -p "$GO/bin" "$GO/sd" "$GO/proc"
+cat >"$GO/bin/ss" <<'S'
+#!/bin/sh
+i=0; for p in 22 8001 8002 8003 8004 8005; do i=$((i + 1)); echo "LISTEN 0 5 *:$p *:* users:((\"x\",pid=$i,fd=3))"; done
+echo 'LISTEN 0 5 *:8006 *:* users:(("x",pid=2,fd=3),("x",pid=1,fd=3))'
+S
+cat >"$GO/bin/systemctl" <<'S'
+#!/bin/sh
+case "$*" in "is-enabled byhand.service"|"is-enabled wanted.service") echo disabled ;; "is-enabled"*) echo enabled ;; *--value*wanted.service) echo a.timer ;; esac
+S
+chmod +x "$GO/bin/"*; i=0
+for c in ssh.service session-3.scope byhand.service wanted.service .lxc docker-ab.scope; do i=$((i + 1)); mkdir -p "$GO/proc/$i"; echo "0::/x/$c" >"$GO/proc/$i/cgroup"; done
+eq "guest fingerprint: ports that no restart brings back: a session, a service that is not enabled, pct enter" "hand 8001|hand 8002|hand 8004" \
+   "$(PP_PROC=$GO/proc FP_SYSTEMD_DIR=$GO/sd PATH=$GO/bin:$PATH sh -c "$GUEST_FP_SH" 2>/dev/null | grep '^hand' | sort | paste -sd'|')"
+
 hw() { # LOOK-THAT-IS-FINE HEALTH_TIMEOUT -> what health_wait does
     ( n=0; ok=$1; HEALTH_TIMEOUT=$2; RETRY_WAIT=60; SIM_FAIL=0; HEALTH_MSG=x; health_once() { n=$((n + 1)); [ $n -ge "$ok" ]; }
-      ctr_start_lost() { printf 'start '; }; sleep() { printf 'sleep%s ' "$1"; }; log() { :; }; health_wait 7 /dev/null; echo "rc$?" )
+      gone_ok() { :; }; ctr_start_lost() { printf 'start '; }; sleep() { printf 'sleep%s ' "$1"; }; log() { :; }; health_wait 7 /dev/null; echo "rc$?" )
 }
 eq "health_wait: starts lost containers after a failed look, then looks again; nothing extra when all is fine" \
    "start sleep10 rc0|rc0|start sleep60 rc1" "$(hw 2 180)|$(hw 1 180)|$(hw 9 0)"

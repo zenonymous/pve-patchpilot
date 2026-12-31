@@ -30,6 +30,21 @@ docker kill bare >/dev/null; sleep 1
 eq "one that stops by itself after that stays down" "|exited" "$(lost "" bare)|$(state docker bare)"
 docker rm -f bare own soft task late >/dev/null
 
+# a job that ends by itself during an update is no loss; one that fails, is stopped, or should keep running is
+T0=$(date +%s); sleep 1
+box job pp-busybox /bin/busybox sleep 12
+box auto --rm pp-busybox /bin/busybox sleep 12
+box fails pp-busybox /bin/busybox sh -c '/bin/busybox sleep 12; exit 3'
+box stopped pp-busybox /bin/busybox sh -c 'trap "exit 0" TERM; while :; do /bin/busybox sleep 1; done'
+box killedrm --rm pp-busybox /bin/busybox sh -c 'trap "exit 0" TERM; while :; do /bin/busybox sleep 1; done'
+T1=$(date +%s); sleep 1; docker stop stopped killedrm >/dev/null; sleep 14
+ended() { sh -c "$CTR_ENDED_SH" sh "$@" | paste -sd' '; }
+eq "ended by itself, without an error: also with --rm" "job auto" "$(ended "$((T1 + 1))" job auto fails stopped killedrm gone)"
+eq "one that was only started since is another container" "" "$(ended "$T0" job auto)"
+systemctl restart docker; for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+eq "Docker restarted: it can't tell, so nothing is excused" "" "$(ended "$((T1 + 1))" job auto fails stopped)"
+docker rm -f job fails stopped >/dev/null 2>&1
+
 # Podman has no daemon: here it is the guest's restart that counts (an uptime of 0 s: it has just booted)
 podman run -d --stop-timeout 1 --name bare localhost/pp-busybox /bin/busybox sleep 3600 >/dev/null; sleep 2
 podman stop bare >/dev/null; sleep 1; echo "0.00 0.00" >"$D/uptime"

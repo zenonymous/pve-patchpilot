@@ -40,6 +40,9 @@ A guest is **skipped** (nothing changes) when:
   starts again after a restart (Docker: no restart policy; Podman: no unit for them) are started again by the health
   check, after a rollback too: it was the restart that stopped them, not the update. A notice says which ones, because
   any other restart leaves them down.
+- Also not the update's fault, so no reason to roll back: a program that someone had started by hand (in a shell or tmux,
+  or a service that is not enabled) and that such a restart ended, and a Docker container that finished its work while
+  the update ran. A notice names the first, because it has to be started again.
 - **Security radar** (`SECURITY_RADAR=1`): a pinned app whose installed version has a published high or critical
   advisory gets the fixing release without waiting `PIN_MIN_AGE_DAYS` (pin policy and release-note checks still apply).
   Everything else the radar finds (CVEs fixed, advisories, end of life) is reported, never acted on.

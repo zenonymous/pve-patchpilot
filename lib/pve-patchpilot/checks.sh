@@ -117,6 +117,10 @@ health_once() { # id baseline_file -> sets HEALTH_MSG
     if [ "$FINGERPRINT" = 1 ] && [ -s "$RUN_DIR/fp.$id" ]; then
         fp_take "$id" "$ip" "$(fp_ok_web_ports "$RUN_DIR/fp.$id")" >"$RUN_DIR/fpafter.$id"
         if ! fp_diff "$RUN_DIR/fp.$id" "$RUN_DIR/fpafter.$id" >"$RUN_DIR/fpdiff.$id"; then
+            # gone, but not because of the update (gone_ok): doesn't count
+            [ ! -s "$RUN_DIR/gone.$id" ] || { out=$(grep -vxF -f "$RUN_DIR/gone.$id" "$RUN_DIR/fpdiff.$id"); printf '%s' "${out:+$out$'\n'}" >"$RUN_DIR/fpdiff.$id"; }
+        fi
+        if grep -q . "$RUN_DIR/fpdiff.$id"; then
             bad+="lost: $(paste -sd',' "$RUN_DIR/fpdiff.$id" | sed 's/,/, /g'); "
             fp_new "$RUN_DIR/fp.$id" "$RUN_DIR/fpafter.$id" >"$RUN_DIR/fpnew.$id"
             [ -s "$RUN_DIR/fpnew.$id" ] && bad+="new: $(head -n 5 "$RUN_DIR/fpnew.$id" | paste -sd',' | sed 's/,/, /g'); "
@@ -194,11 +198,48 @@ ctr_start_lost() {
         notice "ctr-restart:$(g_label "$id")$id:$n" "$(g_label "$id")$id $(g_name "$id"): container $n was stopped by a restart that an update needed, and started again by pve-patchpilot ($why). After any other restart of the guest or the host it stays down. To change that, in the guest: $fix"
     done <<<"$out"
 }
+# In the guest, $1 = when the fingerprint was taken, then names of missing containers: prints those that came to their own
+# end since: a job without a restart policy (or started with --rm) that finished without an error, and that nobody stopped
+# (Docker's events; it forgets them when it restarts, and then this says nothing). Docker only.
+CTR_ENDED_SH='docker --version 2>/dev/null | grep -qi "^docker version" || exit 0
+since=$1; shift
+for n in "$@"; do
+    pol=$(docker inspect -f "{{.State.Status}}:{{.HostConfig.RestartPolicy.Name}}" "$n" 2>/dev/null)
+    case $pol in exited:no|exited:|exited:on-failure) ;; "") pol=removed ;; *) continue ;; esac
+    docker events --since "$since" --until "$(date +%s)" --filter type=container --filter "container=$n" \
+        --format "{{.Action}} {{index .Actor.Attributes \"exitCode\"}}" 2>/dev/null |
+        awk -v n="$n" "\$1 == \"die\" {d = (\$2 == \"0\")} \$1 ~ /^(kill|start|create|oom)\$/ {no = 1} END {if (d && !no) print n}"
+done
+exit 0'
+# gone_ok ID -- after a failed health check: what is gone for a reason of its own goes to $RUN_DIR/gone.ID, and the next
+# look leaves it out. Two cases: a container that finished its work, and a port of a program that someone had started by
+# hand, when the guest has been restarted since (for the update or for a rollback, which can't bring it back either).
+gone_ok() {
+    local id=$1 names=() n p what since
+    [ "$FINGERPRINT" = 1 ] && [ -s "$RUN_DIR/fpdiff.$id" ] || return 0
+    mapfile -t names < <(sed -n 's/^container \([^/]*\) no longer running$/\1/p' "$RUN_DIR/fpdiff.$id")
+    if [ ${#names[@]} -gt 0 ] && since=$(stat -c %Y "$RUN_DIR/fp.$id"); then
+        while IFS= read -r n; do
+            [ -n "$n" ] || continue
+            log "  container $n finished its work in the meantime (no error, nothing stopped it): not counted"
+            echo "container $n no longer running" >>"$RUN_DIR/gone.$id"
+        done < <(GUEST_CMD_TIMEOUT=60 gsh "$id" "$CTR_ENDED_SH" "$((since - 60))" "${names[@]}" 2>/dev/null)
+    fi
+    [ -e "$RUN_DIR/restarted.$id" ] || return 0
+    while read -r _ p what; do
+        grep -qx "hand $p" "$RUN_DIR/fp.$id" || continue
+        what=${what%% no longer*}
+        echo "port $p $what no longer listening" >>"$RUN_DIR/gone.$id"
+        log "  port $p $what: started by hand, and gone since the guest's restart: not counted"
+        notice "by-hand:$(g_label "$id")$id:$p" "$(g_label "$id")$id $(g_name "$id"): the program on port $p $what had been started by hand, and an update needed a restart of the guest: it is not running any more. Start it again; as a systemd service (systemctl enable) it would come back by itself"
+    done < <(grep '^port ' "$RUN_DIR/fpdiff.$id")
+}
 health_wait() { # id baseline -> poll until HEALTH_TIMEOUT, then one retry after RETRY_WAIT. LOOK_ONLY=1: starts nothing
     local id=$1 base=$2 t=0
     while :; do
         health_once "$id" "$base" && return 0
         [ "$SIM_FAIL" = 1 ] && break
+        gone_ok "$id"
         [ "${LOOK_ONLY:-0}" = 1 ] || ctr_start_lost "$id"   # the next look tells whether they stay up
         [ $t -ge "$HEALTH_TIMEOUT" ] && break
         sleep 10; t=$((t + 10))
@@ -209,7 +250,9 @@ health_wait() { # id baseline -> poll until HEALTH_TIMEOUT, then one retry after
 }
 
 # ---------- fingerprint: zero-config health ("nothing that worked before the update may stop working") ----------
-# Runs inside the guest (POSIX sh). One line per item: "port PORT PROCESS any|lo", "svc NAME", "ctr NAME".
+# Runs inside the guest (POSIX sh). One line per item: "port PORT PROCESS any|lo", "svc NAME", "ctr NAME"; and "hand PORT"
+# for a port of a program that no restart brings back: started in a session (a shell, tmux, pct enter) or a service that is
+# not enabled (gone_ok).
 # Ports: TCP listeners below the ephemeral range. Services: running, enabled at boot, not started by a timer (so
 # services that are started on demand -- by a timer, a socket or D-Bus (BusName=) -- don't count: they come and go,
 # and if one of them breaks it shows up as a failed unit, which is checked anyway). Containers: running docker containers.
@@ -237,6 +280,19 @@ if command -v systemctl >/dev/null 2>&1 && [ -d "${FP_SYSTEMD_DIR:-/run/systemd/
 elif command -v rc-status >/dev/null 2>&1; then
     rc-status -C default 2>/dev/null | awk '$2 == "[" && $3 == "started" { print "svc " $1 }'
 fi
+: ${PP_PROC:=/proc}
+if command -v ss >/dev/null 2>&1 && [ -d "${FP_SYSTEMD_DIR:-/run/systemd/system}" ]; then
+    ss -Htlnp 2>/dev/null | awk '{ a = $4; sub(/.*:/, "", a); while (match($0, /pid=[0-9]+/)) { print a, substr($0, RSTART + 4, RLENGTH - 4); $0 = substr($0, RSTART + RLENGTH) } }' |
+    while read -r port pid; do
+        c=""; [ -r "$PP_PROC/$pid/cgroup" ] && while IFS= read -r l; do case $l in 0::*|*:name=systemd:*) c=${l##*/} ;; esac; done <"$PP_PROC/$pid/cgroup"
+        case $c in
+            session-*.scope|tmux-spawn-*.scope|.lxc) echo "hand $port" ;;
+            *.service) if [ "$(systemctl is-enabled "$c" 2>/dev/null)" = disabled ] &&
+                    [ -z "$(systemctl show -p TriggeredBy -p WantedBy -p RequiredBy --value "$c" 2>/dev/null | tr -d ' \n')" ]; then echo "hand $port"; else echo "keep $port"; fi ;;
+            *) echo "keep $port" ;;
+        esac
+    done | awk '$1 == "keep" {k[$2] = 1} $1 == "hand" {h[$2] = 1} END {for (p in h) if (!(p in k)) print "hand " p}'
+fi
 command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | sed 's/^/ctr /'
 # rootless Podman: each user with lingering, as "ctr USER/NAME"
 if command -v podman >/dev/null 2>&1; then
@@ -261,7 +317,7 @@ fp_take() {
     local id=$1 ip=$2 only=${3-all} out port n=0 _p _proc scope
     out=$(gsh "$id" "$GUEST_FP_SH" 2>/dev/null)
     {
-        printf '%s\n' "$out" | grep -E '^(port|svc|ctr) '
+        printf '%s\n' "$out" | grep -E '^(port|svc|ctr|hand) '
         if [ -n "$ip" ]; then
             while read -r _p port _proc scope; do
                 [ "$scope" = any ] || continue
