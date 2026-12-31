@@ -652,7 +652,7 @@ Nothing was changed. If the update caused it, go back to before it: pve-patchpil
 eq "second: the message when the snapshot is gone" "Nothing was changed. The restore point from before the update (patchpilot-20261201-0400) is gone, so there is nothing to roll back to." \
    "$(echo x | scpy message "$SC/info" $((T0 + 19800)) gone 0 patchpilot-notify | tail -n 1)"
 # the whole thing against a stub guest: $SC/guest = its sample, $SC/health = what the health check finds
-scrun() { ( SECOND_DIR=$SC/state; RUN_DIR=$SC/run; DRY_RUN=0; MODE=auto; NODE=pve; KEEP_EVIDENCE=0; RETRY_WAIT=0; PP_CONF_DIR=$SC/conf
+scrun() { ( SECOND_DIR=$SC/state; RUN_DIR=$SC/run; DRY_RUN=0; MODE=auto; SECOND_CHECK=1; NODE=pve; KEEP_EVIDENCE=0; RETRY_WAIT=0; PP_CONF_DIR=$SC/conf
             take_lock() { :; }; outbox_flush() { :; }; log() { echo "$*"; }; apply_tags() { :; }; wait_booted() { :; }; g_label() { echo CT; }; g_name() { echo web; }
             mktemp() { mkdir -p "$SC/run2"; echo "$SC/run2"; }; g_cfg() { [ ! -e "$SC/deleted" ]; }; g_status() { cat "$SC/power"; }; g_failed_units() { :; }
             gsh() { [ -s "$SC/guest" ] && printf '%b\n' "$(cat "$SC/guest")"; }; pvesh() { [[ $* != */tasks* ]] || cat "$SC/tasks"; }
@@ -3102,6 +3102,30 @@ eq "security radar: only what tonight's update brings" "libq,libsec|libsec" \
    "$(for x in "" " libq "; do PATH=$TF/bin:$PATH sh -c "$RADAR_PKGS_APT_SH" sh "$x" | grep -v '^@@' | cut -d' ' -f1 | paste -sd,; done | paste -sd'|')"
 eq "quarantine add: no guest, no name -> usage" "1 1" "$(tfq containerd.io | grep -c usage) $(tfq 105 | grep -c usage)"
 rm -rf "$TF"
+
+echo "== update days (updatedays.sh)"
+eq "days: one, a range, a mix, around the weekend, none" "6|12345|126|1567|" "$(for d in Sat Mon-Fri "tue, SAT,Mon" Fri-Mon ""; do ud_norm "$d"; echo; done | paste -sd'|')"
+eq "days: their names" "Mon, Tue, Sat|" "$(ud_names 126)|$(ud_names "")"
+eq "days: the next one: today, in two days, next week, the year after; every day" \
+   "Thu 2026-12-31 03:39|Sat 2027-01-02 03:39|Wed 2027-01-06 03:39|Thu 2026-12-31 03:39|" \
+   "$(for d in Thu Sat Wed ""; do ud_next "Thu 2026-12-31 03:39" "$d"; echo; done | paste -sd'|')|$(ud_next "" Sat)"
+udc() { python3 -I "$LIB/ppconf.py" "$1" <(printf 'UPDATE_DAYS=%s\n' "$2") 2>&1 | sed 's/.*: //'; }
+eq "days: what the config accepts" "UPDATE_DAYS=Sat|UPDATE_DAYS='Mon-Fri, sun'|UPDATE_DAYS=''" "$(udc guest Sat)|$(udc guest '"Mon-Fri, sun"')|$(udc global '""')"
+eq "days: what it refuses" "3" "$(for d in Saturday 6 "'Sat;Sun'"; do udc guest "$d"; done | grep -c 'every day), got')"
+UD=$(mktemp -d); mkdir "$UD/guests.d"; echo 'UPDATE_DAYS="Sat"' >"$UD/guests.d/102.conf"; printf 'UPDATE_DAYS=Sat\nMODE=notify\n' >"$UD/guests.d/103.conf"
+echo 'UPDATE_DAYS=Someday' >"$UD/guests.d/104.conf"; echo 'UPDATE_DAYS=Mon-Sun' >"$UD/guests.d/105.conf"; echo 'UPDATE_DAYS=Sat' >"$UD/guests.d/106.conf"
+udf() { ( PP_CONF_DIR=$UD; UPDATE_DAYS=${2:-}; g_label() { echo CT; }; g_name() { echo web; }; g_tags() { [ "$1" != 106 ] || echo patchpilot-exclude; }
+          log() { echo "$*" >>"$UD/log"; }; ud_filter "$1" 101 102 103 104 105 106 | paste -sd' ' ); }
+eq "days: Thursday: 102 waits; not one that is never changed, one with a config error, or one for every day" "101 103 104 105 106" "$(udf 4)"
+eq "days: ...and the log says so" "CT102 web: not today, it is updated on Sat (now: pve-patchpilot guests --guest 102)" "$(cat "$UD/log" 2>/dev/null)"
+eq "days: Saturday: all of them" "101 102 103 104 105 106" "$(udf 6)"
+eq "days: for all guests, and one that has its own" "103 104 105 106|101 102 103 104 105 106" "$(udf 4 Sun)|$( (echo 'UPDATE_DAYS=Sun' >"$UD/guests.d/102.conf"; udf 7 Sun) )"
+eq "days: status shows them, for a running guest" "1|0" \
+   "$(printf '102\tCT\tweb\trunning\t\t0\tMon, Sat\n' | status_render "$UD" | grep -c -- '-> updated on: Mon, Sat')|$(printf '102\tCT\tweb\tstopped\t\t0\tSat\n' | status_render "$UD" | grep -c -- 'updated on')"
+son() { ( PP_CONF_DIR=$UD; SECOND_CHECK=$1; second_on && echo on || echo off ); }
+eq "second check: off by default" "0 off" "$( (. "$LIB/common.sh"; echo "$SECOND_CHECK") 2>/dev/null) $(son 0)"
+echo 'SECOND_CHECK=1   # only here' >>"$UD/guests.d/102.conf"
+eq "second check: on for one guest, or for all" "on on" "$(son 0) $(rm "$UD/guests.d/102.conf"; son 1)"
 
 echo "== documentation: every setting and command is in it"
 if [ -r "$HERE/../docs/how-it-works.md" ] && [ -r "$HERE/../README.md" ]; then

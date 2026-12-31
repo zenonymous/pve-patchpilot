@@ -147,7 +147,7 @@ NEXT_DEBIAN_CODENAME=""     # "" = derived from the host's codename (next_debian
 ALLOW_CLUSTER=0             # 1 (or --allow-cluster): run on a cluster node, per node (see docs/cluster.md)
 CLUSTER_LOCK_WAIT_MIN=90    # cluster: how long a node that needs a reboot waits while another node holds the reboot lock
 CLUSTER_LOCK_MAX_H=6        # cluster: a reboot lock older than this is taken over (its node never came back to free it)
-SECOND_CHECK=1              # look at updated guests once more, hours later (secondcheck.sh): crash loops, memory, disks; only reports
+SECOND_CHECK=0              # 1: look at updated guests once more, hours later (secondcheck.sh): crash loops, memory, disks; only reports
 FINGERPRINT=1               # zero-config health: ports/services/containers/web that worked before must work after
 FINGERPRINT_IGNORE=""       # e.g. "port:8080 svc:foo* ctr:bar" (kind:name patterns)
 KEEP_FAILED_STATE=1         # on a failed update, snapshot the broken state before rolling back (LVM-thin only)
@@ -160,6 +160,7 @@ BISECT_MAX_ROUNDS=20        # test rounds (each: rollback, install a subset, hea
 BISECT_MAX_MINUTES=60
 BISECT_MAX_CULPRITS=2       # give up (plain rollback) if more packages than this are needed to explain the failure
 QUARANTINE_DAYS=14          # a package version that broke a guest is held back on all guests this long (or until a newer one)
+UPDATE_DAYS=""              # days the nightly run updates guests on: "Sat", "Mon-Fri" (empty: every day; updatedays.sh)
 TEST_GUESTS=""              # test guests (IDs; or the tag <TAG_PREFIX>-test): updated first, the others wait for them (testfirst.sh)
 TEST_DAYS=3                 # ...until a test guest has run a package version this many days and is still healthy (0 = don't wait)
 TEST_SECURITY=0             # 1: security updates wait for the test guest too

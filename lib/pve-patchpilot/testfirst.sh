@@ -76,7 +76,7 @@ tf_second() {
         ( RUN_DIR="$RUN_DIR/tf2.$1"; mkdir -p "$RUN_DIR"; : >"$RUN_DIR/results"; KEEP_EVIDENCE=0; SIM_FAIL=0; second_look "$1" ) || true
         TF_SECOND=$(second_get "$1" own)
     fi
-    if [ -z "$TF_SECOND" ] && [[ $3 == "second check: "* ]] && [ "${SECOND_CHECK:-1}" = 1 ]; then
+    if [ -z "$TF_SECOND" ] && [[ $3 == "second check: "* ]] && [ "${SECOND_CHECK:-0}" = 1 ]; then
         [ ! -s "$SECOND_DIR/$1/info.json" ] || end=$(sc_py get "$SECOND_DIR/$1/info.json" end)
         ran=$(stat -c %Y "$TF_DIR/$1.tsv" 2>/dev/null || echo "$2")   # the end of its last run (tf_record)
         if ! { [ "${end:-9999999999}" -le "$2" ] && [[ $(second_get "$1" result) =~ ^(ok|problem)$ ]]; } &&   # measured again

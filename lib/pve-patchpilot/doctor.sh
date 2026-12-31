@@ -156,7 +156,7 @@ except Exception: print("?")')"
             warn "$u is not enabled: the ${t#*:} run never happens" "systemctl enable --now $u"
         fi
     done
-    if [ "$PRODUCT" = pve ] && [ "${SECOND_CHECK:-1}" = 1 ] && [ "$(systemctl is-active "$UNIT_PREFIX-guests.timer" 2>/dev/null)" = active ]; then
+    if [ "$PRODUCT" = pve ] && second_on && [ "$(systemctl is-active "$UNIT_PREFIX-guests.timer" 2>/dev/null)" = active ]; then
         u="$UNIT_PREFIX-second-check.timer"   # not enabled by itself: the nightly timer starts it
         if [ "$(systemctl is-active "$u" 2>/dev/null)" = active ]; then ok "$u running (a second look at updated guests; next: $(systemctl show -p NextElapseUSecRealtime --value "$u" 2>/dev/null))"
         else warn "$u is not running: updated guests get no second look" "systemctl start $u (after a reboot it starts along with the nightly timer), or SECOND_CHECK=0"; fi
@@ -447,6 +447,11 @@ doctor_guest() { # id -> one line per guest, sub-lines for issues
     fi
     [ "$mode" = notify ] && t+=", notify-only"
     t+=$TF_NOTE
+    f=""; [ "$state" = running ] && f=$(ud_names "$(ud_of "$id")")
+    if [ -n "$f" ]; then
+        t+=", updated on $f"
+        grep -qx "$id" <<<"$(test_guests)" && issues+=("a test guest that is not updated every night (UPDATE_DAYS): the guests that wait for it wait longer")
+    fi
     if [ -n "$TF_ISSUE" ]; then issues+=("$TF_ISSUE"); [ "$lvl" = ok ] && lvl=warn; fi
     # from the guest's last result: majors waiting (majors.sh), open advisories and end of life (radar.sh)
     while IFS=$'\t' read -r k f; do

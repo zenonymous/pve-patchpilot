@@ -79,6 +79,7 @@ notice() { # key text [urgent] -> deduplicated notify-only item; "urgent" ones a
 . "$PP_LIB_DIR/vzdump.sh"
 . "$PP_LIB_DIR/bisect.sh"
 . "$PP_LIB_DIR/testfirst.sh"
+. "$PP_LIB_DIR/updatedays.sh"
 . "$PP_LIB_DIR/rehearse.sh"
 . "$PP_LIB_DIR/commands.sh"
 . "$PP_LIB_DIR/secondcheck.sh"
@@ -119,6 +120,7 @@ process_guest() { # id
         return
     fi
     apply_tags "$id"
+    [ "$STOPPED_RUN" = 1 ] || [ -z "$NEXT_RUN" ] || [ "$MODE" != auto ] || NEXT_RUN=$(ud_next "$NEXT_RUN" "$UPDATE_DAYS")   # shown in its Notes
     name=$(g_name "$id"); state=$(g_status "$id"); APP_LOG=""; APP_CHANGED=0
     log "== $GL$id $name ($state, mode=$MODE, os=$([ "$OS_UPDATE" = 1 ] && echo full || echo "$OS_UPDATE"))"
 
@@ -469,6 +471,7 @@ main() {
             if [ "$STOPPED_RUN" = 1 ]; then [ "$st" = stopped ] && sel+=("$id")
             else [ "$st" = running ] && sel+=("$id"); fi
         done
+        [ "$STOPPED_RUN" != 1 ] && [ ${#sel[@]} -gt 0 ] && mapfile -t sel < <(ud_filter "$(date +%u)" "${sel[@]}")   # UPDATE_DAYS
         [ ${#sel[@]} -gt 0 ] && mapfile -t sel < <(order_guests "${sel[@]}")
     fi
 

@@ -17,7 +17,7 @@ Anything else (command substitution, variables, several assignments on one line,
 """
 import difflib, os, re, shlex, sys
 
-INT = "int"; BOOL = "bool"; STR = "str"; LIST = "list"
+INT = "int"; BOOL = "bool"; STR = "str"; LIST = "list"; DAYS = "days"
 GLOBAL = {
     "NTFY_URL": STR, "NTFY_TOKEN": STR, "NTFY_MAX_BYTES": INT, "NOTIFY_BACKENDS": STR, "WEBHOOK_URL": STR,
     "WEBHOOK_AUTH_HEADER": STR, "NOTIFY_ON_NOOP": BOOL, "NOTIFY_REPEAT_DAYS": INT,
@@ -38,7 +38,7 @@ GLOBAL = {
     "FINGERPRINT": BOOL, "FINGERPRINT_IGNORE": STR, "SECOND_CHECK": BOOL, "KEEP_FAILED_STATE": BOOL, "KEEP_FAILED": INT,
     "KEEP_EVIDENCE": INT, "NOTES_STATUS": BOOL, "TAG_STATUS": BOOL,
     "BISECT": BOOL, "BISECT_MAX_ROUNDS": INT, "BISECT_MAX_MINUTES": INT, "BISECT_MAX_CULPRITS": INT, "QUARANTINE_DAYS": INT,
-    "TEST_GUESTS": STR, "TEST_DAYS": INT, "TEST_SECURITY": BOOL,
+    "UPDATE_DAYS": DAYS, "TEST_GUESTS": STR, "TEST_DAYS": INT, "TEST_SECURITY": BOOL,
     "HOST_ROOT_SNAPSHOT": BOOL, "HOST_SNAP_MIN_GB": INT, "HOST_SNAP_MAX_GB": INT, "HOST_ROLLBACK": BOOL, "HOST_CHECKS": LIST, "HOST_CHECK_WAIT": INT, "HOST_NET_WAIT": INT,
     "KERNEL_TRIAL": BOOL, "REHEARSE": BOOL, "HELPER_REVIEW": BOOL, "HELPER_BREAKING": BOOL, "METRICS_FILE": STR, "PATCH_DEBT_DAYS": INT, "IP_WATCH": BOOL, "POOL_FORECAST_DAYS": INT, "CANARY_MAX_DROP_PCT": INT, "LINK_CHECK": BOOL, "HISTORY": BOOL, "BACKUP_MAX_AGE_DAYS": INT, "BACKUP_GATE_DAYS": INT, "BACKUP_GATE_VERIFIED": BOOL, "RESTORE_DRILL": BOOL, "RESTORE_DRILL_MAX_GB": INT, "LINK_IGNORE": STR, "LINK_PATHS": STR, "SNAP_BUDGET_GB": INT, "GUEST_DISK_WARN_PCT": INT, "FAILED_UNITS_IGNORE": STR,
     "VENDOR_MAJOR_GUARD": BOOL, "APT_DISTRO_ORIGINS": STR, "DNF_DISTRO_REPOS": STR, "RESTART_OUTDATED": ("auto", "units", "off"),
@@ -58,7 +58,7 @@ GUEST_FROM_GLOBAL = ("KEEP_SNAPSHOTS", "FSTRIM", "VZDUMP_STORAGE", "GUEST_CMD_TI
                      "KEEP_FAILED_STATE", "KEEP_FAILED", "KEEP_EVIDENCE", "NOTES_STATUS", "TAG_STATUS",
                      "BISECT", "BISECT_MAX_ROUNDS", "BISECT_MAX_MINUTES", "BISECT_MAX_CULPRITS", "REHEARSE", "HELPER_REVIEW", "HELPER_BREAKING",
                      "VENDOR_MAJOR_GUARD", "RESTART_OUTDATED", "SECURITY_RADAR", "EOL_RADAR", "SECURITY_REPO_CHECK",
-                     "BACKUP_GATE_DAYS", "BACKUP_GATE_VERIFIED", "TEST_DAYS", "TEST_SECURITY")
+                     "BACKUP_GATE_DAYS", "BACKUP_GATE_VERIFIED", "TEST_DAYS", "TEST_SECURITY", "UPDATE_DAYS")
 PROFILES = {
     "global": dict(GLOBAL),
     "guest": {**{k: GLOBAL[k] for k in GUEST_FROM_GLOBAL}, **GUEST_ONLY},
@@ -71,6 +71,8 @@ PATTERN_KEYS = {"global": [(re.compile(r"PIN_ACK_[A-Za-z_][A-Za-z0-9_]*"), STR)]
                 "guest": [(re.compile(r"PIN_ACK_[A-Za-z_][A-Za-z0-9_]*"), STR)], "marker": []}
 
 BARE = re.compile(r"[A-Za-z0-9_./:@%+,={}^-]+")
+_DAY = "(mon|tue|wed|thu|fri|sat|sun)"
+DAYSRE = re.compile(rf"({_DAY}(-{_DAY})?([, ]+|$))*", re.I)   # "Sat", "Mon-Fri", "Tue, Sat" (updatedays.sh)
 KEYRE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -118,6 +120,8 @@ def check_type(key, typ, val):
         raise ConfError(f"{key} must be a whole number, got {val!r}")
     if typ == BOOL and val not in ("0", "1"):
         raise ConfError(f"{key} must be 0 or 1, got {val!r}")
+    if typ == DAYS and not DAYSRE.fullmatch(val):
+        raise ConfError(f"{key} must be days such as \"Sat\", \"Mon-Fri\" or \"Tue,Sat\" (empty: every day), got {val!r}")
     if isinstance(typ, tuple) and val not in typ:
         raise ConfError(f"{key} must be one of {'|'.join(typ)}, got {val!r}")
 

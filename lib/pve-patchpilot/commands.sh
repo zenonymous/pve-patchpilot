@@ -81,14 +81,15 @@ print()
 rows = [l.rstrip("\n").split("\t") for l in sys.stdin if l.strip()]
 print(f"  {'ID':<9}{'NAME':<16}{'STATE':<9}{'LAST RESULT':<12}{'WHEN':<17}{'PKGS':>5}  {'NEWEST RESTORE POINT':<34}{'#':>2}")
 for r in rows:
-    r += [""] * (6 - len(r))
-    gid, label, name, state, rp, n = r[:6]
+    r += [""] * (7 - len(r))
+    gid, label, name, state, rp, n, days = r[:7]
     d = load(os.path.join(sd, "guests", f"{gid}.json")) or {}
     res = (d.get("results") or [{}])[0]
     st = res.get("status", "never") if d else "never"
     when = hm(d.get("started")) if d else ""
     pk = res.get("pkgs", "") if d else ""
     print(f"  {label+gid:<9}{name[:15]:<16}{state:<9}{st:<12}{when:<17}{pk:>5}  {(rp or '-')[:33]:<34}{n or '0':>2}")
+    if days and state == "running": print(f"  {'':<9}-> updated on: {days}")
     why = res.get("reason") or res.get("detail") or ""
     if st in ("failed", "rolled-back") and why: print(f"  {'':<9}-> {why}")
     if st in ("failed", "rolled-back") and res.get("failstate"): print(f"  {'':<9}-> broken state kept: {res['failstate']} (pve-patchpilot inspect {gid})")
@@ -133,7 +134,7 @@ cmd_status() {
     while IFS=$'\t' read -r id label name state; do
         mapfile -t pts < <(restore_points "$id" "$content")
         rp=""; [ ${#pts[@]} -gt 0 ] && rp=$(cut -f2 <<<"${pts[-1]}")
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$label" "$name" "$state" "$rp" "${#pts[@]}"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$label" "$name" "$state" "$rp" "${#pts[@]}" "$(ud_names "$(ud_of "$id")")"
     done < <(pvesh get /cluster/resources --type vm --output-format json 2>/dev/null | guest_rows "$NODE") | status_render "$PP_STATE_DIR"
     i=$(cmd_held | grep -cE '^  ([0-9a-f]{6}|host) ')
     [ "$i" -gt 0 ] && printf '\n%s item(s) wait for you: pve-patchpilot held\n' "$i"
