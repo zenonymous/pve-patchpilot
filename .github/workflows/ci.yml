@@ -29,7 +29,7 @@ jobs:
       matrix:
         tag: ["1", "2"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: tests/kuma-test.sh ${{ matrix.tag }}
 
   # The Debian release Proxmox VE 9 is built on: its bash, python3 and coreutils are what runs on the host.
