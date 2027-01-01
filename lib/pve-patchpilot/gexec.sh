@@ -222,7 +222,7 @@ test_guests() {
     local f=("$PP_PVE_DIR"/lxc/*.conf "$PP_PVE_DIR"/qemu-server/*.conf) l=()
     for f in "${f[@]}"; do [ -r "$f" ] && l+=("$f"); done
     [ ${#l[@]} -gt 0 ] || return 0
-    awk -v t="$TAG_PREFIX-test" -v ids=" ${TEST_GUESTS:-} " '
+    awk -v t="$TAG_PREFIX-test" -v ids=" ${TEST_GUESTS//,/ } " '
         FNR == 1 {id = FILENAME; sub(/.*\//, "", id); sub(/\.conf$/, "", id); snap = 0; if (index(ids, " " id " ")) T[id] = 1}
         /^\[/ {snap = 1}
         !snap && /^tags:/ {n = split(substr($0, 6), a, /[;, ]+/); for (i = 1; i <= n; i++) if (a[i] == t) T[id] = 1}

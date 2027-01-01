@@ -37,12 +37,14 @@ TF_PKGS_SH='if command -v dpkg-query >/dev/null 2>&1; then
     dpkg-query -W -f "\${db:Status-Abbrev} \${Package} \${Version}\n" | awk "\$1 ~ /^.i/ {print \"P\", \$1, \$2, \$3}"
     cd /var/lib/dpkg/info && stat -c "T %Y %n" -- *.list
 else rpm -qa --qf "R %{INSTALLTIME} %{NAME} %|EPOCH?{%{EPOCH}:}|%{VERSION}-%{RELEASE}\n"; fi'
-# of these "svc NAME" / "ctr NAME": the ones that were switched off or removed, which is no failure
+# of these "svc NAME" / "ctr NAME": the ones that were switched off or removed, or that finished their work (a container
+# without a restart policy that ended without an error), which is no failure
 TF_REMOVED_SH='for x in "$@"; do n=${x#* }
     case $x in
         svc*) systemctl is-enabled -q "$n" 2>/dev/null ;;
         */*)  u=${n%%/*}; (cd / && runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$u")" podman container exists "${n#*/}") 2>/dev/null ;;
-        *)    docker container inspect "$n" >/dev/null 2>&1 ;;
+        *)    case $(docker container inspect -f "{{.State.Status}}:{{.State.ExitCode}}:{{.HostConfig.RestartPolicy.Name}}" "$n" 2>/dev/null) in
+                  ""|exited:0:|exited:0:no|exited:0:on-failure) false ;; esac ;;
     esac || echo "$x"
 done; exit 0'
 
@@ -55,7 +57,7 @@ tf_known() {
     mapfile -t gone < <(comm -23 <(grep -E '^(svc|ctr) ' "$f" | sort) <(sort "$RUN_DIR/fp.$1"))
     [ ${#gone[@]} -gt 0 ] && mapfile -t gone < <(gsh "$1" "$TF_REMOVED_SH" "${gone[@]}" 2>/dev/null)
     if [ ${#gone[@]} -eq 0 ]; then cp "$f" "$to"; return; fi
-    log "  test guest: removed or switched off since the last run: $(printf '%s\n' "${gone[@]#* }" | paste -sd' ')"
+    log "  test guest: removed, switched off or finished since the last run: $(printf '%s\n' "${gone[@]#* }" | paste -sd' ')"
     grep -vE '^(port|http) ' "$f" | grep -vxF -f <(printf '%s\n' "${gone[@]}") >"$to"
     return 0
 }
@@ -105,8 +107,10 @@ tf_health() {
         [ "${since:-0}" = 0 ] || { well=$look; log "  test guest: healthy again; its $TEST_DAYS days start again"; }
         printf '%s\t%s\t0\t%s\t\n' "$look" "$look" "${well:-0}" >"$TF_DIR/$id.state"
         cp "$RUN_DIR/base.$id" "$TF_DIR/$id.units"
-        # (without the ports of ssh sessions: X11 and port forwarding)
-        [ ! -e "$RUN_DIR/fp.$id" ] || grep -vE '^port [0-9]+ sshd[^ ]* lo$' "$RUN_DIR/fp.$id" >"$TF_DIR/$id.fp"
+        # (without the ports of ssh sessions, X11 and port forwarding, and of programs started by hand: the next restart ends them)
+        [ ! -e "$RUN_DIR/fp.$id" ] || awk 'NR == FNR {if ($1 == "hand") h[$2] = 1; next}
+            $1 == "hand" || (($1 == "port" || $1 == "http") && $2 in h) || ($1 == "port" && $3 ~ /^sshd/ && $4 == "lo") {next} {print}' \
+            "$RUN_DIR/fp.$id" "$RUN_DIR/fp.$id" >"$TF_DIR/$id.fp"
         return 0
     fi
     [ "${since:-0}" != 0 ] || since=$look
