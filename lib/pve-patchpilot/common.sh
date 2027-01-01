@@ -133,6 +133,7 @@ APT_DISTRO_ORIGINS='^(Debian|Debian Backports|Ubuntu|Devuan|Raspbian)$'   # apt 
 DNF_DISTRO_REPOS='^(baseos|appstream|extras|crb|powertools|highavailability|resilientstorage|rt|nfv|sap|saphana|devel|plus|epel.*|fedora|updates.*)$'
 IMAGE_MIN_AGE_DAYS=0        # compose: apps: a new image waits until it was first seen this many days ago (0 = off; at most 14 days in all)
 COMPOSE_REMOVE_OLD_IMAGES=1 # after compose up: remove images the project used before and nothing uses now
+RECIPES=1                   # apps it knows (recipes/): check that they are healthy and count their data, without settings of yours (recipes.sh)
 CANARY_MAX_DROP_PCT=5       # data checks (CANARIES in guests.d): a count that drops more than this during an update -> rollback
 COMPOSE_PREFLIGHT=1         # before compose up: check each new image still fits its compose file (healthcheck program, user, volumes, ports)
 HELPER_SOURCE=cooldown      # cooldown = run community-scripts as of HELPER_COOLDOWN_DAYS ago (pinned SHA); upstream = /usr/bin/update (main)

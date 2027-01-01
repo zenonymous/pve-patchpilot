@@ -72,6 +72,7 @@ notice() { # key text [urgent] -> deduplicated notify-only item; "urgent" ones a
 # ---------- the parts of a guest run, one file each (functions and constants) ----------
 . "$PP_LIB_DIR/gexec.sh"
 . "$PP_LIB_DIR/checks.sh"
+. "$PP_LIB_DIR/recipes.sh"
 . "$PP_LIB_DIR/hooks.sh"
 . "$PP_LIB_DIR/kuma.sh"
 . "$PP_LIB_DIR/mqtt.sh"
@@ -189,11 +190,12 @@ process_guest() { # id
         fp_take "$id" "$(g_ip "$id")" >"$RUN_DIR/fp.$id"
         log "  fingerprint: $(fp_summary "$RUN_DIR/fp.$id")"
     fi
+    recipe_use "$id"
     if [ ${#CANARIES[@]} -gt 0 ]; then
         canary_take "$id" >"$RUN_DIR/canary.$id"
         log "  data checks: $(awk -F'\t' '{printf "%s%s=%s", (NR>1?", ":""), $1, $2}' "$RUN_DIR/canary.$id")"
         while IFS=$'\t' read -r a out; do
-            [[ $out == ERR* ]] && notice "canary-err:$GL$id:$a" "$GL$id $name: data check $a can't be measured (${out#ERR }), so it doesn't protect this guest's updates. Fix CANARIES in guests.d/$id.conf"
+            [[ $out == ERR* ]] && [ "$RECIPE_DATA_ON" = 0 ] && notice "canary-err:$GL$id:$a" "$GL$id $name: data check $a can't be measured (${out#ERR }), so it doesn't protect this guest's updates. Fix CANARIES in guests.d/$id.conf"
         done <"$RUN_DIR/canary.$id"
     fi
     [ "$DRY_RUN" = 1 ] || history_before "$id" "$name"

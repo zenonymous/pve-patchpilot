@@ -1199,6 +1199,9 @@ if want immich; then
     sleep 10; D0=$(idata)
     ok  "setup: $IO runs with 3 photos"            "$IO 3" "$(iver) ${D0%% *}"
     okm "discover suggests the immich preset"      'immich:/opt/immich' "$(pp discover --guest "$I" 2>&1)"
+    printf '%s\n' 'APPS=("immich:/opt/immich")' >"$W/conf/guests.d/$I.conf"
+    okm "recipe: recognised without settings"     'recipe: Immich \(health checks: 1, data checks: 3\)$' "$(pp guests --dry-run --guest "$I" 2>&1)"
+    okm "recipe: its counts work"                 'data checks: immich-photos=[1-9][0-9]*, immich-albums=[0-9]+, immich-users=[1-9]' "$(pp guests --dry-run --guest "$I" 2>&1)"
     iconf() { printf '%s\n' 'OS_UPDATE=0' 'APPS=("immich:/opt/immich")' 'CANARIES=("immich:/opt/immich")' 'BISECT=0' 'PIN_MIN_AGE_DAYS=0' "IMMICH_ACK=$IV" "HEALTH_TIMEOUT=$1" \
         "CHECKS=(\"http://{ip}:2283/api/server/ping|pong\"${2:+ \"$2\"})" >"$W/conf/guests.d/$I.conf"; }
 
@@ -1256,6 +1259,7 @@ if want pihole; then
     PD="192.0.2.10 0.0.0.0 lists=1 deny=1 filled"
     ok  "setup: core $PO, own data"                "$PO $PD" "$(pcore) $(pdata)"
     okm "discover suggests pihole"                 'pihole' "$(pp discover --guest "$I" 2>&1 | grep APPS)"
+    okm "recipe: recognised without settings"     'recipe: Pi-hole \(health checks: 1, data checks: 2\)$' "$(pp guests --dry-run --guest "$I" 2>&1)"
     pconf() { printf '%s\n' 'OS_UPDATE=0' 'APPS=(pihole)' 'CANARIES=("preset:pihole")' 'BISECT=0' "CHECKS=(\"dns:{ip}:nas.pp-e2e\"${1:+ \"$1\"})" >"$W/conf/guests.d/$I.conf"; }
 
     # pihole -up can't reach GitHub: it fails, but the pihole command still exits 0

@@ -370,13 +370,23 @@ after it. Your running guests keep running, but would not come back after a rest
 - The task list in the GUI shows these guests, `pve-patchpilot-start-test`, for a few seconds around every host update. No such
   test: `HOST_GUEST_TEST=0`.
 
+## Apps it knows (recipes)
+For some apps pve-patchpilot knows what healthy means, and which data must not get less: see `pve-patchpilot recipes`. It
+recognises them in a guest by themselves (a container's image, a running service), without settings. Around an update it then
+checks for example that Immich answers, and that no photos, albums or users are gone; otherwise the guest is rolled back.
+- Your own `CHECKS` and `CANARIES` for a guest come first; a recipe only fills in the one you left empty.
+- What fails or can't be counted before the update doesn't count after it, so a recipe that doesn't fit your setup does no
+  harm. The log of the night says which recipe was used: `recipe: Immich (health checks: 1, data checks: 3)`.
+- They only say how an app is checked. What is updated is still up to `APPS`.
+- Off for all guests or one: `RECIPES=0`.
+
 ## Data checks (CANARIES)
 Counts that must not drop during an update, measured before the update and after the health check passed. A drop of
 more than `CANARY_MAX_DROP_PCT` (5; per check `NAME|SPEC|PCT`), any drop to zero, or a check that worked before and
 can't be measured after fails the update: rollback, like any other failed check. Growth is always fine; a check that
 can't be measured before the update is skipped and sends a notice (it protects nothing until it is fixed). A `cmd:`
 command may contain shell pipes: `|` only separates a NAME without `:` in front and a number at the end.
-`discover` suggests them for Immich and Pi-hole.
+`discover` suggests them for Immich and Pi-hole. Without any, a recipe (see above) may count for you.
 
 ## Commands before and after an update
 Two settings in `guests.d/<id>.conf`, each one shell command that runs as root **inside the guest**, never on the host:

@@ -49,6 +49,7 @@ install -d "$P/DEBIAN" "$P/usr/sbin" "$P/usr/lib/pve-patchpilot" "$P/usr/lib/sys
 install -m 755 "$S/bin/pve-patchpilot" "$P/usr/sbin/pve-patchpilot"
 install -m 755 "$S"/lib/pve-patchpilot/*.sh "$P/usr/lib/pve-patchpilot/"
 install -m 644 "$S"/lib/pve-patchpilot/*.py "$P/usr/lib/pve-patchpilot/"
+install -d "$P/usr/lib/pve-patchpilot/recipes"; install -m 644 "$S"/lib/pve-patchpilot/recipes/*.conf "$P/usr/lib/pve-patchpilot/recipes/"
 for f in "$P"/usr/lib/pve-patchpilot/*.sh; do head -c2 "$f" | grep -q '#!' || chmod 644 "$f"; done   # sourced, not run
 for f in "$S"/systemd/*; do
     sed 's|/usr/local/sbin/pve-patchpilot|/usr/sbin/pve-patchpilot|' "$f" >"$P/usr/lib/systemd/system/${f##*/}"

@@ -75,6 +75,7 @@ install -d -m 755 "$BIN" "$LIB" "$UNITS"
 install -m 755 "$SRC/bin/pve-patchpilot" "$BIN/pve-patchpilot"
 install -m 755 "$SRC"/lib/pve-patchpilot/*.sh "$LIB/"
 install -m 644 "$SRC"/lib/pve-patchpilot/*.py "$LIB/"
+install -d -m 755 "$LIB/recipes"; install -m 644 "$SRC"/lib/pve-patchpilot/recipes/*.conf "$LIB/recipes/"
 chmod 644 "$LIB/common.sh"   # sourced, not run
 
 install -d -m 755 "$ETC" "$ETC/guests.d"
