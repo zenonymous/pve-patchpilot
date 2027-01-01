@@ -20,10 +20,13 @@
 
 SECOND_DIR=$PP_STATE_DIR/second
 SECOND_MIN_AGE=7200
-# Runs inside the guest (POSIX sh, $1 = CT or VM), read-only: "mem KiB-total KiB-used", "oom KILLS",
+# Runs inside the guest (POSIX sh, $1 = CT or VM), read-only: "mem KiB-total KiB-used KiB-in-swap", "oom KILLS",
 # "svc NAME RESTARTS" / "ctr NAME RESTARTS" (automatic ones, only if any), "top KiB PROCESS", "df ..."
 SECOND_SAMPLE_SH=$(cat <<'EOS'
-awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} END {if (t > 0 && a != "") print "mem", t, t - a}' /proc/meminfo
+s=""   # swap in use: a container's own count is in its cgroup (its /proc/meminfo may show the host's)
+[ "$1" != CT ] || s=$(cat "${PP_CGROUP:-/sys/fs/cgroup}/memory.swap.current" 2>/dev/null || echo 0)
+awk -v s="$s" '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} /^SwapTotal:/ {st = $2} /^SwapFree:/ {sf = $2}
+    END {if (t > 0 && a != "") printf "mem %d %d %d\n", t, t - a, (s == "" ? st - sf : s / 1024)}' "${PP_MEMINFO:-/proc/meminfo}"
 if [ "$1" = CT ]; then f=/sys/fs/cgroup/memory.events; else f=/proc/vmstat; fi   # (in a container vmstat is the host's)
 awk '$1 == "oom_kill" {print "oom", $2}' "$f" 2>/dev/null
 restarts() { awk -v u="$1" 'BEGIN {RS = ""} {id = ""; n = 0
@@ -124,7 +127,7 @@ second_guest() {
     # the health check, against the state right after the update; units the user chose to ignore don't count
     base=$RUN_DIR/base.$id; g_failed_units "$id" >"$RUN_DIR/failed.$id"
     { cat "$d/units"; grep -vxF -f <(units_ignore_filter "${FAILED_UNITS_IGNORE:-}" <"$RUN_DIR/failed.$id") "$RUN_DIR/failed.$id"; } | sed '/^$/d' | sort -u >"$base"
-    [ -s "$d/fp" ] && cp "$d/fp" "$RUN_DIR/fp.$id"
+    [ -s "$d/fp" ] && cp -p "$d/fp" "$RUN_DIR/fp.$id"
     [ -s "$d/canary" ] && cp "$d/canary" "$RUN_DIR/canary.$id"
     health_wait "$id" "$base" || printf '%s\n' "$HEALTH_MSG" >"$out"
     [ "$GL" = CT ] && pvesh get "/nodes/$NODE/lxc/$id/rrddata" --timeframe day --cf AVERAGE --output-format json >"$RUN_DIR/history.$id" 2>/dev/null

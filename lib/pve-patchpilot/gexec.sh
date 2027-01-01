@@ -83,7 +83,8 @@ g_shutdown() { # (a guest started for its update: the major-version pin is remov
     major_pin_remove "$1"
     [ -n "${RUN_DIR:-}" ] && [ -e "$RUN_DIR/histpending.$1" ] && history_after "$1"
     "$(g_cli "$1")" shutdown "$1" --timeout 120 9>&- || "$(g_cli "$1")" stop "$1" 9>&-; }
-g_reboot()   { "$(g_cli "$1")" reboot "$1" 9>&-; }
+g_restarted() { [ -z "${RUN_DIR:-}" ] || : >"$RUN_DIR/restarted.$1"; }   # since its fingerprint (gone_ok)
+g_reboot()   { g_restarted "$1"; "$(g_cli "$1")" reboot "$1" 9>&-; }
 # g_reboot_needed ID -> rc 0 if the guest wants a reboot. Containers: /var/run/reboot-required (they share the
 # host kernel). VMs also: dnf/yum needs-restarting -r, or a kernel newer than the running one (kernel_reboot_needed).
 GUEST_KERNEL_SH='[ -f /var/run/reboot-required ] && { echo reboot; exit 0; }

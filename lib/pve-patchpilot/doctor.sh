@@ -45,7 +45,7 @@ guest_os_family() {
 age_days() { local t; t=$(date -d "$1" +%s 2>/dev/null) || return 0; echo $(( ($(date +%s) - t) / 86400 )); }
 
 doctor_main() {
-    local sel=() send=0 report=0 id st kind f s t u n
+    local sel=() send=0 report=0 id st kind d f s t u n
     while [ $# -gt 0 ]; do
         case $1 in
             --guest) sel+=("${2:?--guest needs an ID}"); shift ;;
@@ -116,6 +116,13 @@ except Exception: print("?")')"
     if [ -r "$PP_STATE_DIR/kernel-trial.conf" ]; then ok "kernel trial set up: new kernels boot once first ($(if grep -q '^BACKEND=.sdboot' "$PP_STATE_DIR/kernel-trial.conf"; then echo "systemd-boot one-shot"; elif grep -q '^BACKEND=.pbtgrub' "$PP_STATE_DIR/kernel-trial.conf"; then echo "GRUB next_entry"; elif grep -q '^BACKEND=.efigrub' "$PP_STATE_DIR/kernel-trial.conf"; then echo "one-time GRUB entry"; else sed -n 's/^BOOTNUM=//p' "$PP_STATE_DIR/kernel-trial.conf" | tr -d "\"'" | sed 's/^/UEFI Boot/'; fi))"
     elif [ -d /sys/firmware/efi ] || { [ -s /etc/kernel/proxmox-boot-uuids ] && proxmox-boot-tool status 2>/dev/null | finds 'configured with: grub'; }; then info "kernel trial not set up (pve-patchpilot host --setup-kernel-trial): a new kernel becomes the default right away"; fi
     [ -r "$PP_STATE_DIR/kernel-held" ] && warn "kernel $(cut -d' ' -f1 "$PP_STATE_DIR/kernel-held") failed its trial boot and is held back" "wait for a newer kernel, or remove $PP_STATE_DIR/kernel-held to try it again"
+    s=$(proxmox-boot-tool kernel list 2>/dev/null | pinned_kernel)   # (a trial's own pin is not the admin's)
+    if [ -n "$s" ] && ! grep -qsE "^OWN_PIN=.?[0-9]" "$PP_STATE_DIR/kernel-trial.conf"; then
+        d=$(ls /boot/vmlinuz-*-pve 2>/dev/null | sed 's|.*/vmlinuz-||' | sort -V | tail -n 1)
+        if [ -n "$d" ] && [ "$d" != "$s" ] && [ "$(printf '%s\n%s\n' "$s" "$d" | sort -V | tail -n 1)" = "$d" ]; then
+            warn "kernel $s is pinned: $d is installed but not used, nor are the security fixes in it" "when the reason for the pin is gone: proxmox-boot-tool kernel unpin"
+        else info "kernel $s is pinned (proxmox-boot-tool kernel pin)"; fi
+    fi
     s=$(services_down | paste -sd' ')
     [ -n "$s" ] && warn "not running: $s (the check after a reboot reports these, but doesn't roll back for a service that was already down)" "systemctl status $s"
     if net_before; then ok "network after a host update: the router must answer again, as it does now ($NET_ROUTER${NET_CARDS:+, $NET_CARDS})"
@@ -440,6 +447,8 @@ doctor_guest() { # id -> one line per guest, sub-lines for issues
         fi
         t="health: ${init:-?} units"; [ "$FINGERPRINT" = 1 ] && t+=" + fingerprint"; [ "$checks" -gt 0 ] && t+=" + $checks check(s)"
         f=$(outdated_report "$id"); [ -n "$f" ] && issues+=("still runs replaced code: $f (the next update run restarts it; RESTART_OUTDATED)")
+        f=$(gsh "$id" "$REBOOT_LOSES_SH" 2>/dev/null | sed -n 's/^container //p' | head -n 5 | paste -sd',' | sed 's/,/, /g')
+        [ -n "$f" ] && issues+=("a restart of the guest would not start again: container $f. Docker: restart: unless-stopped in its compose file; Podman: a Quadlet unit")
         # compose apps configured: can they be updated with this guest's container engine (Docker / Podman)?
         if [ -r "$PP_CONF_DIR/guests.d/$id.conf" ] && grep -qE '^APPS=.*(compose|pin|immich):' "$PP_CONF_DIR/guests.d/$id.conf"; then
             COMPOSE_ENGINE_ID=""

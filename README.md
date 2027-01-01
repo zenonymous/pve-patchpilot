@@ -160,7 +160,7 @@ make lint     # shellcheck + python syntax
 make release-test   # reproducible release build, verifying installer, tamper refusal
 ```
 Releasing: see [docs/releasing.md](docs/releasing.md).
-CI runs all three on every push. `tests/e2e.sh` (`make e2e`, root on a PVE node, ~15-20 min) runs the real pipeline from the
+CI runs all three on every push. `tests/e2e.sh` (`make e2e`, root on a PVE node, an hour or more) runs the real pipeline from the
 checkout against throwaway guests (Debian, AlmaLinux and Alpine containers, a Debian cloud-image VM with the guest agent,
 and a container on a storage without snapshots): forced rollbacks
 with identical package sets afterwards, real updates, the stopped-guest flow, the vzdump fallback, `rollback`, retention,
