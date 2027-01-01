@@ -75,7 +75,8 @@ canary_measure() { # id spec -> a number (rc 1 + message when it can't be measur
         files:*)  out=$(gsh "$1" 'find "$1" -xdev -type f 2>/dev/null | wc -l' "${2#files:}" 2>&1) ;;
         cmd:*)    out=$(gsh "$1" "${2#cmd:}" 2>&1) ;;
         *) echo "unknown kind"; return 1 ;;
-    esac || { out=$(tail -n 1 <<<"$out" | cut -c1-120); echo "${out:-command failed}"; return 1; }
+    esac || { out=$({ grep -m 1 'ERROR: ' <<<"$out" || tail -n 1 <<<"$out"; } | cut -c1-120);   # (psql: a line with only a ^ comes last)
+             echo "${out:-command failed}"; return 1; }
     out=$(grep -oE '[0-9]+' <<<"$out" | tail -n 1)
     [ -n "$out" ] || { echo "no number in the output"; return 1; }
     echo "$out"

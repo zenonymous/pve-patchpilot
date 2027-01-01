@@ -54,5 +54,7 @@ eq "used: your own CHECKS and CANARIES come first" \
 eq "not used: RECIPES=0, no known app" "checks= canaries=0 on=0|checks= canaries=0 on=0" "$(ru "$PI" RECIPES=0)|$(ru 'unit\tcron.service\n')"
 eq "pg: rows of a table, with the user and database of the container itself" "/opt/app database user 42" \
    "$(gsh() { grep -q 'POSTGRES_USER' <<<"$2" && echo "$3 $4 $5" >"$TMPDIR/pg"; echo 42; }; n=$(canary_measure 7 pg:/opt/app:database:user); echo "$(cat "$TMPDIR/pg") $n")"
+eq "pg: the error itself, not the line under it" 'ERROR:  relation "x" does not exist' \
+   "$(gsh() { printf 'ERROR:  relation "x" does not exist\nLINE 1: select\n          ^\n'; return 1; }; canary_measure 7 pg:/opt/app:database:x)"
 
 finish
