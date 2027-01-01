@@ -36,6 +36,7 @@ PP_LIB_DIR=${PP_LIB_DIR:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")}
 . "$PP_LIB_DIR/kuma.sh"
 . "$PP_LIB_DIR/mqtt.sh"
 . "$PP_LIB_DIR/hostnet.sh"
+. "$PP_LIB_DIR/hosthw.sh"
 . "$PP_LIB_DIR/digest.sh"
 
 POST_BOOT=0 ACTION="" TEST_MODE="" YES=0
@@ -626,9 +627,12 @@ net_measure() {
     if net_before; then log "network: the router answers ($NET_ROUTER${NET_CARDS:+, $NET_CARDS}); after a reboot it must answer again"
     else log "network: the check after a reboot can't tell whether it still works: $NET_WHY"; fi
 }
+hw_measure() { # the hardware now (hosthw.sh), before the root snapshot: a rollback brings the list back too
+    if hw_before; then log "hardware: $HW_SEEN; after a reboot it must be there again"; else log "hardware: not compared after a reboot: $HW_WHY"; fi
+}
 # test_start good|fail -> snapshot, (fail: a file written after it), marker, reboot. Does not return on success.
 test_start() {
-    net_measure
+    net_measure; hw_measure
     host_snap_create || { log "TEST: could not take a root snapshot"; return 1; }
     [ "$1" = fail ] && echo "written after the snapshot; must be gone after the rollback" >/root/pve-patchpilot-rollback-test
     kv "$MARKER" "EXPECTED_KERNEL=$(uname -r)" "RUNNING_BEFORE=$(running_guest_ids | paste -sd' ')" "REBOOT_AT=$(date -Is)" \
@@ -917,6 +921,14 @@ if [ "$POST_BOOT" = 1 ]; then
         [ -n "$F_NEW" ] && { bad=1; why+="new failed units: $F_NEW; "; }
         [ -n "$F_KNOWN" ] && body+="failed, as before the update or after the previous boot: $F_KNOWN"$'\n'
         [ -n "$F_JOBS" ] && body+="failed, but no reason to roll back (a timer starts it again): $F_JOBS"$'\n'
+        # the hardware, once the guests are started: a VM may have a card of its own
+        if [ -r "$HW_FILE" ]; then
+            l=(); for id in "${locked[@]}"; do l+=("$(g_label "$id")$id"); done
+            if hw_after "${l[@]}"; then log "hardware: nothing missing that was there before"
+            else bad=1; why="hardware: $HW_LOST; $why"; fi
+            [ -z "$HW_NOTE" ] || body+="hardware, no reason to roll back: $(paste -sd';' <<<"$HW_NOTE")"$'\n'
+            rm -f "$HW_FILE"
+        fi
         # the network, once the guests are started: the router can be one of them
         net_lost=0
         if [ -n "$NET_BEFORE" ]; then
@@ -1019,6 +1031,8 @@ if [ "$POST_BOOT" = 1 ]; then
             rm -f "$SNAPINFO" "$PP_STATE_DIR/esp-backup.tar"
             # (after the hold is set: this can take HOST_NET_WAIT seconds)
             [[ $REASON != *"no network: "* || -z $NET_BEFORE ]] || merged+="${merged:+$'\n'}$(net_verdict "$REASON" "$NET_BEFORE")"
+            [[ $REASON != *"hardware: "* || ! -r $HW_FILE ]] || merged+="${merged:+$'\n'}$(hw_verdict)"
+            rm -f "$HW_FILE"
             log "POSTBOOT rolled back ($REASON); host updates on hold"
             if [ -r "$PLAN" ]; then   # the "all" test chain: this rollback was expected in step 2
                 TEST=""; conf_load marker "$PLAN" || true; rm -f "$PLAN"
@@ -1084,6 +1098,7 @@ log "pve-patchpilot host start: dry_run=$DRY_RUN $(product_version)"
 FAILED_PRE=$(host_failed_known | paste -sd' ')
 DOWN_PRE=$(services_down | paste -sd' ')
 net_measure
+[ "$DRY_RUN" = 1 ] || hw_measure
 CHECKS_PRE=""
 if [ ${#HOST_CHECKS[@]} -gt 0 ]; then
     hc_now=$(hc_failing); CHECKS_PRE=$(hc_ids <<<"$hc_now")
