@@ -171,6 +171,8 @@ HOST_SNAP_MAX_GB=16         # snapshot size: min(this, VG free - 1 GB); it only 
 HOST_CHECKS=()              # your own checks of the host: worked before a host update, fails after its reboot -> rollback (hostchecks.sh)
 HOST_CHECK_WAIT=180         # seconds a failing one gets to recover after the reboot
 HOST_NET_WAIT=600           # seconds the default router gets to answer again after a host update's reboot, else rollback; 0 = no check (hostnet.sh)
+HOST_GUEST_TEST=1           # host update without a reboot: start a throwaway container and VM before and after it; they can't any more -> rollback (guesttest.sh)
+HOST_HW_WAIT=180            # seconds a disk, network card or GPU gets to turn up again after that reboot, else rollback; 0 = no check (hosthw.sh)
 HOST_ROLLBACK=1             # post-boot check failed and a valid root snapshot exists: merge it back and reboot (then: hold)
 HELPER_REVIEW=1             # helper apps: review what changed in the community scripts before running a newer commit
 HELPER_BREAKING=1           # helper apps: a breaking change the project announced for the app holds its update until you approved it

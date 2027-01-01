@@ -348,6 +348,28 @@ other failed check, and updates go on hold. The message says what was wrong, for
 - It is only checked around a reboot by pve-patchpilot, and only if the router answered before the update. Whether it
   does now: `pve-patchpilot doctor`.
 
+## When hardware is missing after a host update
+A disk, network card or GPU that was there before a host update and isn't after its reboot, or has no driver any more, is
+like any other failed check: the host is rolled back and updates go on hold. The message names it, for example
+`hardware: VGA compatible controller NVIDIA AD107 has no driver any more (before: nvidia)`, and says whether it is back now.
+- **Back after the rollback:** the update broke it. With a driver of your own (DKMS) look whether it supports the new kernel
+  and whether that kernel's headers are installed (`proxmox-default-headers`); otherwise wait for a newer kernel. Then
+  `pve-patchpilot host --release-hold`.
+- **Still missing:** the update was probably fine; look at the device, its cable and its power.
+- **You took it out yourself, or switched its driver off,** between the start of the update and the reboot: release the hold.
+  A driver that is blacklisted in `/etc/modprobe.d` is only mentioned.
+- What is compared now: `pve-patchpilot doctor`. No hardware check: `HOST_HW_WAIT=0`.
+
+## When guests can't start after a host update
+`guests can't start after the update` means: a throwaway container or VM that started just before the update doesn't start
+after it. Your running guests keep running, but would not come back after a restart.
+- **Rolled back by itself:** nothing to repair. Updates are on hold; a later version of the package probably fixes it. Try
+  again with `pve-patchpilot host --release-hold`.
+- **On hold, not rolled back:** the host may not reboot by itself. Don't restart guests. Go back with
+  `pve-patchpilot host --rollback-root` (this reboots), or keep the update with `--drop-root-snapshot` once you have fixed it.
+- The task list in the GUI shows these guests, `pve-patchpilot-start-test`, for a few seconds around every host update. No such
+  test: `HOST_GUEST_TEST=0`.
+
 ## Data checks (CANARIES)
 Counts that must not drop during an update, measured before the update and after the health check passed. A drop of
 more than `CANARY_MAX_DROP_PCT` (5; per check `NAME|SPEC|PCT`), any drop to zero, or a check that worked before and

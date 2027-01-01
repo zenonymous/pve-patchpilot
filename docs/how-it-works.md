@@ -189,6 +189,8 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `HOST_CHECKS` | | Your own checks of the host after its reboot; one that worked before and fails now counts as a failed update |
 | `HOST_CHECK_WAIT` | 180 | Seconds those checks get to succeed |
 | `HOST_NET_WAIT` | 600 | Seconds the default router gets to answer again after a host update's reboot; no answer counts as a failed update. `0`: no network check |
+| `HOST_GUEST_TEST` | 1 | Host update without a reboot: a throwaway container and VM are started before and after it. If they can't start any more, that counts as a failed update. `0`: no such test |
+| `HOST_HW_WAIT` | 180 | Seconds a network card, disk or GPU that was there before a host update gets to turn up after its reboot; one still missing counts as a failed update. `0`: no hardware check |
 | `STORAGE_MAX_PCT` | 92 | Storage other than LVM-thin and ZFS: no update above this use |
 | `STORAGE_WARN_PCT` | 85 | The same storage: warn above this use |
 | `IMAGE_MIN_AGE_DAYS` * | 0 | Install a new Docker image only after it stayed the same for this many days, at most 14 (0 = right away) |

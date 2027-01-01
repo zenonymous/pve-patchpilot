@@ -1,7 +1,7 @@
 # Contributing
 
 - `make check` (shellcheck + offline unit tests) must pass; CI runs it on every push.
-- Every behaviour change needs a test in `tests/run.sh`. Put parsing and decisions in pure functions (input on stdin or
+- Every behaviour change needs a test in `tests/unit/`. `bash tests/run.sh` runs them all, `bash tests/run.sh held` one file. Put parsing and decisions in pure functions (input on stdin or
   arguments, output on stdout) so they can be tested without a PVE host; PVE commands are stubbed in `tests/stubs/`.
 - A change that users notice gets a file in `changelog.d/`, for example `changelog.d/host-checks.md`: a group in bold and one
   or more entries, in words a user understands. Don't edit `CHANGELOG.md` itself: the release puts the files together there,
