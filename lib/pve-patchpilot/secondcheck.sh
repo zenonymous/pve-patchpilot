@@ -16,7 +16,7 @@
 #   --guest ID   these guests only, however long ago they were updated (default: updates at least 2 hours old)
 #   --dry-run    show what it would report
 # State: $PP_STATE_DIR/second/ID (how the guest was before and after its last update; result.json: what was found).
-# SECOND_CHECK=0 turns it off, also per guest.
+# SECOND_CHECK=1 turns it on, for all guests or per guest (off by default).
 
 SECOND_DIR=$PP_STATE_DIR/second
 SECOND_MIN_AGE=7200
@@ -57,7 +57,7 @@ sc_py() { python3 -I "$PP_LIB_DIR/secondcheck.py" "$@"; }
 
 # second_before ID -- before the update (process_guest): the guest as it is with the old versions
 second_before() {
-    [ "${SECOND_CHECK:-1}" = 1 ] && [ "$DRY_RUN" != 1 ] && [ "$MODE" = auto ] || return 0
+    [ "${SECOND_CHECK:-0}" = 1 ] && [ "$DRY_RUN" != 1 ] && [ "$MODE" = auto ] || return 0
     second_sample "$1" >"$RUN_DIR/second.$1" || : >"$RUN_DIR/second.$1"
 }
 # second_note ID -- after its run (main): if it was updated and is running, keep what the second check compares with.
@@ -102,7 +102,7 @@ second_guest() {
         log "$GL$id $name: config error, not looked at: $(head -n 1 <<<"$CONF_ERR")"; return   # (the nightly run reports it)
     fi
     apply_tags "$id"
-    if [ "$MODE" = exclude ] || [ "${SECOND_CHECK:-1}" != 1 ]; then
+    if [ "$MODE" = exclude ] || [ "${SECOND_CHECK:-0}" != 1 ]; then
         log "$GL$id $name: not looked at ($([ "$MODE" = exclude ] && echo excluded || echo "SECOND_CHECK=0"))"
         second_done "$id" skipped "not wanted"; return
     fi
@@ -158,6 +158,9 @@ second_evidence() { # ID NAME -> its path in $RUN_DIR/results (failure_details m
     echo "evidence=$dir" >>"$RUN_DIR/results"; log "  evidence: $dir"
 }
 
+second_on() { # -> rc 0: on for all guests, or for at least one of them
+    [ "${SECOND_CHECK:-0}" = 1 ] || grep -qsE "^[[:space:]]*SECOND_CHECK=[\"']?1" "$PP_CONF_DIR"/guests.d/[0-9]*.conf
+}
 cmd_second_check() {
     local only=() id d now age n=0 bad=0 title="" body="" att="" kind point k v when t snap
     while [ $# -gt 0 ]; do
@@ -168,7 +171,7 @@ cmd_second_check() {
             *) die "unknown argument: $1" ;;
         esac; shift
     done
-    [ "${SECOND_CHECK:-1}" = 1 ] || [ ${#only[@]} -gt 0 ] || { log "second check: off (SECOND_CHECK=0)"; return 0; }
+    second_on || [ ${#only[@]} -gt 0 ] || { log "second check: off (SECOND_CHECK=1 turns it on)"; return 0; }
     if [ "$DRY_RUN" = 1 ]; then take_lock 0; else take_lock "$LOCK_WAIT_GUESTS"; fi
     [ "$DRY_RUN" = 1 ] || outbox_flush
     RUN_DIR=$(mktemp -d /run/pve-patchpilot.XXXXXX); trap 'rm -rf "$RUN_DIR"' EXIT

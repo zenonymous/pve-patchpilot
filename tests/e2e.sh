@@ -200,6 +200,7 @@ RETRY_WAIT=10
 # after an update: the vendor scenario turns these two on for its own guest
 VENDOR_MAJOR_GUARD=0
 RESTART_OUTDATED=off
+SECOND_CHECK=1
 # the radar asks api.osv.dev, GitHub and endoflife.date: off here (reproducible, offline-safe); the vendor scenario
 # checks its in-guest parts directly
 SECURITY_RADAR=0
@@ -441,6 +442,13 @@ if want hooks; then
     ok  "first and second command once, service on" "pre post|active" "$(hlog)|$(pct exec "$H" -- systemctl is-active pp-e2e-app.service)"
     pp rollback "$H" --yes >"$W/hooks-rollback.log" 2>&1; rc=$?
     ok  "manual rollback: service on again"        "0|$pre|active" "$rc|$(pkgsum "$H")|$(pct exec "$H" -- systemctl is-active pp-e2e-app.service)"
+    # update days: tomorrow only -> the nightly run (a dry run here: it is about all guests) leaves it alone, --guest doesn't
+    echo "UPDATE_DAYS=$(LC_ALL=C TZ=UTC date -d "$(date +%F) +1 day" +%a)" >>"$W/conf/guests.d/$H.conf"
+    pp guests --dry-run >"$W/hooks-days.log" 2>&1
+    ok  "update days: not today"                   "1|0" "$(grep -c "^CT$H .*: not today, it is updated on" "$W/hooks-days.log")|$(grep -c "RESULT ct=$H " "$W/hooks-days.log")"
+    ok  "update days: status shows them"           "1" "$(pp status | grep -c -- '-> updated on: ')"
+    run "$H" --dry-run
+    ok  "update days: by hand it is"               "dry-run" "$(field "$RES" status)"
 fi
 
 if want bisect; then

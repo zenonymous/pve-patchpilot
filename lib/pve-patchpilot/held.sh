@@ -114,7 +114,7 @@ cmd_held() {
         "$PP_STATE_DIR/approved.tsv" "$PP_STATE_DIR/snoozed.tsv" "$(date +%s)" "$([ "${1:-}" = --all ] && echo all)"
 }
 cmd_approve() { # ID [--via phone]
-    local hid=${1:-} via=cli row kind g value key since label text first go="with the next run"
+    local hid=${1:-} via=cli row kind g value key since label text first first_day="" go="with the next run"
     [ "${2:-}" = --via ] && via=${3:-cli}
     [[ $hid =~ ^([0-9a-f]{6}|host)$ ]] || die "usage: pve-patchpilot approve ID   (pve-patchpilot held lists what waits)"
     if ! row=$(held_get "$hid"); then
@@ -135,7 +135,8 @@ cmd_approve() { # ID [--via phone]
                 echo "approved: $label: $first"
             fi
             if [[ $text =~ "$BRK_SINCE_WHEN "([0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9:]{5}) ]] && [[ ${BASH_REMATCH[1]} > $(date '+%F %H:%M') ]]; then go="with the first run after ${BASH_REMATCH[1]}"; echo "It goes ahead $go."
-            else echo "It goes ahead with the next run$([[ $g =~ ^[0-9]+$ ]] && echo " (now: pve-patchpilot guests --guest $g)")."; fi ;;
+            else [[ $g =~ ^[0-9]+$ ]] && first_day=$(ud_names "$(ud_of "$g")") && [ -n "$first_day" ] && go="on its next update day ($first_day)"
+                 echo "It goes ahead $go$([[ $g =~ ^[0-9]+$ ]] && echo " (now: pve-patchpilot guests --guest $g)")."; fi ;;
     esac
     log "approved $hid ($kind, $label: $value) via $via"
     [ "$via" = phone ] && notify "Approved: $label" low white_check_mark "$first"$'\n'"It goes ahead $go."

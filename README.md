@@ -129,8 +129,8 @@ pve-patchpilot discover [--guest ID]... [--write]
 pve-patchpilot check-config                                        validate the config files
 pve-patchpilot version | help
 ```
-Schedule (systemd timers, all `Persistent=true`): running guests nightly 03:30 (and a second look at the updated ones at
-09:30), stopped guests the first Saturday of the month 02:00 (start, update, check, stop again), host Sundays 05:00. All
+Schedule (systemd timers, all `Persistent=true`): running guests nightly 03:30 (with `SECOND_CHECK=1` a second look at the updated
+ones at 09:30; with `UPDATE_DAYS` some of them on certain days only), stopped guests the first Saturday of the month 02:00 (start, update, check, stop again), host Sundays 05:00. All
 runs share one lock.
 
 ## Configure

@@ -7,7 +7,7 @@ Code: `bin/pve-patchpilot` (dispatcher) runs `lib/pve-patchpilot/guests.sh` (the
 `host.sh` and `discover.sh`; all source `common.sh` (defaults, config loading, notifications, locking, pool guards).
 `guests.sh` sources one file per part of a guest run: `gexec.sh` (commands in guests, the Podman shim), `checks.sh`
 (health, data canaries, fingerprint), `evidence.sh` (evidence, Notes status), `updates.sh` (OS and app updates),
-`vzdump.sh`, `bisect.sh`, `rehearse.sh`, `testfirst.sh` (test guests first), `secondcheck.sh` (the look some hours later),
+`vzdump.sh`, `bisect.sh`, `rehearse.sh`, `testfirst.sh` (test guests first), `updatedays.sh` (update days per guest), `secondcheck.sh` (the look some hours later),
 and `commands.sh` (status, rollback, inspect, quarantine). `pinplan.py` decides
 version-pin bumps from GitHub release JSON; `discover.py` holds the parsers for `discover`.
 
@@ -202,7 +202,7 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `TAG_STATUS` * | 1 | Tag guests whose last update failed or was rolled back |
 | `FINGERPRINT` * | 1 | Ports, services, containers and web pages that worked before an update must work after it, or it counts as failed |
 | `FINGERPRINT_IGNORE` * | | What that comparison leaves out (`kind:name` patterns) |
-| `SECOND_CHECK` * | 1 | Look at updated guests once more, hours later: crash loops, memory, disks. It only reports |
+| `SECOND_CHECK` * | 0 | Look at updated guests once more, hours later: crash loops, memory, disks. It only reports |
 | `BISECT` * | 1 | After a rollback, find the package that broke the guest and install the rest |
 | `BISECT_MAX_ROUNDS` * | 20 | Limit of that search: rounds |
 | `BISECT_MAX_MINUTES` * | 60 | Limit: minutes |
@@ -212,6 +212,7 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `KUMA_USER`, `KUMA_PASSWORD`, `KUMA_TOKEN` | | Its login |
 | `KUMA_HOST_MONITORS` | | Monitors or groups in maintenance while the host reboots |
 | `KUMA_WINDOW_MIN` | 120 | A window ends by itself after this many minutes |
+| `UPDATE_DAYS` * | | Days the nightly run updates a guest on: `Sat`, `Mon-Fri`, `Tue,Sat`. Empty: every day |
 | `TEST_GUESTS` | | Test guests by ID, besides the ones tagged `patchpilot-test`: updated first, the others wait for them |
 | `TEST_DAYS` * | 3 | How long a test guest must have run a package version, and still be healthy, before the others get it (0: don't wait) |
 | `TEST_SECURITY` * | 0 | Security updates wait for the test guest too |

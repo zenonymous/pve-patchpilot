@@ -4,7 +4,7 @@
 | unit | when | what |
 |---|---|---|
 | `pve-patchpilot-guests.timer` | daily 03:30 (+0-30 min) | running guests: snapshot, update, health check, rollback on failure |
-| `pve-patchpilot-second-check.timer` | daily 09:30 (+0-15 min) | the guests updated since the last time: a [second look](#the-second-check). Runs along with the nightly timer: nothing to enable |
+| `pve-patchpilot-second-check.timer` | daily 09:30 (+0-15 min) | the guests updated since the last time: a [second look](#the-second-check), with `SECOND_CHECK=1`. Runs along with the nightly timer: nothing else to enable |
 | `pve-patchpilot-guests-stopped.timer` | first Saturday of the month 02:00 (+0-15 min) | stopped guests: snapshot, start, update, check, stop |
 | `pve-patchpilot-host.timer` | Sunday 05:00 (+0-30 min) | host full-upgrade; reboot only for a new kernel |
 | `pve-patchpilot-postboot.service` | after a reboot pve-patchpilot scheduled | checks kernel, restarts guests, notifies |
@@ -53,7 +53,7 @@ pve-patchpilot doctor                        # shows which guests wait for it, a
   something is gone, you get a message, and what it got in the last three days stays off the other guests until it is
   fixed, and then three days more. Something you removed or switched off yourself doesn't count. If it is meant to be like that now:
   `pve-patchpilot approve <ID>`.
-- What only [the second check](#the-second-check) can see counts as well: a service that keeps crashing, memory or a disk
+- With `SECOND_CHECK=1`, what only [the second check](#the-second-check) can see counts as well: a service that keeps crashing, memory or a disk
   that fills up. Once that is solved, `approve` it, or roll the guest back.
 - Only packages the test guest has can be tested, everything else is updated as always. So choose one that has what you
   worry about (Docker, for example); you can have several, also with the same OS.
@@ -70,6 +70,21 @@ What waits is in the summary, in the guest's Notes and in `status`: `waits="12 p
 2026-12-27"`. To update a guest without waiting: `pve-patchpilot guests --guest 110 --no-wait`; to never let it wait:
 `TEST_DAYS=0` in its `guests.d/110.conf`. A package that gets new versions all the time waits twice as long at most.
 If the test guest doesn't get an update at all (stopped, or the package is on hold in it), you are told after ten days.
+
+## Updating a guest on certain days only
+A guest you want to have time for, such as Immich, can be updated on weekends only. In its `guests.d/102.conf`:
+```bash
+UPDATE_DAYS="Sat"          # or "Mon-Fri", "Tue,Sat"; for all guests: in pve-patchpilot.conf
+```
+- It is the day the nightly run starts on. At 03:30, `Sat` is the night from Friday to Saturday.
+- On other days nothing is done in that guest. **Security updates and what you approved wait too.** Now instead:
+  `pve-patchpilot guests --guest 102`.
+- If the host is off or the run fails on that day, the guest waits for the next one. `PATCH_DEBT_DAYS` still warns about
+  security updates that a run found and could not install.
+- A test guest should be updated every night, or the guests that wait for it wait longer (`doctor` warns).
+- The monthly run for stopped guests doesn't look at the day.
+
+`status`, `doctor` and the guest's Notes show its days.
 
 ## Logs and state
 ```bash
@@ -503,8 +518,9 @@ moves on, until a new finding turns up (then you get a new notice with a new tok
 large, or 300+ files) is never passed unread: it holds, like a finding.
 
 ## The second check
-The health check runs right after an update. Some problems need hours to show. So at 09:30 each guest that was updated
-and left running is looked at once more (`pve-patchpilot-second-check.timer`). It finds:
+The health check runs right after an update. Some problems need hours to show. With `SECOND_CHECK=1` (for all guests, or in
+`guests.d/ID.conf` for one; off by default) each guest that was updated
+and left running is looked at once more at 09:30 (`pve-patchpilot-second-check.timer`). It finds:
 
 - what the health check finds, only later: a port, service, container or web page that is gone, a newly failed unit, one of
   your `CHECKS` or `CANARIES`;
@@ -519,7 +535,7 @@ It only looks, it never rolls back: by then the guest holds hours of new data. T
 the command to go back and what that loses. `status` shows the problem until the guest's next update, or until
 `second-check --guest ID` finds it fine. A guest you rolled back, restored or stopped in the meantime is left alone.
 
-Another time: `systemctl edit pve-patchpilot-second-check.timer`. Off: `SECOND_CHECK=0`, for all guests or one.
+Another time: `systemctl edit pve-patchpilot-second-check.timer`.
 Updates less than 2 hours old wait for the next day. VMs: memory growth is not judged, because the host can't tell a VM's
 file cache from memory in use.
 
