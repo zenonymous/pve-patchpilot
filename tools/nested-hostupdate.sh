@@ -9,6 +9,8 @@
 #   broken   pp-probe breaks a main service from the next boot on: the check after boot rolls the host back
 #   nonet    pp-probe gives the network card another name from the next boot on, as a new kernel can: nobody can reach the
 #            host any more; the check after boot finds the router silent and rolls the host back
+#   nohw     pp-probe makes a PCI device disappear from the next boot on, as a driver or kernel bug can: nothing else fails,
+#            only the comparison of the hardware finds it, and the check after boot rolls the host back
 #   trial    like broken, with the kernel trial set up (skipped where there is none: ext4-bios)
 #   good     everything newest, the new kernel through its trial boot, and still there after one more reboot. After the boot
 #            some things are slow or broken, none of them a reason to roll back: the main service takes two minutes to
@@ -22,7 +24,7 @@
 # After a rollback the host must be exactly what it was: kernel, modules, /boot, every package, services and guests.
 # Logs: NT_OUT/hu-PART-*.
 # SPDX-License-Identifier: GPL-3.0-or-later
-HU_ALL=nofetch,halfway,broken,nonet,trial,good
+HU_ALL=nofetch,halfway,broken,nonet,nohw,trial,good
 HU_PKGS="pve-manager qemu-server pve-container pve-qemu-kvm libpve-storage-perl libpve-access-control libpve-guest-common-perl
  proxmox-widget-toolkit proxmox-backup-client proxmox-backup-file-restore spiceterm vncterm
  proxmox-backup-server proxmox-backup-docs proxmox-termproxy proxmox-mini-journalreader pve-xtermjs
@@ -57,7 +59,7 @@ echo "$new" >/root/pp-new-kernel; echo "${names[@]}" >/root/pp-packages
 
 cat >/usr/local/sbin/pp-offer <<'GO'
 #!/bin/bash
-# test-only: pp-offer VERSION [halfway|broken|again|nonet]: the local repository has this version of pp-probe
+# test-only: pp-offer VERSION [halfway|broken|again|nonet|nohw]: the local repository has this version of pp-probe
 set -e
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; mkdir -p "$d/DEBIAN" "$d/usr/share/pp-probe" /opt/pp-repo
 echo "$1" >"$d/usr/share/pp-probe/version"
@@ -74,6 +76,12 @@ case ${2:-} in
         [ -n "$m" ] || { echo "no network card found under $r" >&2; exit 1; }
         mkdir -p "$d/usr/lib/systemd/network"
         printf '[Match]\nMACAddress=%s\nType=ether\n\n[Link]\nName=ppnet0\n' "$m" >"$d/usr/lib/systemd/network/10-pp-probe.link" ;;
+    nohw)   # one the host can do without: a USB controller, or the display
+        m=""; for l in /sys/bus/pci/devices/*; do case $(cat "$l/class") in 0x0c03*|0x03*) [ ! -e "$l/driver" ] || m=${l##*/} ;; esac; done
+        [ -n "$m" ] || { echo "no USB controller or display found" >&2; exit 1; }
+        u=$d/usr/lib/systemd/system; mkdir -p "$u/multi-user.target.wants"; ln -s ../pp-probe-hw.service "$u/multi-user.target.wants/"
+        printf '[Unit]\nDescription=test-only: a PCI device disappears\nBefore=pve-patchpilot-postboot.service\n[Service]\nType=oneshot\nExecStart=/bin/sh -c "echo 1 >/sys/bus/pci/devices/%s/remove"\n' \
+            "$m" >"$u/pp-probe-hw.service" ;;
 esac
 cd /opt/pp-repo; rm -f ./*.deb; dpkg-deb --root-owner-group -b "$d" "pp-probe_$1_all.deb" >/dev/null
 for f in *.deb; do dpkg-deb -f "$f"; echo "Filename: ./$f"; echo "Size: $(stat -c %s "$f")"; echo "SHA256: $(sha256sum "$f" | cut -d" " -f1)"; echo; done >Packages
@@ -217,6 +225,7 @@ EOS
         [ -z "$hold" ] || bad+=("on hold: $hold")
         [[ $line == *"failed, as before the update or after the previous boot: pp-late.service"* ]] || bad+=("pp-late.service, which fails at every boot, is not mentioned")
         sed -n '/upgraded, rebooting/,$p' "$f-journal.txt" | grep -q 'network: the router answers again' || bad+=("the network was not checked after the reboot")
+        sed -n '/upgraded, rebooting/,$p' "$f-journal.txt" | grep -q 'hardware: nothing missing that was there before' || bad+=("the hardware was not compared after the reboot")
         [[ $line == *"failed, but no reason to roll back (a timer starts it again): pp-job.service"* ]] || bad+=("pp-job.service, a job with a timer, is not mentioned")
         ! grep -q '^CT' "$f-before.txt" || grep -q 'could not start 101 yet; trying again' "$f-journal.txt" || bad+=("CT 101 started at once: that check tested nothing")
         plain_reboot || bad+=("no ssh after one more reboot"); w=$(on 'uname -r') || w="no answer"; [ "$w" = "$new" ] || bad+=("one more reboot ran $w")
@@ -248,6 +257,9 @@ EOS
             if [ "$p" = nonet ]; then   # units that need the network may be named after it
                 [[ $hold == *"rolled back: no network: "*" is gone, new network card: ppnet0"* ]] || bad+=("other reason: $hold")
                 grep -q 'The router answers again: the update had broken the network' "$f-notify.txt" || bad+=("the message does not say that the network is back")
+            elif [ "$p" = nohw ]; then
+                [[ $hold == *"rolled back: hardware: "*" is gone"* ]] || bad+=("other reason: $hold")
+                grep -q 'The hardware is back: the update had broken it' "$f-notify.txt" || bad+=("the message does not say that the hardware is back")
             else [[ $hold == *"$svc not running"* ]] || bad+=("other reason: $hold"); fi
             w=$(on 'head -n 2 "$(ls -td /var/lib/pve-patchpilot/evidence/host-* | head -n 1)/failed-boot.log"') || true
             [[ $w == *"kernel $new;"* ]] || bad+=("the check did not fail on the new kernel: $w")

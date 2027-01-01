@@ -506,6 +506,56 @@ eq "net_verdict: no other name: no advice about names; still no network: not the
 eq "check after a reboot: the network after the guests (the router can be one), before the admin's own checks" "guests_start net_after hc_after" \
    "$(sed -n '/^        guests_start "/,/POSTBOOT bad/p' "$LIB/host.sh" | grep -oE 'guests_start "|net_after "|hc_after "' | tr -d ' "' | paste -sd' ')"
 rm -rf "$NF" "$G"; unset -f net_t net_b net_a net_v net_g; unset R B W G
+. "$LIB/hosthw.sh"
+HR=$(mktemp -d)   # a fake /: hw_pci ADDRESS CLASS VENDOR DEVICE [DRIVER], hw_disk NAME MODEL SECTORS [BUS], hw_usb PORT VENDOR PRODUCT NAME
+hw_pci() { local d=$HR/sys/bus/pci/devices/$1; mkdir -p "$d" "$HR/drivers/${5:-none}"; echo "0x${2}00" >"$d/class"; echo "0x$3" >"$d/vendor"; echo "0x$4" >"$d/device"; rm -f "$d/driver"; [ -z "${5:-}" ] || ln -s "$HR/drivers/$5" "$d/driver"; }
+hw_disk() { local d=$HR/sys/devices/${4:-pci0}/$1; mkdir -p "$d/device" "$HR/sys/block"; echo "$2" >"$d/device/model"; echo "$3" >"$d/size"; echo 0 >"$d/removable"; ln -s "$d" "$HR/sys/block/$1"; }
+hw_usb() { local d=$HR/sys/bus/usb/devices/$1; mkdir -p "$d"; echo "$2" >"$d/idVendor"; echo "$3" >"$d/idProduct"; echo "$4" >"$d/product"; echo 00 >"$d/bDeviceClass"; }
+hw_all() { rm -rf "${HR:?}"/*; mkdir -p "$HR/dev/dri" "$HR/etc/modprobe.d"; : >"$HR/dev/dri/renderD128"; : >"$HR/dev/ttyUSB0"
+    hw_pci 0000:00:14.0 0c05 8086 a0a3 i801_smbus; hw_pci 0000:01:00.0 0200 10ec 8125 r8169; hw_pci 0000:02:00.0 0200 8086 1521 igb; hw_pci 0000:02:00.1 0200 8086 1521 igb
+    hw_pci 0000:03:00.0 0300 10de 2882 nvidia; hw_pci 0000:04:00.0 0403 8086 a0c8 snd_hda_intel; hw_pci 0000:05:00.0 0107 1000 0072 vfio-pci
+    hw_disk nvme0n1 "Example SSD" 2000000000; hw_disk sda "O'Disk" 8000000000; hw_disk sdb "Stick" 60000000 usb1; hw_disk zd0 x 100
+    hw_usb 1-2 1a86 7523 "Zigbee stick"; hw_usb 1-3 04a9 1234 Printer; }
+hw_py() { python3 -I "$LIB/hosthw.py" "$@"; }
+HG=$'CT101\tdev0: gid=104,path=/dev/dri/renderD128\nCT101\tnet0: name=eth0\nCT102\tlxc.mount.entry: /dev/ttyUSB0 dev/ttyUSB0 none bind,optional\nCT102\tlxc.mount.entry: /dev/bus/usb/001/004 x none bind\nVM103\tusb0: host=1A86:7523,usb3=1'
+# hw_c CHANGE [GUEST...] -> what the comparison says after that change
+hw_c() { local c=$1; shift; hw_all; hw_py list "$HR" <<<"$HG" >"$HR/b"; eval "$c"; hw_py list "$HR" </dev/null >"$HR/n"; HW_ROOT=$HR python3 -c 'import runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$LIB/hosthw.py" compare "$HR/b" "$HR/n" "$@" | tr '\t' ' ' | paste -sd'|'; }
+hw_all; hw_py list "$HR" <<<"$HG" >"$HR/b"
+eq "hardware: what is listed (no zvol, no numbered USB path)" "6 devices, 3 disks, 2 on USB, 3 used by guests" "$(hw_py count "$HR/b")"
+eq "hardware: the maker's short name" "AMD Intel " "$(python3 - "$LIB" <<<'import sys; sys.path.insert(0, sys.argv[1]); sys.dont_write_bytecode = True
+import hosthw as h; print(h.maker("Advanced Micro Devices, Inc. [AMD]"), h.maker("Intel Corporation"), h.maker(""))')"
+eq "hardware: nothing changed; other addresses, names and drivers are no loss" "|" \
+   "$(hw_c :)|$(hw_c 'mv $HR/sys/bus/pci/devices/0000:01:00.0 $HR/sys/bus/pci/devices/0000:09:00.0; mv $HR/sys/block/sda $HR/sys/block/sdc; hw_pci 0000:03:00.0 0300 10de 2882 nova; mv $HR/sys/bus/usb/devices/1-2 $HR/sys/bus/usb/devices/3-1')"
+eq "hardware: a network card is gone; one port of two; a driver is gone" \
+   "lost PCI device 10ec:8125 is gone/lost PCI device 8086:1521 is gone/lost PCI device 10de:2882 has no driver any more (before: nvidia)" \
+   "$(hw_c 'rm -r $HR/sys/bus/pci/devices/0000:01:00.0')/$(hw_c 'rm -r $HR/sys/bus/pci/devices/0000:02:00.1')/$(hw_c 'hw_pci 0000:03:00.0 0300 10de 2882')"
+eq "hardware: no reason to roll back: sound, SMBus (not even said), a driver that is blacklisted, a card whose VM doesn't run yet" \
+   "note PCI device 8086:a0c8 has no driver any more (before: snd_hda_intel)//note PCI device 10de:2882 has no driver: nvidia is switched off in modprobe.d/" \
+   "$(hw_c 'hw_pci 0000:04:00.0 0403 8086 a0c8')/$(hw_c 'hw_pci 0000:00:14.0 0c05 8086 a0a3')/$(hw_c 'hw_pci 0000:03:00.0 0300 10de 2882; echo "blacklist nvidia" >$HR/etc/modprobe.d/x.conf')/$(hw_c 'hw_pci 0000:05:00.0 0107 1000 0072')"
+eq "hardware: an internal disk is gone; a USB disk; one whose controller a VM has now" \
+   "lost disk O Disk (4096 GB) is gone/note USB disk Stick (31 GB) is gone/note disk O Disk (4096 GB) is gone" \
+   "$(hw_c 'rm $HR/sys/block/sda')/$(hw_c 'rm $HR/sys/block/sdb')/$(hw_c 'rm $HR/sys/block/sda; hw_pci 0000:03:00.0 0300 10de 2882 vfio-pci')"
+eq "hardware: USB: a printer; a stick that a guest uses; that guest waits for its key" \
+   "note USB device Printer is gone/lost USB device Zigbee stick is gone (used by VM103)/note USB device Zigbee stick is gone" \
+   "$(hw_c 'rm -r $HR/sys/bus/usb/devices/1-3')/$(hw_c 'rm -r $HR/sys/bus/usb/devices/1-2')/$(hw_c 'rm -r $HR/sys/bus/usb/devices/1-2' VM103)"
+eq "hardware: a device file that a guest uses is gone; that guest waits for its key" "lost /dev/dri/renderD128 is gone (used by CT101)/" \
+   "$(hw_c 'rm $HR/dev/dri/renderD128')/$(hw_c 'rm $HR/dev/dri/renderD128' CT101)"
+# hw_w WAIT OUTPUT...: what the comparison says each time it is asked (the last one from then on)
+hw_w() { ( HOST_HW_WAIT=$1 HW_PAUSE=0; shift; printf '%s\n' "$@" >"$HR/says"; echo 0 >"$HR/n"; hw_list() { echo '{}'; }
+    python3() { local n; n=$(($(cat "$HR/n") + 1)); echo "$n" >"$HR/n"; [ "$1" != fail ] || return 1; { sed -n "${n}p" "$HR/says" | grep . || tail -n 1 "$HR/says"; } | sed 's/^-$//; s/;/\n/g; /^$/d'; }
+    date() { cat "$HR/n"; }; hw_after && echo "fine [$HW_NOTE]" || echo "lost: $HW_LOST [$HW_NOTE]" ); }
+eq "hw_after: turns up later; never; two things and a note" "fine []/lost: a is gone []/lost: a is gone, b, c is gone [d is gone]" \
+   "$(hw_w 60 $'lost\ta is gone' $'lost\ta is gone' -)/$(hw_w 5 $'lost\ta is gone')/$(hw_w 5 $'lost\ta is gone;lost\tb, c is gone;note\td is gone')"
+eq "hw_after: what doesn't count is waited for half a minute; a comparison that fails is no reason to roll back" \
+   "fine [d is gone]|fine [could not be compared with before the update]" \
+   "$(hw_w 600 $'note\td is gone')|$(hw_list() { return 1; }; HW_PAUSE=0; hw_after && echo "fine [$HW_NOTE]")"
+eq "hw_before: switched off: no list is left behind" "switched off (HOST_HW_WAIT=0) none" \
+   "$( : >"$HW_FILE"; HOST_HW_WAIT=0; hw_before || echo "$HW_WHY $([ -e "$HW_FILE" ] && echo old || echo none)")"
+eq "check after a reboot: the hardware after the guests, before the network" "guests_start hw_after net_after" \
+   "$(sed -n '/^        guests_start "/,/POSTBOOT bad/p' "$LIB/host.sh" | grep -oE 'guests_start "|hw_after "|net_after "' | tr -d ' "' | paste -sd' ')"
+eq "a weekly run lists the hardware before the root snapshot, a dry run doesn't" "hw_measure host_snap_create" \
+   "$(sed -n '/^# ---------- weekly run/,$p' "$LIB/host.sh" | grep -oE '\[ "\$DRY_RUN" = 1 \] \|\| hw_measure|host_snap_create &&' | sed 's/.*|| //; s/ &&//' | paste -sd' ')"
+rm -rf "$HR"; unset -f hw_pci hw_disk hw_usb hw_all hw_py hw_c hw_w; unset HR HG
 eq "services_lost: down before the reboot too -> not counted; newly down -> counted" "|postfix|pmgproxy postfix" \
    "$(services_lost "pmgpolicy" "pmgpolicy" | paste -sd' ')|$(services_lost "pmgpolicy" "pmgpolicy postfix" | paste -sd' ')|$(services_lost "" "pmgproxy postfix" | paste -sd' ')"
 settle() { # DOWN-BEFORE N: pveproxy is still down at the first N looks -> what is left|number of looks
