@@ -95,7 +95,7 @@ def list_used(root, lines):   # what the running guests use of the host: {"/dev/
     used = {}
     for line in lines:
         guest, _, cfg = line.rstrip("\n").partition("\t")
-        m = (re.match(r"(?:dev|scsi|sata|ide|virtio|mp|serial)\d+: (?:path=)?(/dev/[^,\s]+)", cfg)
+        m = (re.match(r"(?:dev|scsi|sata|ide|virtio|mp|serial)\d+: (?:.*?\bpath=)?(/dev/[^,\s]+)", cfg)
              or re.match(r"lxc\.mount\.entry: *(/dev/\S+)", cfg)
              or re.match(r"usb\d+: .*?\b(?:host=)?([0-9a-fA-F]{4}:[0-9a-fA-F]{4}|\d+-[\d.]+)(?:,|$)", cfg))
         if not m: continue

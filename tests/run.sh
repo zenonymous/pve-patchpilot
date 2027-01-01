@@ -517,7 +517,7 @@ hw_all() { rm -rf "${HR:?}"/*; mkdir -p "$HR/dev/dri" "$HR/etc/modprobe.d"; : >"
     hw_disk nvme0n1 "Example SSD" 2000000000; hw_disk sda "O'Disk" 8000000000; hw_disk sdb "Stick" 60000000 usb1; hw_disk zd0 x 100
     hw_usb 1-2 1a86 7523 "Zigbee stick"; hw_usb 1-3 04a9 1234 Printer; }
 hw_py() { python3 -I "$LIB/hosthw.py" "$@"; }
-HG=$'CT101\tdev0: /dev/dri/renderD128,gid=104\nCT101\tnet0: name=eth0\nCT102\tlxc.mount.entry: /dev/ttyUSB0 dev/ttyUSB0 none bind,optional\nCT102\tlxc.mount.entry: /dev/bus/usb/001/004 x none bind\nVM103\tusb0: host=1A86:7523,usb3=1'
+HG=$'CT101\tdev0: gid=104,path=/dev/dri/renderD128\nCT101\tnet0: name=eth0\nCT102\tlxc.mount.entry: /dev/ttyUSB0 dev/ttyUSB0 none bind,optional\nCT102\tlxc.mount.entry: /dev/bus/usb/001/004 x none bind\nVM103\tusb0: host=1A86:7523,usb3=1'
 # hw_c CHANGE [GUEST...] -> what the comparison says after that change
 hw_c() { local c=$1; shift; hw_all; hw_py list "$HR" <<<"$HG" >"$HR/b"; eval "$c"; hw_py list "$HR" </dev/null >"$HR/n"; HW_ROOT=$HR python3 -c 'import runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$LIB/hosthw.py" compare "$HR/b" "$HR/n" "$@" | tr '\t' ' ' | paste -sd'|'; }
 hw_all; hw_py list "$HR" <<<"$HG" >"$HR/b"
