@@ -133,6 +133,7 @@ APT_DISTRO_ORIGINS='^(Debian|Debian Backports|Ubuntu|Devuan|Raspbian)$'   # apt 
 DNF_DISTRO_REPOS='^(baseos|appstream|extras|crb|powertools|highavailability|resilientstorage|rt|nfv|sap|saphana|devel|plus|epel.*|fedora|updates.*)$'
 IMAGE_MIN_AGE_DAYS=0        # compose: apps: a new image waits until it was first seen this many days ago (0 = off; at most 14 days in all)
 COMPOSE_REMOVE_OLD_IMAGES=1 # after compose up: remove images the project used before and nothing uses now
+RECIPES=1                   # apps it knows (recipes/): check that they are healthy and count their data, without settings of yours (recipes.sh)
 CANARY_MAX_DROP_PCT=5       # data checks (CANARIES in guests.d): a count that drops more than this during an update -> rollback
 COMPOSE_PREFLIGHT=1         # before compose up: check each new image still fits its compose file (healthcheck program, user, volumes, ports)
 HELPER_SOURCE=cooldown      # cooldown = run community-scripts as of HELPER_COOLDOWN_DAYS ago (pinned SHA); upstream = /usr/bin/update (main)
@@ -171,6 +172,8 @@ HOST_SNAP_MAX_GB=16         # snapshot size: min(this, VG free - 1 GB); it only 
 HOST_CHECKS=()              # your own checks of the host: worked before a host update, fails after its reboot -> rollback (hostchecks.sh)
 HOST_CHECK_WAIT=180         # seconds a failing one gets to recover after the reboot
 HOST_NET_WAIT=600           # seconds the default router gets to answer again after a host update's reboot, else rollback; 0 = no check (hostnet.sh)
+HOST_GUEST_TEST=1           # host update without a reboot: start a throwaway container and VM before and after it; they can't any more -> rollback (guesttest.sh)
+HOST_HW_WAIT=180            # seconds a disk, network card or GPU gets to turn up again after that reboot, else rollback; 0 = no check (hosthw.sh)
 HOST_ROLLBACK=1             # post-boot check failed and a valid root snapshot exists: merge it back and reboot (then: hold)
 HELPER_REVIEW=1             # helper apps: review what changed in the community scripts before running a newer commit
 HELPER_BREAKING=1           # helper apps: a breaking change the project announced for the app holds its update until you approved it

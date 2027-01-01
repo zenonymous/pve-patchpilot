@@ -130,6 +130,10 @@ HOST_SNAP_MAX_GB=16         # size: min(this, VG free - 1 GB); it only holds the
 HOST_CHECK_WAIT=180         # seconds a failing one gets to recover after the reboot
 HOST_NET_WAIT=600           # a router that answered before a host update must answer again within so many seconds after its
                             # reboot, or the host is rolled back; 0 = no network check
+HOST_HW_WAIT=180            # the same for its hardware: a network card, disk or GPU that is gone so long after the reboot -> rollback;
+                            # 0 = no hardware check
+HOST_GUEST_TEST=1           # a host update without a reboot: a throwaway container and VM must start after it, as they did before;
+                            # otherwise rollback (with a reboot). 0 = no such test
 HOST_ROLLBACK=1             # failed check after the reboot: merge the snapshot back, reboot, hold host updates
 KERNEL_TRIAL=1              # UEFI, after `pve-patchpilot host --setup-kernel-trial`: boot a new kernel once first (GRUB or systemd-boot)
 
@@ -143,6 +147,8 @@ LINK_IGNORE=""              # file globs or host[:port] the link check leaves ou
 SECOND_CHECK=0              # 1: look at updated guests once more, hours later (09:30): crash loops, memory, disks; only reports
 GUEST_DISK_WARN_PCT=90      # notice when a filesystem in a guest is this full (98%+: urgent, sent at once); 0 = off
 FAILED_UNITS_IGNORE=""      # unit globs left out of the "had already failed before the update" notice, e.g. "netplan-*"
+RECIPES=1                   # apps it knows (pve-patchpilot recipes): check their health and count their data around an update; 0 = only
+                            # your own CHECKS and CANARIES
 CANARY_MAX_DROP_PCT=5       # data checks (CANARIES in guests.d): a count that drops more than this during an update -> rollback
 COMPOSE_PREFLIGHT=1         # check each new Docker image still fits its compose file before switching to it
 IMAGE_MIN_AGE_DAYS=0        # wait this many days before a new image of a compose: app is installed (0 = off); security fixes wait too

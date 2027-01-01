@@ -45,19 +45,16 @@ app_dir() {
 #   immich:DIR      assets in Immich's database (compose project DIR, credentials from its .env)
 #   files:PATH      regular files below PATH (one filesystem)
 #   cmd:COMMAND     a shell command in the guest printing a number (its last number counts)
-#   preset:pihole   enabled blocklists (no drop allowed) + blocklist domains (50%: lists change legitimately)
-#   preset:jellyfin library items in Jellyfin's database (needs sqlite3 in the guest)
+#   pg:DIR:SERVICE:TABLE  rows of a table in the PostgreSQL service of the compose project DIR (its own user and database)
+#   preset:NAME     what the recipe NAME counts (recipes/NAME.conf: pihole, jellyfin)
 # canary_list -> "name<TAB>spec<TAB>max-drop" per canary   (pure apart from CANARIES, unit-tested)
 canary_list() {
-    local c n s t
+    local c n s t all=()
     for c in "${CANARIES[@]}"; do
-        case $c in
-            preset:pihole)
-                printf '%s\t%s\t%s\n' pihole-lists 'cmd:pihole-FTL sqlite3 /etc/pihole/gravity.db "select count(*) from adlist where enabled=1"' 0 \
-                    pihole-domains 'cmd:pihole-FTL sqlite3 /etc/pihole/gravity.db "select count(*) from gravity"' 50; continue ;;
-            preset:jellyfin)
-                printf '%s\t%s\t%s\n' jellyfin-items 'cmd:for f in /var/lib/jellyfin/data/jellyfin.db:BaseItems /var/lib/jellyfin/data/library.db:TypedBaseItems; do d=${f%%:*}; t=${f#*:}; [ -f "$d" ] && [ -n "$(sqlite3 "$d" "pragma table_info($t)" 2>/dev/null)" ] && exec sqlite3 "$d" "select count(*) from $t"; done; echo "no Jellyfin library table found"; exit 1' "$CANARY_MAX_DROP_PCT"; continue ;;
-        esac
+        # preset:NAME = the counts of that recipe (recipes.sh)
+        if [[ $c == preset:* ]]; then mapfile -t -O "${#all[@]}" all < <(python3 -I "$PP_LIB_DIR/recipes.py" preset "$PP_LIB_DIR/recipes" "${c#preset:}" || echo "$c"); else all+=("$c"); fi
+    done
+    for c in "${all[@]}"; do
         # "|" splits only around the spec: a cmd: spec may contain shell pipes. NAME has no ":", MAX is digits.
         n=""; t=""; s=$c
         if [[ $s =~ ^([^:|]+)\|(.*)$ ]]; then n=${BASH_REMATCH[1]}; s=${BASH_REMATCH[2]}; fi
@@ -72,10 +69,14 @@ canary_measure() { # id spec -> a number (rc 1 + message when it can't be measur
         immich:*) out=$(GSH_SHELL=bash gsh "$1" 'cd "$1" || exit 1; v() { sed -n "s/^$1=//p" .env 2>/dev/null | tr -d "\"'"'"'" | tail -n 1; }
                     u=$(v DB_USERNAME); d=$(v DB_DATABASE_NAME)
                     docker compose exec -T database psql -U "${u:-postgres}" -d "${d:-immich}" -tAc "select count(*) from asset"' "${2#immich:}" 2>&1) ;;
+        pg:*)     local d=${2#pg:} t; t=${d##*:}; d=${d%:*}
+                  # shellcheck disable=SC2016  # expanded in the database's container
+                  out=$(gsh "$1" 'cd "$1" && docker compose exec -T "$2" sh -c '"'"'psql -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" -tAc "select count(*) from \"$0\""'"'"' "$3"' "${d%:*}" "${d##*:}" "$t" 2>&1) ;;
         files:*)  out=$(gsh "$1" 'find "$1" -xdev -type f 2>/dev/null | wc -l' "${2#files:}" 2>&1) ;;
         cmd:*)    out=$(gsh "$1" "${2#cmd:}" 2>&1) ;;
         *) echo "unknown kind"; return 1 ;;
-    esac || { out=$(tail -n 1 <<<"$out" | cut -c1-120); echo "${out:-command failed}"; return 1; }
+    esac || { out=$({ grep -m 1 'ERROR: ' <<<"$out" || tail -n 1 <<<"$out"; } | cut -c1-120);   # (psql: a line with only a ^ comes last)
+             echo "${out:-command failed}"; return 1; }
     out=$(grep -oE '[0-9]+' <<<"$out" | tail -n 1)
     [ -n "$out" ] || { echo "no number in the output"; return 1; }
     echo "$out"
@@ -83,7 +84,7 @@ canary_measure() { # id spec -> a number (rc 1 + message when it can't be measur
 canary_take() { # id -> "name<TAB>value" or "name<TAB>ERR reason" lines
     local n s t v
     while IFS=$'\t' read -r n s t; do
-        if v=$(GUEST_CMD_TIMEOUT=300 canary_measure "$1" "$s"); then printf '%s\t%s\n' "$n" "$v"
+        if v=$(GUEST_CMD_TIMEOUT=${CANARY_TIMEOUT:-300} canary_measure "$1" "$s"); then printf '%s\t%s\n' "$n" "$v"
         else printf '%s\tERR %s\n' "$n" "$v"; fi
     done < <(canary_list)
 }

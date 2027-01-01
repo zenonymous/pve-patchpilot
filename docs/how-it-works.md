@@ -164,7 +164,7 @@ NEXT_DEBIAN_CODENAME(""=host codename + 1: trixie -> forky) ALLOW_CLUSTER(0) CLU
 Radar (global; the first three per guest too): `SECURITY_RADAR(1) EOL_RADAR(1) SECURITY_REPO_CHECK(1) CVE_LOOKUP(osv|off)`; per guest
 `ADVISORY_REPOS=("pkg=owner/repo")`.
 
-Watching and history (global): `COMPOSE_PREFLIGHT(1) CANARY_MAX_DROP_PCT(5) POOL_FORECAST_DAYS(21) SNAP_BUDGET_GB(0=off)
+Watching and history (global): `COMPOSE_PREFLIGHT(1) RECIPES(1: apps it knows are checked without settings) CANARY_MAX_DROP_PCT(5) POOL_FORECAST_DAYS(21) SNAP_BUDGET_GB(0=off)
 LINK_CHECK(1) LINK_IGNORE LINK_PATHS GUEST_DISK_WARN_PCT(90) FAILED_UNITS_IGNORE HISTORY(1) BACKUP_MAX_AGE_DAYS(8) BACKUP_GATE_DAYS(0=off; per guest too) BACKUP_GATE_VERIFIED(0; per guest too) RESTORE_DRILL(0) RESTORE_DRILL_MAX_GB(50) IP_WATCH(1)
 PATCH_DEBT_DAYS(14)`. Away mode is set with `pve-patchpilot away`, not in the config.
 
@@ -175,7 +175,7 @@ NOTIFY_FALLBACK_HOURS(12) NTFY_COMMAND_TOPIC NTFY_BUTTON_TOKEN NTFY_LISTEN_TOKEN
 `approve|snooze ID --via phone` for commands that pass `listen.py check` (HMAC with `command.key`, expiry, single use).
 
 Per guest (`guests.d/<id>.conf`): `MODE OS_UPDATE(1|security|0) KEEP_SNAPSHOTS AUTO_ROLLBACK APPS CHECKS DOCKER_HEALTH_IGNORE
-HEALTH_TIMEOUT HELPER_REPO HELPER_VERSION_FILE HELPER_ACK COMPOSE_PREFLIGHT_ACK CANARIES PRE_UPDATE POST_UPDATE KUMA_MONITORS PKG_ALLOW_MAJOR ADVISORY_REPOS`, plus these globals per guest: `KEEP_SNAPSHOTS FSTRIM VZDUMP_STORAGE GUEST_CMD_TIMEOUT HEALTH_TIMEOUT RETRY_WAIT BOOT_TIMEOUT APP_MAJOR_GUARD VENDOR_MAJOR_GUARD RESTART_OUTDATED COMPOSE_REMOVE_OLD_IMAGES COMPOSE_PREFLIGHT CANARY_MAX_DROP_PCT LINK_IGNORE LINK_PATHS GUEST_DISK_WARN_PCT FAILED_UNITS_IGNORE HISTORY HELPER_SOURCE HELPER_COOLDOWN_DAYS PIN_MIN_AGE_DAYS IMMICH_ACK PIN_ACK_<VAR>`.
+HEALTH_TIMEOUT HELPER_REPO HELPER_VERSION_FILE HELPER_ACK COMPOSE_PREFLIGHT_ACK CANARIES PRE_UPDATE POST_UPDATE KUMA_MONITORS PKG_ALLOW_MAJOR ADVISORY_REPOS`, plus these globals per guest: `RECIPES KEEP_SNAPSHOTS FSTRIM VZDUMP_STORAGE GUEST_CMD_TIMEOUT HEALTH_TIMEOUT RETRY_WAIT BOOT_TIMEOUT APP_MAJOR_GUARD VENDOR_MAJOR_GUARD RESTART_OUTDATED COMPOSE_REMOVE_OLD_IMAGES COMPOSE_PREFLIGHT CANARY_MAX_DROP_PCT LINK_IGNORE LINK_PATHS GUEST_DISK_WARN_PCT FAILED_UNITS_IGNORE HISTORY HELPER_SOURCE HELPER_COOLDOWN_DAYS PIN_MIN_AGE_DAYS IMMICH_ACK PIN_ACK_<VAR>`.
 
 Host updates, storage and what is kept (`*` = per guest too):
 
@@ -189,6 +189,8 @@ Host updates, storage and what is kept (`*` = per guest too):
 | `HOST_CHECKS` | | Your own checks of the host after its reboot; one that worked before and fails now counts as a failed update |
 | `HOST_CHECK_WAIT` | 180 | Seconds those checks get to succeed |
 | `HOST_NET_WAIT` | 600 | Seconds the default router gets to answer again after a host update's reboot; no answer counts as a failed update. `0`: no network check |
+| `HOST_GUEST_TEST` | 1 | Host update without a reboot: a throwaway container and VM are started before and after it. If they can't start any more, that counts as a failed update. `0`: no such test |
+| `HOST_HW_WAIT` | 180 | Seconds a network card, disk or GPU that was there before a host update gets to turn up after its reboot; one still missing counts as a failed update. `0`: no hardware check |
 | `STORAGE_MAX_PCT` | 92 | Storage other than LVM-thin and ZFS: no update above this use |
 | `STORAGE_WARN_PCT` | 85 | The same storage: warn above this use |
 | `IMAGE_MIN_AGE_DAYS` * | 0 | Install a new Docker image only after it stayed the same for this many days, at most 14 (0 = right away) |

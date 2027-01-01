@@ -71,6 +71,7 @@ doctor_main() {
     . "$PP_LIB_DIR/hostchecks.sh"
     . "$PP_LIB_DIR/hostnet.sh"
     . "$PP_LIB_DIR/guests.sh"   # functions + common.sh (config loaded); main() is guarded
+    . "$PP_LIB_DIR/hosthw.sh"
     PP_TAG=pve-patchpilot-doctor
     [ "$report" = 1 ] && { doctor_report; return 0; }
 
@@ -128,6 +129,13 @@ except Exception: print("?")')"
     if net_before; then ok "network after a host update: the router must answer again, as it does now ($NET_ROUTER${NET_CARDS:+, $NET_CARDS})"
     elif [ "$HOST_NET_WAIT" = 0 ]; then info "network after a host update: not checked (HOST_NET_WAIT=0)"
     else warn "network after a host update: can't be checked, $NET_WHY" "only a router that answered before the update can show that the host came back without network"; fi
+    d=$(mktemp)
+    if hw_before "$d"; then ok "hardware after a host update: compared with before ($HW_SEEN)"
+    elif [ "$HOST_HW_WAIT" = 0 ]; then info "hardware after a host update: not compared (HOST_HW_WAIT=0)"
+    else warn "hardware after a host update: can't be compared, $HW_WHY" "run it by hand to see why: python3 $PP_LIB_DIR/hosthw.py list </dev/null"; fi
+    rm -f "$d"
+    if [ "$HOST_GUEST_TEST" = 1 ]; then info "host update without a reboot: a throwaway container and VM must still start after it (HOST_GUEST_TEST)"
+    else info "host update without a reboot: not tested whether guests still start (HOST_GUEST_TEST=0)"; fi
     for s in "${HOST_CHECKS[@]}"; do
         if hc_one "$s"; then ok "host check: $s"
         else warn "host check fails: $s${HC_WHY:+ ($HC_WHY)}" "until it passes, it doesn't protect a host update (HOST_CHECKS in pve-patchpilot.conf)"; fi

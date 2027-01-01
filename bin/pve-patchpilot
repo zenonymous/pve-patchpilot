@@ -25,6 +25,7 @@
 #   pve-patchpilot release-upgrade ID [--rehearse-only] [--yes]         Debian container -> next release, rehearsed first
 #   pve-patchpilot doctor [--send-test]                                check this host's setup, with fixes
 #   pve-patchpilot discover [--guest ID]... [--write]                  draft per-guest configs (read-only)
+#   pve-patchpilot recipes                                             the apps it knows, and what it checks for each
 #   pve-patchpilot check-config                                        validate the config files (nothing in them is run)
 #   pve-patchpilot version | help
 #
@@ -51,6 +52,7 @@ case $cmd in
     release-upgrade) exec bash "$lib/release.sh" "$@" ;;
     host)            exec bash "$lib/host.sh" "$@" ;;
     discover|init)   exec bash "$lib/discover.sh" "$@" ;;
+    recipes)         exec python3 -I "$lib/recipes.py" list "$lib/recipes" ;;
     check-config)    exec python3 -I "$lib/ppconf.py" --check "${PP_CONF_DIR:-/etc/pve-patchpilot}" ;;
     version|--version|-V) echo "pve-patchpilot $PP_VERSION" ;;
     help|-h|--help)  sed -n '2,/^[^#]/{/^#/p}' "$0" | sed 's/^# \{0,1\}//' ;;

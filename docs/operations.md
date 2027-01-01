@@ -348,13 +348,45 @@ other failed check, and updates go on hold. The message says what was wrong, for
 - It is only checked around a reboot by pve-patchpilot, and only if the router answered before the update. Whether it
   does now: `pve-patchpilot doctor`.
 
+## When hardware is missing after a host update
+A disk, network card or GPU that was there before a host update and isn't after its reboot, or has no driver any more, is
+like any other failed check: the host is rolled back and updates go on hold. The message names it, for example
+`hardware: VGA compatible controller NVIDIA AD107 has no driver any more (before: nvidia)`, and says whether it is back now.
+- **Back after the rollback:** the update broke it. With a driver of your own (DKMS) look whether it supports the new kernel
+  and whether that kernel's headers are installed (`proxmox-default-headers`); otherwise wait for a newer kernel. Then
+  `pve-patchpilot host --release-hold`.
+- **Still missing:** the update was probably fine; look at the device, its cable and its power.
+- **You took it out yourself, or switched its driver off,** between the start of the update and the reboot: release the hold.
+  A driver that is blacklisted in `/etc/modprobe.d` is only mentioned.
+- What is compared now: `pve-patchpilot doctor`. No hardware check: `HOST_HW_WAIT=0`.
+
+## When guests can't start after a host update
+`guests can't start after the update` means: a throwaway container or VM that started just before the update doesn't start
+after it. Your running guests keep running, but would not come back after a restart.
+- **Rolled back by itself:** nothing to repair. Updates are on hold; a later version of the package probably fixes it. Try
+  again with `pve-patchpilot host --release-hold`.
+- **On hold, not rolled back:** the host may not reboot by itself. Don't restart guests. Go back with
+  `pve-patchpilot host --rollback-root` (this reboots), or keep the update with `--drop-root-snapshot` once you have fixed it.
+- The task list in the GUI shows these guests, `pve-patchpilot-start-test`, for a few seconds around every host update. No such
+  test: `HOST_GUEST_TEST=0`.
+
+## Apps it knows (recipes)
+For some apps pve-patchpilot knows what healthy means, and which data must not get less: see `pve-patchpilot recipes`. It
+recognises them in a guest by themselves (a container's image, a running service), without settings. Around an update it then
+checks for example that Immich answers, and that no photos, albums or users are gone; otherwise the guest is rolled back.
+- Your own `CHECKS` and `CANARIES` for a guest come first; a recipe only fills in the one you left empty.
+- What fails or can't be counted before the update doesn't count after it, so a recipe that doesn't fit your setup does no
+  harm. The log of the night says which recipe was used: `recipe: Immich (health checks: 1, data checks: 3)`.
+- They only say how an app is checked. What is updated is still up to `APPS`.
+- Off for all guests or one: `RECIPES=0`.
+
 ## Data checks (CANARIES)
 Counts that must not drop during an update, measured before the update and after the health check passed. A drop of
 more than `CANARY_MAX_DROP_PCT` (5; per check `NAME|SPEC|PCT`), any drop to zero, or a check that worked before and
 can't be measured after fails the update: rollback, like any other failed check. Growth is always fine; a check that
 can't be measured before the update is skipped and sends a notice (it protects nothing until it is fixed). A `cmd:`
 command may contain shell pipes: `|` only separates a NAME without `:` in front and a number at the end.
-`discover` suggests them for Immich and Pi-hole.
+`discover` suggests them for Immich and Pi-hole. Without any, a recipe (see above) may count for you.
 
 ## Commands before and after an update
 Two settings in `guests.d/<id>.conf`, each one shell command that runs as root **inside the guest**, never on the host:

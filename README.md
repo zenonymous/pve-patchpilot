@@ -127,6 +127,7 @@ pve-patchpilot space [--guest ID]                                  pool use, tre
 pve-patchpilot history ID [--diff [N]]                             each guest's config over time (who changed what)
 pve-patchpilot away FROM..TO | until DATE | status | off          security-only updates while you're away
 pve-patchpilot discover [--guest ID]... [--write]
+pve-patchpilot recipes                                             the apps it knows, and what it checks for each
 pve-patchpilot check-config                                        validate the config files
 pve-patchpilot version | help
 ```
