@@ -86,6 +86,27 @@ UPDATE_DAYS="Sat"          # or "Mon-Fri", "Tue,Sat"; for all guests: in pve-pat
 
 `status`, `doctor` and the guest's Notes show its days.
 
+## Home Assistant
+pve-patchpilot can show its results in Home Assistant. It needs the MQTT integration and its broker (the Mosquitto add-on,
+for example). In `pve-patchpilot.conf`, with a login of its own on the broker:
+```bash
+MQTT_URL="mqtt://192.0.2.10:1883"
+MQTT_USER="patchpilot"
+MQTT_PASSWORD='...'
+```
+```bash
+pve-patchpilot mqtt            # send the current state now; from then on each run does it
+```
+Home Assistant then has a device "Updates <host>" with:
+- **Problem**: on while a guest's last update failed or was rolled back, or host updates are on hold; the list is in its
+  attributes;
+- **Waiting for you**: how much waits for an approval, and what;
+- when the guests and the host last ran, how many guests were updated, and the last result of the host and of each guest.
+
+It is one way: nothing can be started or approved from there. If the broker can't be reached, the run goes on and the next
+one sends everything again. `mqtt://` is not encrypted, so keep that inside your own network, or use `mqtts://`.
+To take it out again: `pve-patchpilot mqtt --remove`, then empty `MQTT_URL`.
+
 ## Logs and state
 ```bash
 journalctl -t pve-patchpilot-guests -t pve-patchpilot-host --since today

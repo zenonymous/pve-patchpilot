@@ -198,6 +198,7 @@ cmd_second_check() {
         title="$GL$id $(g_name "$id") has a problem since its update"
     done
     log "second check: $n guest(s) looked at, $bad with a problem"
+    [ "$n" = 0 ] || mqtt_send
     [ "$bad" -gt 0 ] || return 0
     [ "$bad" -gt 1 ] && title="$bad guests have a problem since their update"
     [ "${NOTIFY_ATTACH:-1}" = 1 ] && [ -s "$RUN_DIR/results" ] && failure_details "$RUN_DIR/results" "$RUN_DIR/details.txt" && att=$RUN_DIR/details.txt

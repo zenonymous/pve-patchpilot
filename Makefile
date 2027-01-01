@@ -1,6 +1,6 @@
 # pve-patchpilot -- developer shortcuts. Installing on a PVE host: ./install.sh (see README.md)
 SHELL := /bin/bash
-SCRIPTS := bin/pve-patchpilot lib/pve-patchpilot/*.sh install.sh tools/*.sh tests/run.sh tests/kuma-test.sh
+SCRIPTS := bin/pve-patchpilot lib/pve-patchpilot/*.sh install.sh tools/*.sh tests/run.sh tests/kuma-test.sh tests/ha-test.sh
 
 .PHONY: test lint check release-test deb deb-test e2e install uninstall
 test:

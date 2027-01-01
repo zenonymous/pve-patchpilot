@@ -34,6 +34,11 @@ KUMA_PASSWORD=""            # in '...' when it contains $ ` or \
 KUMA_TOKEN=""               # instead of user + password; needed with two-factor login (docs/operations.md)
 #KUMA_HOST_MONITORS=("Homelab")   # exact names of monitors or groups
 KUMA_WINDOW_MIN=120         # a window ends by itself after this many minutes
+# results in Home Assistant, over the MQTT broker it uses (docs/operations.md)
+MQTT_URL=""                 # mqtt://192.0.2.10:1883, or with TLS: mqtts://broker.example.org:8883
+MQTT_USER=""
+MQTT_PASSWORD=""
+MQTT_CA=""                  # mqtts with your own certificate: the file with its CA
 GITHUB_TOKEN=""             # optional fine-grained token (no scopes needed): GitHub API limit 60 -> 5000 req/h
 
 # --- snapshots / safety ---

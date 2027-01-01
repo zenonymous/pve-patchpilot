@@ -34,6 +34,7 @@ PP_LIB_DIR=${PP_LIB_DIR:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")}
 . "$PP_LIB_DIR/checks.sh"
 . "$PP_LIB_DIR/hostchecks.sh"
 . "$PP_LIB_DIR/kuma.sh"
+. "$PP_LIB_DIR/mqtt.sh"
 . "$PP_LIB_DIR/hostnet.sh"
 . "$PP_LIB_DIR/digest.sh"
 
@@ -824,7 +825,8 @@ esac
 # ---------- post-boot verification ----------
 if [ "$POST_BOOT" = 1 ]; then
     # cluster: the check is done when this exits (unless it rolls back and reboots again): free the reboot lock
-    is_cluster_node && trap '[ "${KEEP_CLUSTER_LOCK:-0}" = 1 ] || cluster_lock_release' EXIT
+    # whichever way it ends: the result for Home Assistant (unless it reboots again), and the cluster's reboot lock
+    trap '[ "${KEEP_CLUSTER_LOCK:-0}" = 1 ] || { ! is_cluster_node || cluster_lock_release; mqtt_send 180; }' EXIT
     if [ -r "$MARKER" ]; then
         EXPECTED_KERNEL="?" RUNNING_BEFORE="" REBOOT_AT="?" FAILED_BEFORE="" DOWN_BEFORE="" CHECKS_DOWN="" NET_BEFORE="" KUMA_WIN="" TEST=""
         TRIAL_KERNEL="" OLD_KERNEL=""
@@ -933,6 +935,7 @@ if [ "$POST_BOOT" = 1 ]; then
         why=${why%; }
         # about to roll back = another reboot: the window stays, and ends by itself
         [ $bad = 1 ] && [ "$HOST_ROLLBACK" = 1 ] && [ "$(snap_now)" = snapshot ] || kuma_stop "$KUMA_WIN" 180
+        rm -f "$PP_STATE_DIR/host-problem"
         if [ $bad = 0 ]; then
             kt_dropin_fix
             if [ -n "${KT_PROMOTE:-}" ] && kt_set_default "$KT_PROMOTE"; then
@@ -959,6 +962,7 @@ if [ "$POST_BOOT" = 1 ]; then
         body+="PROBLEMS: $why"$'\n'"$(product_version)"
         [ -n "${KT_PROMOTE:-}" ] && body+=$'\n'"kernel $KT_PROMOTE booted but the host is not healthy: it was NOT made the default (the next reboot uses $OLD_KERNEL)"
         [ "$(snap_now)" = snapshot ] && body+=$'\n'"root snapshot kept: pve-patchpilot host --rollback-root (reboots) or --drop-root-snapshot"
+        echo "problems after the reboot: $why" >"$PP_STATE_DIR/host-problem"   # (mqtt.py)
         notify "$PT host: PROBLEMS after reboot" high rotating_light "$body"
         exit 1
     fi
@@ -1241,6 +1245,8 @@ if [ "$DRY_RUN" != 1 ]; then
     status_json "$PP_STATE_DIR/last-run-host.json" host "$started" "$res" /dev/null || log "WARN: could not write status json"
     metrics_write host "$res"
     rm -f "$res"
+    [ "$do_reboot" = 1 ] || [ $rc -ne 0 ] || rm -f "$PP_STATE_DIR/host-problem"
+    mqtt_send
 fi
 ping_send "$PING_URL_HOST" "$([ $rc -eq 0 ] && echo success || echo fail)" "$title"$'\n'"${body:-nothing to do}"
 
