@@ -196,7 +196,7 @@ rlv() { # legacy BIOS with LVM: the reason and the log through a volume, a file 
     ( set -o pipefail; for f in kv esp_evidence rb_lv_save rb_lv_take; do eval "$(hfn $f)"; done; eval "$(grep -E '^(ESP_NOTE|ESP_LOG|RB_LV)=' "$LIB/host.sh")"
       PP_DEV=$(mktemp -d) PP_STATE_DIR=$(mktemp -d) PRODUCT=pve n=$1 cr=${2:-0}; mkdir "$PP_DEV/pve"; v=$PP_DEV/pve/$RB_LV; log() { echo "LOG $*"; }
       lvchange() { [ -e "$v" ]; }; lvcreate() { [ "$cr" = 0 ] && head -c 4M /dev/urandom >"$v"; }; lvremove() { rm "$v"; }
-      product_version() { echo pve-manager/9; }; product_info() { echo x; }; systemctl() { :; }; pct() { :; }; qm() { :; }; journalctl() { yes "a line of the journal, as long as such lines often are" | head -n "$n"; }; tail() { cat; }
+      product_version() { echo pve-manager/9; }; product_info() { echo x; }; systemctl() { :; }; pct() { :; }; qm() { :; }; journalctl() { yes "a line of the journal, as long as such lines often are" 2>/dev/null | head -n "$n"; }; tail() { cat; }
       rb_lv_save pve "pveproxy not running"; echo "kept rc=$?"; [ ! -e "$v" ] || { [ "$(stat -c %s "$v")" -le 4194304 ] && echo "fits"; }
       rb_lv_take pve; echo "back rc=$?"; REASON=""; conf_load marker "$PP_STATE_DIR/evidence/$ESP_NOTE" 2>/dev/null; echo "$REASON"
       [ ! -e "$PP_STATE_DIR/evidence/$ESP_LOG" ] || grep -c 'a line of the journal' "$PP_STATE_DIR/evidence/$ESP_LOG"
