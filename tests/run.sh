@@ -522,6 +522,8 @@ HG=$'CT101\tdev0: /dev/dri/renderD128,gid=104\nCT101\tnet0: name=eth0\nCT102\tlx
 hw_c() { local c=$1; shift; hw_all; hw_py list "$HR" <<<"$HG" >"$HR/b"; eval "$c"; hw_py list "$HR" </dev/null >"$HR/n"; HW_ROOT=$HR python3 -c 'import runpy,sys; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$LIB/hosthw.py" compare "$HR/b" "$HR/n" "$@" | tr '\t' ' ' | paste -sd'|'; }
 hw_all; hw_py list "$HR" <<<"$HG" >"$HR/b"
 eq "hardware: what is listed (no zvol, no numbered USB path)" "6 devices, 3 disks, 2 on USB, 3 used by guests" "$(hw_py count "$HR/b")"
+eq "hardware: the maker's short name" "AMD Intel " "$(python3 - "$LIB" <<<'import sys; sys.path.insert(0, sys.argv[1]); sys.dont_write_bytecode = True
+import hosthw as h; print(h.maker("Advanced Micro Devices, Inc. [AMD]"), h.maker("Intel Corporation"), h.maker(""))')"
 eq "hardware: nothing changed; other addresses, names and drivers are no loss" "|" \
    "$(hw_c :)|$(hw_c 'mv $HR/sys/bus/pci/devices/0000:01:00.0 $HR/sys/bus/pci/devices/0000:09:00.0; mv $HR/sys/block/sda $HR/sys/block/sdc; hw_pci 0000:03:00.0 0300 10de 2882 nova; mv $HR/sys/bus/usb/devices/1-2 $HR/sys/bus/usb/devices/3-1')"
 eq "hardware: a network card is gone; one port of two; a driver is gone" \

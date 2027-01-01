@@ -31,13 +31,18 @@ def clean(text):   # it ends up in kv files and messages
     return " ".join(re.sub(r"[^\w .,:/()+#@-]", " ", text, flags=re.A).split())
 
 
+def maker(name):   # "Advanced Micro Devices, Inc. [AMD]" -> AMD, "Intel Corporation" -> Intel
+    m = re.search(r"\[([^]]+)\]$", name)
+    return m[1] if m else (name.split() or [""])[0]
+
+
 def pci_names():
     try: out = subprocess.run(["lspci", "-Dmm"], capture_output=True, text=True, timeout=20).stdout
     except (OSError, subprocess.SubprocessError): return {}
     names = {}
     for line in out.splitlines():
         f = re.findall(r'"([^"]*)"', line)
-        if len(f) >= 3: names[line.split()[0]] = clean(f"{f[0]} {f[1].split()[0] if f[1] else ''} {f[2]}")
+        if len(f) >= 3: names[line.split()[0]] = clean(f"{f[0]} {maker(f[1])} {f[2]}")
     return names
 
 
