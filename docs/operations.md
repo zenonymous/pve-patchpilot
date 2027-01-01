@@ -51,8 +51,8 @@ pve-patchpilot doctor                        # shows which guests wait for it, a
   package version once it has run there for `TEST_DAYS` (3) and the test guest is still healthy.
 - Every night it is checked against its last healthy night: failed units, services, ports, containers, `CHECKS`. If
   something is gone, you get a message, and what it got in the last three days stays off the other guests until it is
-  fixed, and then three days more. Something you removed or switched off yourself doesn't count. If it is meant to be like that now:
-  `pve-patchpilot approve <ID>`.
+  fixed, and then three days more. Something you removed or switched off yourself doesn't count, nor does a program that
+  was started by hand or a container that finished its work. If it is meant to be like that now: `pve-patchpilot approve <ID>`.
 - With `SECOND_CHECK=1`, what only [the second check](#the-second-check) can see counts as well: a service that keeps crashing, memory or a disk
   that fills up. Once that is solved, `approve` it, or roll the guest back.
 - Only packages the test guest has can be tested, everything else is updated as always. So choose one that has what you

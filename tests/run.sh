@@ -2946,6 +2946,7 @@ printf 'hostname: a\ntags: web;patchpilot-test\n' >"$TF/pve/lxc/105.conf"
 printf 'hostname: b\ntags: patchpilot-tester\n\n[pp-1]\nhostname: b\ntags: patchpilot-test\n' >"$TF/pve/lxc/102.conf"
 printf 'hostname: c\ntags: patchpilot-last;patchpilot-test\n' >"$TF/pve/lxc/110.conf"
 printf 'name: v\n' >"$TF/pve/qemu-server/900.conf"; printf 'name: w\ntags: patchpilot-test\n' >"$TF/pve/qemu-server/901.conf"
+eq "test guests: TEST_GUESTS with commas" "105 110 900 901" "$(PP_PVE_DIR=$TF/pve TEST_GUESTS="900,105, 999" test_guests | paste -sd' ')"
 eq "test guests: the tag (not one in a snapshot's section, not a longer one) and TEST_GUESTS" "105 110 900 901" \
    "$(PP_PVE_DIR=$TF/pve TEST_GUESTS="900 105 999" test_guests | paste -sd' ')"
 eq "test guests: none"          "" "$(PP_PVE_DIR=$TF/none test_guests)"
@@ -3065,7 +3066,15 @@ eq "health: ports of ssh sessions are not remembered" "0" "$(grep -c 6010 "$TF/h
 TFFP=("svc app.service" "svc old.service" "ctr db" "port 80 app any" "port 81 old any")
 eq "health: as before -> healthy"   "S 1100" "$(TFU="known.service" tfh)"
 TFFP=("svc app.service" "ctr db" "port 80 app any")
-eq "health: a service that was switched off is no failure, nor is its port" "L  test guest: removed or switched off since the last run: old.service|S 1100" "$(TFGONE="old.service" tfh)"
+eq "health: a service that was switched off is no failure, nor is its port" "L  test guest: removed, switched off or finished since the last run: old.service|S 1100" "$(TFGONE="old.service" tfh)"
+cp -r "$TF/hs" "$TF/hs.keep"; TFFP=("svc app.service" "ctr db" "port 80 app any" "port 8000 python3 any" "http 8000 ok" "hand 8000"); tfh >/dev/null
+TFFP=("svc app.service" "ctr db" "port 80 app any")
+eq "health: a program started by hand isn't missed the next night" "S 1100" "$(tfh)"
+rm -rf "$TF/hs"; mv "$TF/hs.keep" "$TF/hs"
+# TF_REMOVED_SH with a docker that says STATUS:EXIT-CODE:RESTART-POLICY for its container
+tfrm() { ( docker() { [ -n "$DK" ] && echo "$DK"; }; export -f docker; DK=$1 bash -c "$TF_REMOVED_SH" sh "ctr job" ) | paste -sd'|'; }
+eq "health: a container that finished its work or was removed counts like one switched off; one that stopped otherwise doesn't" "ctr job|ctr job|ctr job||||" \
+   "$(tfrm "")|$(tfrm exited:0:no)|$(tfrm exited:0:on-failure)|$(tfrm exited:0:always)|$(tfrm exited:137:no)|$(tfrm restarting:0:no)|$(tfrm running:0:no)"
 TFFP=("svc app.service" "port 80 app any")
 eq "health: a container that is still there but stopped -> not healthy, and it waits for your OK" \
    "L  test guest: NOT healthy: container db no longer running|N test-guest:105:T|S 1110 container db no longer running" "$(tfh | sed -E 's/(test-guest:105:)[0-9]+/\1T/')"
