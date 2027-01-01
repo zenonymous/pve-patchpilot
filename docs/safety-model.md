@@ -172,12 +172,20 @@ no automatic rollback (see [Snapshot](#snapshot)).
   devices the running guests use, such as `/dev/dri/renderD128` or a Zigbee stick. Otherwise the check after boot has
   failed. Anything else that is missing (a USB disk or printer, sound, Wi-Fi) is only mentioned. After a rollback the
   message says whether the hardware is back or the update was not the cause.
+- **Guests after a host update without a reboot.** An update of LXC, AppArmor or QEMU can keep every guest from starting, and
+  nobody notices: the running ones just keep running, until their next restart. So a throwaway container and a throwaway VM
+  are started before such an update and again after it, and removed (only the kinds that run on the host;
+  `HOST_GUEST_TEST=0`: no test). The container is 64 MB on the storage of a running one, has no address and contains only the
+  host's own shell. The VM has no disk, and the link of its network card is down. If one started before the update and
+  doesn't after it, twice, the host is rolled back like after a failed check, and reboots for that. Where it may not
+  reboot by itself (`HOST_REBOOT=0`, `HOST_ROLLBACK=0`, a passphrase at boot, a cluster that can't miss it), the root
+  snapshot is kept, host updates go on hold and you get the two commands to choose from.
 - **Host root snapshot** (`HOST_ROOT_SNAPSHOT=1`, root on a linear LVM volume, as on a default PVE install, with free
   space in its volume group; `/boot` not a separate partition, and no EFI partitions managed by `proxmox-boot-tool`: a
   rollback of `/` would leave the new kernel there without its modules; for the same reason `/usr`, `/etc` and `/var` not
   on file systems of their own: the new programs or apt's list of installed versions would stay behind there): before the
   upgrade, `/` is snapshotted (`pve/pp-root-snap`, min(16 GB, free - 1 GB)) and the EFI partition is backed up. No reboot
-  needed: the snapshot is dropped right after the upgrade. Reboot: the check after boot (kernel, PVE services, guests
+  needed: the snapshot is dropped right after the upgrade, once guests have shown that they still start. Reboot: the check after boot (kernel, PVE services, guests
   started, *new* failed units, the hardware, the network, your own `HOST_CHECKS`) decides:
   - fine: the snapshot is dropped;
   - failed (`HOST_ROLLBACK=1`): the EFI partition is restored, the failed boot's journal is saved to the EFI partition,

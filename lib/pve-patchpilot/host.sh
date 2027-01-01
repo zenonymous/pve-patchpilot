@@ -37,6 +37,7 @@ PP_LIB_DIR=${PP_LIB_DIR:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")}
 . "$PP_LIB_DIR/mqtt.sh"
 . "$PP_LIB_DIR/hostnet.sh"
 . "$PP_LIB_DIR/hosthw.sh"
+. "$PP_LIB_DIR/guesttest.sh"
 . "$PP_LIB_DIR/digest.sh"
 
 POST_BOOT=0 ACTION="" TEST_MODE="" YES=0
@@ -630,6 +631,23 @@ net_measure() {
 hw_measure() { # the hardware now (hosthw.sh), before the root snapshot: a rollback brings the list back too
     if hw_before; then log "hardware: $HW_SEEN; after a reboot it must be there again"; else log "hardware: not compared after a reboot: $HW_WHY"; fi
 }
+# gt_measure -> GT_ON (guesttest.sh): which kinds of guests start now. Before the root snapshot: nothing of it may be in there
+gt_measure() {
+    if gt_before; then log "guests: $GT_SEEN started and removed again as a test${GT_WHY:+ ($GT_WHY)}; after an update without a reboot that must work again"
+    else log "guests: no test whether they still start after an update without a reboot: $GT_WHY"; fi
+}
+# gt_check -> after an update without a reboot. rc 0: guests still start, or nothing is known. rc 1: they can't (GT_LOST), and
+# GT_DO says what to do about it: back (roll back now: that takes a reboot), hold (root snapshot kept, for you to decide), tell
+gt_check() {
+    GT_DO=""; [ ${#GT_ON[@]} -gt 0 ] || return 0
+    if gt_after; then log "guests: ${GT_NOTE:-$GT_SEEN still start}"; return 0; fi
+    log "guests: $GT_LOST"
+    if [ "$(snap_now)" != snapshot ]; then GT_DO=tell
+    elif [ "$HOST_ROLLBACK" != 1 ] || [ "$HOST_REBOOT" != 1 ] || [ "$need_reboot" = 1 ] || root_unlock_prompt || ! busy_wait; then GT_DO=hold
+    elif is_cluster_node && ! cluster_reboot_check; then GT_DO=hold
+    else GT_DO=back; fi
+    return 1
+}
 # test_start good|fail -> snapshot, (fail: a file written after it), marker, reboot. Does not return on success.
 test_start() {
     net_measure; hw_measure
@@ -1158,7 +1176,7 @@ elif [ "$npk" -gt 0 ]; then
         unfetched=1; log "updates not downloaded: ${FETCH_WHY:-apt-get failed}; nothing was installed"
         body+="$npk package(s) ($nsec security) NOT installed: they could not be downloaded (3 tries): ${FETCH_WHY:-see the log}"$'\n'"Nothing was changed. The next run tries again; by hand: pve-patchpilot host"$'\n'
     else
-        snapped=0; host_snap_create && snapped=1
+        gt_measure; snapped=0; host_snap_create && snapped=1
         if out=$(apt-get "${APT_OPTS[@]}" full-upgrade 2>&1); then
             upgraded=1
             body+="upgraded $npk package(s) ($nsec security): $(tr '\n' ' ' <<<"$pkgs")"$'\n'
@@ -1250,6 +1268,16 @@ if [ "$need_reboot" = 1 ]; then
     fi
 fi
 [ "$do_reboot" = 1 ] && later=", rebooting"
+if [ "${upgraded:-0}" = 1 ] && [ "$do_reboot" != 1 ] && ! gt_check; then   # (with a reboot, the check after it starts the guests)
+    rc=1; prio=high; tags=rotating_light; title="$PT host: guests can't start after the update"
+    body+="After the update $GT_LOST. Before it, that worked. What runs now keeps running, but would not come back after a restart."$'\n'
+    case $GT_DO in
+        back) later=", rolling back"; body+="Rolling the host back: it reboots now."$'\n' ;;
+        hold) later=""; body=$(grep -v '^the root snapshot is dropped' <<<"$body")$'\n'; date -Is | tr -d '\n' >"$HOLD"; printf ' guests can'"'"'t start after the update: %s (root snapshot kept)\n' "$GT_LOST" >>"$HOLD"
+              body+="NOT rolled back by itself (that takes a reboot). Root snapshot kept and host updates on hold: pve-patchpilot host --rollback-root (reboots), or --drop-root-snapshot, then --release-hold"$'\n' ;;
+        tell) later=""; body+="There is no root snapshot to go back to. Look at the log of the start, and at what was updated: /var/log/apt/history.log"$'\n' ;;
+    esac
+fi
 title+=$later
 [ "$DRY_RUN" = 1 ] && title="[dry-run] $title"
 log "SUMMARY $title"
@@ -1266,7 +1294,13 @@ fi
 ping_send "$PING_URL_HOST" "$([ $rc -eq 0 ] && echo success || echo fail)" "$title"$'\n'"${body:-nothing to do}"
 
 # the root snapshot is only kept across a reboot we check afterwards; otherwise it would just slow down writes
-if [ "${snapped:-0}" = 1 ] && [ "${upgraded:-0}" = 1 ] && [ "$do_reboot" != 1 ]; then host_snap_drop "no reboot to check"; fi
+if [ "${snapped:-0}" = 1 ] && [ "${upgraded:-0}" = 1 ] && [ "$do_reboot" != 1 ] && [ -z "${GT_DO:-}" ]; then host_snap_drop "no reboot to check"; fi
+if [ "${GT_DO:-}" = back ]; then   # does not return on success
+    kuma_start "rollback of $(hostname)" "${KUMA_HOST_MONITORS[@]}"
+    host_snap_rollback "guests: $GT_LOST"
+    date -Is | tr -d '\n' >"$HOLD"; printf ' guests can'"'"'t start after the update, and the rollback failed (root snapshot kept)\n' >>"$HOLD"
+    notify "$PT host: rollback did NOT start" high rotating_light "$GT_LOST"$'\n'"Host updates are on hold. Go back by hand: pve-patchpilot host --rollback-root (reboots)"
+fi
 # a reboot by hand has no trial boot: with the trial's setup the old kernel is the saved default and would boot again
 if [ "${by_hand:-0}" = 1 ] && [ "$DRY_RUN" != 1 ] && [ "$target_k" != "$running_k" ] && { [ -e "$KT_DROPIN" ] || [ -n "$(kt_get OWN_PIN)" ]; }; then
     if kt_set_default "$target_k"; then log "reboot by hand: $target_k is now the default kernel (no trial boot)"

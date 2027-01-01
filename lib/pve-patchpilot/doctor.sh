@@ -134,6 +134,8 @@ except Exception: print("?")')"
     elif [ "$HOST_HW_WAIT" = 0 ]; then info "hardware after a host update: not compared (HOST_HW_WAIT=0)"
     else warn "hardware after a host update: can't be compared, $HW_WHY" "run it by hand to see why: python3 $PP_LIB_DIR/hosthw.py list </dev/null"; fi
     rm -f "$d"
+    if [ "$HOST_GUEST_TEST" = 1 ]; then info "host update without a reboot: a throwaway container and VM must still start after it (HOST_GUEST_TEST)"
+    else info "host update without a reboot: not tested whether guests still start (HOST_GUEST_TEST=0)"; fi
     for s in "${HOST_CHECKS[@]}"; do
         if hc_one "$s"; then ok "host check: $s"
         else warn "host check fails: $s${HC_WHY:+ ($HC_WHY)}" "until it passes, it doesn't protect a host update (HOST_CHECKS in pve-patchpilot.conf)"; fi

@@ -360,6 +360,16 @@ like any other failed check: the host is rolled back and updates go on hold. The
   A driver that is blacklisted in `/etc/modprobe.d` is only mentioned.
 - What is compared now: `pve-patchpilot doctor`. No hardware check: `HOST_HW_WAIT=0`.
 
+## When guests can't start after a host update
+`guests can't start after the update` means: a throwaway container or VM that started just before the update doesn't start
+after it. Your running guests keep running, but would not come back after a restart.
+- **Rolled back by itself:** nothing to repair. Updates are on hold; a later version of the package probably fixes it. Try
+  again with `pve-patchpilot host --release-hold`.
+- **On hold, not rolled back:** the host may not reboot by itself. Don't restart guests. Go back with
+  `pve-patchpilot host --rollback-root` (this reboots), or keep the update with `--drop-root-snapshot` once you have fixed it.
+- The task list in the GUI shows these guests, `pve-patchpilot-start-test`, for a few seconds around every host update. No such
+  test: `HOST_GUEST_TEST=0`.
+
 ## Data checks (CANARIES)
 Counts that must not drop during an update, measured before the update and after the health check passed. A drop of
 more than `CANARY_MAX_DROP_PCT` (5; per check `NAME|SPEC|PCT`), any drop to zero, or a check that worked before and

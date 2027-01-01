@@ -132,6 +132,8 @@ HOST_NET_WAIT=600           # a router that answered before a host update must a
                             # reboot, or the host is rolled back; 0 = no network check
 HOST_HW_WAIT=180            # the same for its hardware: a network card, disk or GPU that is gone so long after the reboot -> rollback;
                             # 0 = no hardware check
+HOST_GUEST_TEST=1           # a host update without a reboot: a throwaway container and VM must start after it, as they did before;
+                            # otherwise rollback (with a reboot). 0 = no such test
 HOST_ROLLBACK=1             # failed check after the reboot: merge the snapshot back, reboot, hold host updates
 KERNEL_TRIAL=1              # UEFI, after `pve-patchpilot host --setup-kernel-trial`: boot a new kernel once first (GRUB or systemd-boot)
 

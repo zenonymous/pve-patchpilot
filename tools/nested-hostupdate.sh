@@ -11,6 +11,10 @@
 #            host any more; the check after boot finds the router silent and rolls the host back
 #   nohw     pp-probe makes a PCI device disappear from the next boot on, as a driver or kernel bug can: nothing else fails,
 #            only the comparison of the hardware finds it, and the check after boot rolls the host back
+#   noreboot (Proxmox VE) the new kernel is held, so nothing needs a reboot: a throwaway container and VM still start afterwards, no
+#            hold, no root snapshot and no guest left behind
+#   nostart  (Proxmox VE) the same, and pp-probe keeps every container from starting: the running ones don't notice, the
+#            throwaway one does, and the host is rolled back
 #   trial    like broken, with the kernel trial set up (skipped where there is none: ext4-bios)
 #   good     everything newest, the new kernel through its trial boot, and still there after one more reboot. After the boot
 #            some things are slow or broken, none of them a reason to roll back: the main service takes two minutes to
@@ -24,7 +28,7 @@
 # After a rollback the host must be exactly what it was: kernel, modules, /boot, every package, services and guests.
 # Logs: NT_OUT/hu-PART-*.
 # SPDX-License-Identifier: GPL-3.0-or-later
-HU_ALL=nofetch,halfway,broken,nonet,nohw,trial,good
+HU_ALL=nofetch,halfway,broken,nonet,nohw,noreboot,nostart,trial,good
 HU_PKGS="pve-manager qemu-server pve-container pve-qemu-kvm libpve-storage-perl libpve-access-control libpve-guest-common-perl
  proxmox-widget-toolkit proxmox-backup-client proxmox-backup-file-restore spiceterm vncterm
  proxmox-backup-server proxmox-backup-docs proxmox-termproxy proxmox-mini-journalreader pve-xtermjs
@@ -59,7 +63,7 @@ echo "$new" >/root/pp-new-kernel; echo "${names[@]}" >/root/pp-packages
 
 cat >/usr/local/sbin/pp-offer <<'GO'
 #!/bin/bash
-# test-only: pp-offer VERSION [halfway|broken|again|nonet|nohw]: the local repository has this version of pp-probe
+# test-only: pp-offer VERSION [halfway|broken|again|nonet|nohw|nostart]: the local repository has this version of pp-probe
 set -e
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; mkdir -p "$d/DEBIAN" "$d/usr/share/pp-probe" /opt/pp-repo
 echo "$1" >"$d/usr/share/pp-probe/version"
@@ -76,6 +80,7 @@ case ${2:-} in
         [ -n "$m" ] || { echo "no network card found under $r" >&2; exit 1; }
         mkdir -p "$d/usr/lib/systemd/network"
         printf '[Match]\nMACAddress=%s\nType=ether\n\n[Link]\nName=ppnet0\n' "$m" >"$d/usr/lib/systemd/network/10-pp-probe.link" ;;
+    nostart) mkdir -p "$d/usr/share/lxc/config/common.conf.d"; echo 'lxc.hook.pre-start = /bin/false' >"$d/usr/share/lxc/config/common.conf.d/99-pp-probe.conf" ;;
     nohw)   # one the host can do without: a USB controller, or the display
         m=""; for l in /sys/bus/pci/devices/*; do case $(cat "$l/class") in 0x0c03*|0x03*) [ ! -e "$l/driver" ] || m=${l##*/} ;; esac; done
         [ -n "$m" ] || { echo "no USB controller or display found" >&2; exit 1; }
@@ -155,8 +160,12 @@ case $1 in self*) old_release ;; esac
 if [ -d /sys/firmware/efi ] || { [ "$1" != self ] && [ -s /etc/kernel/proxmox-boot-uuids ]; }; then   # (as trial_ok; 0.2.0: UEFI only)
     case $1 in trial|good|self) [ -r /var/lib/pve-patchpilot/kernel-trial.conf ] || pve-patchpilot host --setup-kernel-trial --yes ;; esac
 fi
-case $1 in nofetch) pp-offer 2; rm /opt/pp-repo/*.deb ;; halfway) pp-offer 2 halfway ;; trial|selfback) pp-offer 3 broken ;; good|self) pp-offer 4 ;; *) pp-offer 3 "$1" ;; esac
+case $1 in nofetch) pp-offer 2; rm /opt/pp-repo/*.deb ;; halfway) pp-offer 2 halfway ;; trial|selfback) pp-offer 3 broken ;; good|self|noreboot) pp-offer 4 ;; *) pp-offer 3 "$1" ;; esac
 if command -v pct >/dev/null; then for id in 100 101; do pct status $id | grep -q running || pct start $id; done; fi
+case $1 in noreboot|nostart)
+    apt-mark hold "$(cut -d' ' -f1 /root/pp-packages)"; rm -f /run/reboot-required
+    # a VM too, where the test host can run one
+    qm create 102 --name vm-nodisk --memory 64 && { qm start 102 || qm destroy 102; } ;; esac
 sed -i '/^HOST_NET_WAIT=/d' /etc/pve-patchpilot/pve-patchpilot.conf
 [ "$1" != nonet ] || echo 'HOST_NET_WAIT=60' >>/etc/pve-patchpilot/pve-patchpilot.conf
 if [ "$1" = good ]; then
@@ -177,13 +186,13 @@ fi
 apt-get -qq update; apt-get -s full-upgrade | awk '/^Inst / {print $2}' >/root/pp-pending
 grep -qx pp-probe /root/pp-pending
 # the kernel that waits now: Proxmox may have published a newer one since hu_setup
-k=$(sed -nE 's/^proxmox-kernel-([0-9].*-pve)(-signed)?$/\1/p' /root/pp-pending | sort -V | tail -n 1); [ -n "$k" ]; echo "$k" >/root/pp-new-kernel
+k=$(sed -nE 's/^proxmox-kernel-([0-9].*-pve)(-signed)?$/\1/p' /root/pp-pending | sort -V | tail -n 1); case $1 in noreboot|nostart) [ -z "$k" ]; k=$(uname -r) ;; esac; [ -n "$k" ]; echo "$k" >/root/pp-new-kernel
 [[ $1 != self* ]] || grep -qx pve-patchpilot /root/pp-pending
 pp-state >&3
 EOS
     n=$(on 'wc -l </root/pp-pending'); new=$(on 'cat /root/pp-new-kernel'); svc=$(on 'cat /root/pp-service'); b=$(on 'cat /proc/sys/kernel/random/boot_id')
     on 'systemctl start --no-block pve-patchpilot-host.service'
-    if [ "$p" = halfway ] || [ "$p" = nofetch ]; then
+    if [ "$p" = halfway ] || [ "$p" = nofetch ] || [ "$p" = noreboot ]; then
         for _ in $(seq 1 120); do sleep 10; [ "$(on 'systemctl show -p ActiveState --value pve-patchpilot-host.service' || true)" = activating ] || break; done
         on 'journalctl -b -t pve-patchpilot-host -o cat --no-pager' >"$f-run.log" || true
     fi
@@ -198,6 +207,17 @@ EOS
         diff "$f-before.txt" "$f-after.txt" >"$f-diff.txt" || bad+=("$(grep -c '^[<>]' "$f-diff.txt") lines differ from before, first: $(grep -m 1 '^>' "$f-diff.txt")")
         [ ${#bad[@]} = 0 ] || { (IFS=';'; echo "${bad[*]} (logs: $f-*)"); return 1; }
         echo "$n packages waiting, none installed, no hold, no snapshot"; return 0
+    fi
+    if [ "$p" = noreboot ]; then
+        grep -q "SUMMARY .*: $n package(s) upgraded\$" "$f-run.log" || bad+=("the summary says: $(grep -o 'SUMMARY .*' "$f-run.log" | tail -n 1)")
+        w=$(grep -o 'guests: a container.* still start$' "$f-run.log") || bad+=("no test of the guests: $(grep -o 'guests: .*' "$f-run.log" | paste -sd';')")
+        ! on 'qm status 102 2>/dev/null | grep -q running' || [[ $w == *"and a VM"* ]] || bad+=("a VM runs here, but none was tested: $(grep -o 'guests: .*' "$f-run.log" | paste -sd';')")
+        [ "$(on 'cat /proc/sys/kernel/random/boot_id')" = "$b" ] || bad+=("it rebooted")
+        hold=$(on 'cat /var/lib/pve-patchpilot/host-hold 2>/dev/null; ls -d /var/lib/pve-patchpilot/host-snapshot.info /var/lib/pve-patchpilot/guest-start-test 2>/dev/null; lvs --noheadings -o lv_name 2>/dev/null | grep pp-root-snap; zfs list -H -t snapshot -o name 2>/dev/null | grep pve-patchpilot-pre-update; { pct list; qm list; } | grep pve-patchpilot-start-test; systemctl --failed --plain --no-legend | grep pve-container; true') || hold="no answer"
+        [ -z "$hold" ] || bad+=("left behind: $(paste -sd' ' <<<"$hold")")
+        diff <(grep -E '^(CT|volume)' "$f-before.txt") <(on pp-state | grep -E '^(CT|volume)') >"$f-diff.txt" || bad+=("not the same guests and volumes: $(grep -m 1 '^[<>]' "$f-diff.txt")")
+        [ ${#bad[@]} = 0 ] || { (IFS=';'; echo "${bad[*]} (logs: $f-*)"); return 1; }
+        echo "$n packages, no reboot; $w"; return 0
     fi
     if [ "$p" = halfway ]; then
         grep -q 'SUMMARY .*update FAILED' "$f-run.log" || bad+=("not reported as failed")
@@ -260,6 +280,9 @@ EOS
             elif [ "$p" = nohw ]; then
                 [[ $hold == *"rolled back: hardware: "*" is gone"* ]] || bad+=("other reason: $hold")
                 grep -q 'The hardware is back: the update had broken it' "$f-notify.txt" || bad+=("the message does not say that the hardware is back")
+            elif [ "$p" = nostart ]; then
+                [[ $hold == *"rolled back: guests: a new container can't start any more: "* ]] || bad+=("other reason: $hold")
+                on '! { pct list; qm list; } | grep pve-patchpilot-start-test' || bad+=("a throwaway guest is left")
             else [[ $hold == *"$svc not running"* ]] || bad+=("other reason: $hold"); fi
             w=$(on 'head -n 2 "$(ls -td /var/lib/pve-patchpilot/evidence/host-* | head -n 1)/failed-boot.log"') || true
             [[ $w == *"kernel $new;"* ]] || bad+=("the check did not fail on the new kernel: $w")
@@ -278,7 +301,9 @@ hostupdate() { # hostupdate[:PART,PART...] -> results; rc 1 if anything failed
         if [ "$p" = trial ] && ! trial_ok; then result "hostupdate $p" "skipped: no kernel trial on this layout"; continue; fi
         if [[ $p == self* ]] && [ "$(prod_on)" != pve ]; then result "hostupdate $p" "skipped: no published package for this host yet (0.3.0 is the first)"; continue; fi
         # the self parts bring their own installation: they start from the snapshot, and so does a part after them
-        if [ -n "$was" ] && [[ $was$p == *self* ]]; then rollback pre-hostupdate; fi
+        if [[ $p == noreboot || $p == nostart ]] && [ "$(prod_on)" != pve ]; then result "hostupdate $p" "skipped: no guests on this host"; continue; fi
+        # (a part with the kernel on hold leaves that behind)
+        if [ -n "$was" ] && [[ $was$p == *self* || $was == noreboot || $was == nostart ]]; then rollback pre-hostupdate; fi
         was=$p
         if out=$(hu_part "$p"); then result "hostupdate $p" "passed ($out)"
         else result "hostupdate $p" "FAILED: $out"; rc=1; rollback pre-hostupdate; fi
